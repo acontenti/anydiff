@@ -1,0 +1,415 @@
+use std::collections::HashMap;
+use std::fs;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use anydiff_core::content::{decode, encode};
+use anydiff_core::{Content, LineEnding, TextFormat};
+
+use crate::editor::Editor;
+use crate::highlight::{Highlight, LineStyles};
+
+/// One side of a file comparison.
+pub struct FileInput {
+    pub label: String,
+    /// Path that selects the syntax colors.
+    pub path: PathBuf,
+    /// None if the file does not exist on this side.
+    pub content: Option<Content>,
+    /// The file on disk for a side that can be edited and saved.
+    /// It does not need to exist: saving creates it.
+    pub disk_path: Option<PathBuf>,
+}
+
+/// The file on disk behind an editable pane.
+pub struct DiskFile {
+    pub path: PathBuf,
+    /// Bytes on disk when the file was loaded or last saved. None if the file did not exist.
+    bytes: Option<Vec<u8>>,
+    /// Modification time and size seen last.
+    stamp: Option<(SystemTime, u64)>,
+    last_check: Instant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveError {
+    /// The file on disk changed after it was loaded or last saved.
+    Conflict,
+    /// The text came from bytes that its encoding cannot reproduce.
+    Lossy,
+    Io(String),
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SaveOptions {
+    pub overwrite_changes: bool,
+    pub allow_lossy: bool,
+}
+
+/// Time between checks for changes of the file on disk.
+const DISK_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+/// Syntax colors are computed again after the text has not changed for this long.
+const HIGHLIGHT_DELAY: Duration = Duration::from_millis(300);
+
+pub struct Pane {
+    pub label: String,
+    path: PathBuf,
+    pub editor: Editor,
+    /// Shown instead of the text for a binary file, or a missing file that cannot be created.
+    pub note: Option<String>,
+    pub format: TextFormat,
+    pub lossless: bool,
+    pub disk: Option<DiskFile>,
+    saved_version: u64,
+    /// The file on disk changed while the pane has unsaved edits.
+    pub changed_on_disk: bool,
+    pub words: HashMap<u32, Vec<Range<u32>>>,
+    highlight: Option<(u64, Highlight)>,
+    styles: Option<Arc<LineStyles>>,
+    seen_version: u64,
+    changed_at: Instant,
+}
+
+fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+fn default_format() -> TextFormat {
+    TextFormat {
+        encoding: encoding_rs::UTF_8,
+        bom: false,
+        line_ending: LineEnding::Lf,
+    }
+}
+
+impl Pane {
+    /// `fallback` is the format of a new file, usually the format of the other side.
+    pub fn new(input: FileInput, fallback: Option<TextFormat>) -> Pane {
+        let disk = input.disk_path.map(|path| DiskFile {
+            bytes: fs::read(&path).ok(),
+            stamp: stamp(&path),
+            path,
+            last_check: Instant::now(),
+        });
+        let (text, note, format, lossless) = match input.content {
+            None if disk.is_some() => (
+                String::new(),
+                None,
+                fallback.unwrap_or_else(default_format),
+                true,
+            ),
+            None => (
+                String::new(),
+                Some("No file on this side".to_string()),
+                default_format(),
+                true,
+            ),
+            Some(Content::Binary(bytes)) => (
+                String::new(),
+                Some(format!("Binary file, {} bytes", bytes.len())),
+                default_format(),
+                true,
+            ),
+            Some(Content::Text {
+                text,
+                format,
+                lossless,
+            }) => (text, None, format, lossless),
+        };
+        let disk = if note.is_some() { None } else { disk };
+        Pane {
+            label: input.label,
+            path: input.path,
+            editor: Editor::new(text),
+            note,
+            format,
+            lossless,
+            disk,
+            saved_version: 0,
+            changed_on_disk: false,
+            words: HashMap::new(),
+            highlight: None,
+            styles: None,
+            seen_version: 0,
+            changed_at: Instant::now(),
+        }
+    }
+
+    pub fn writable(&self) -> bool {
+        self.disk.is_some()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.writable() && self.editor.version() != self.saved_version
+    }
+
+    pub fn is_new_file(&self) -> bool {
+        self.disk.as_ref().is_some_and(|d| d.bytes.is_none())
+    }
+
+    /// Encoding, BOM and line endings.
+    pub fn info(&self) -> String {
+        if self.note.is_some() {
+            return String::new();
+        }
+        let eol = match anydiff_core::content::line_ending(self.editor.text()) {
+            LineEnding::None => "no line break",
+            LineEnding::Lf => "LF",
+            LineEnding::CrLf => "CRLF",
+            LineEnding::Cr => "CR",
+            LineEnding::Mixed => "mixed line breaks",
+        };
+        let bom = if self.format.bom { " with BOM" } else { "" };
+        let mut info = format!("{}{bom}, {eol}", self.format.encoding.name());
+        if self.is_new_file() {
+            info.push_str(", new file");
+        } else if !self.writable() {
+            info.push_str(", read-only");
+        }
+        info
+    }
+
+    /// The syntax colors. They are computed again on a background thread
+    /// once the text has not changed for `HIGHLIGHT_DELAY`.
+    pub fn styles(&mut self, ctx: &egui::Context, dark: bool) -> Option<Arc<LineStyles>> {
+        if self.note.is_some() {
+            return None;
+        }
+        let version = self.editor.version();
+        if version != self.seen_version {
+            self.seen_version = version;
+            self.changed_at = Instant::now();
+        }
+        let current = self.highlight.as_ref().map(|(v, _)| *v);
+        if current != Some(version) {
+            if current.is_none() || self.changed_at.elapsed() >= HIGHLIGHT_DELAY {
+                let highlight = Highlight::start(
+                    self.editor.text().to_string(),
+                    &self.path,
+                    dark,
+                    ctx.clone(),
+                );
+                self.highlight = Some((version, highlight));
+            } else {
+                ctx.request_repaint_after(HIGHLIGHT_DELAY);
+            }
+        }
+        if let Some(styles) = self.highlight.as_ref().and_then(|(_, h)| h.get()) {
+            self.styles = Some(styles);
+        }
+        self.styles.clone()
+    }
+
+    pub fn save(&mut self, options: SaveOptions) -> Result<(), SaveError> {
+        let Some(disk) = &mut self.disk else {
+            return Err(SaveError::Io("this side is read-only".to_string()));
+        };
+        if !self.lossless && !options.allow_lossy {
+            return Err(SaveError::Lossy);
+        }
+        if !options.overwrite_changes && fs::read(&disk.path).ok() != disk.bytes {
+            return Err(SaveError::Conflict);
+        }
+        let bytes = encode(self.editor.text(), &self.format);
+        if let Some(parent) = disk.path.parent() {
+            fs::create_dir_all(parent).map_err(|e| SaveError::Io(e.to_string()))?;
+        }
+        fs::write(&disk.path, &bytes)
+            .map_err(|e| SaveError::Io(format!("{}: {e}", disk.path.display())))?;
+        disk.bytes = Some(bytes);
+        disk.stamp = stamp(&disk.path);
+        self.saved_version = self.editor.version();
+        self.lossless = true;
+        self.changed_on_disk = false;
+        Ok(())
+    }
+
+    /// Checks the file on disk once per `DISK_CHECK_INTERVAL`.
+    /// A changed file is loaded again if the pane has no unsaved edits.
+    /// Returns true if the text was loaded again.
+    pub fn check_disk(&mut self, ctx: &egui::Context) -> bool {
+        let Some(disk) = &mut self.disk else {
+            return false;
+        };
+        ctx.request_repaint_after(DISK_CHECK_INTERVAL);
+        if disk.last_check.elapsed() < DISK_CHECK_INTERVAL {
+            return false;
+        }
+        disk.last_check = Instant::now();
+        let current = stamp(&disk.path);
+        if current == disk.stamp {
+            return false;
+        }
+        disk.stamp = current;
+        if fs::read(&disk.path).ok() == disk.bytes {
+            return false;
+        }
+        if self.is_dirty() {
+            self.changed_on_disk = true;
+            false
+        } else {
+            self.reload()
+        }
+    }
+
+    /// Loads the file from disk again and drops unsaved edits. Returns true if the text changed.
+    pub fn reload(&mut self) -> bool {
+        let Some(disk) = &mut self.disk else {
+            return false;
+        };
+        let bytes = fs::read(&disk.path).ok();
+        disk.stamp = stamp(&disk.path);
+        disk.bytes = bytes.clone();
+        self.changed_on_disk = false;
+        match bytes.map(decode) {
+            Some(Content::Text {
+                text,
+                format,
+                lossless,
+            }) => {
+                self.editor.set_text(text);
+                self.format = format;
+                self.lossless = lossless;
+            }
+            Some(Content::Binary(bytes)) => {
+                self.editor.set_text(String::new());
+                self.note = Some(format!("Binary file, {} bytes", bytes.len()));
+                self.disk = None;
+            }
+            None => self.editor.set_text(String::new()),
+        }
+        self.saved_version = self.editor.version();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pane_for(path: &Path) -> Pane {
+        let content = fs::read(path).ok().map(decode);
+        Pane::new(
+            FileInput {
+                label: "test".to_string(),
+                path: path.to_path_buf(),
+                content,
+                disk_path: Some(path.to_path_buf()),
+            },
+            None,
+        )
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("anydiff-pane-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn saves_with_the_same_encoding_and_line_breaks() {
+        let dir = temp_dir("encoding");
+        let path = dir.join("a.txt");
+        let mut original = vec![0xFF, 0xFE];
+        for unit in "uno\r\ndue\r\n".encode_utf16() {
+            original.extend_from_slice(&unit.to_le_bytes());
+        }
+        fs::write(&path, &original).unwrap();
+        let mut pane = pane_for(&path);
+        pane.editor.selection = crate::editor::Selection::cursor(3);
+        pane.editor.newline();
+        pane.editor.insert("tre");
+        assert!(pane.is_dirty());
+        pane.save(SaveOptions::default()).unwrap();
+        assert!(!pane.is_dirty());
+        let saved = decode(fs::read(&path).unwrap());
+        let Content::Text { text, format, .. } = saved else {
+            panic!("expected text");
+        };
+        assert_eq!(text, "uno\r\ntre\r\ndue\r\n");
+        assert_eq!(format.encoding, encoding_rs::UTF_16LE);
+        assert!(format.bom);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_refuses_to_overwrite_a_changed_file() {
+        let dir = temp_dir("conflict");
+        let path = dir.join("a.txt");
+        fs::write(&path, "one\n").unwrap();
+        let mut pane = pane_for(&path);
+        pane.editor.insert("mine ");
+        fs::write(&path, "theirs\n").unwrap();
+        assert_eq!(pane.save(SaveOptions::default()), Err(SaveError::Conflict));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theirs\n");
+        pane.save(SaveOptions {
+            overwrite_changes: true,
+            ..SaveOptions::default()
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mine one\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn save_creates_a_missing_file() {
+        let dir = temp_dir("create");
+        let path = dir.join("sub/new.txt");
+        let mut pane = pane_for(&path);
+        assert!(pane.writable());
+        assert!(pane.is_new_file());
+        pane.editor.insert("hello\n");
+        pane.save(SaveOptions::default()).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "hello\n");
+        assert!(!pane.is_new_file());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn lossy_text_needs_permission() {
+        let dir = temp_dir("lossy");
+        let path = dir.join("a.txt");
+        fs::write(&path, [b'a', 0xFF, 0xFE, 0xFD, b'\n']).unwrap();
+        let mut pane = pane_for(&path);
+        if pane.lossless {
+            // The detector found an encoding that keeps these bytes.
+            fs::remove_dir_all(dir).unwrap();
+            return;
+        }
+        assert_eq!(pane.save(SaveOptions::default()), Err(SaveError::Lossy));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reload_takes_the_disk_version() {
+        let dir = temp_dir("reload");
+        let path = dir.join("a.txt");
+        fs::write(&path, "one\n").unwrap();
+        let mut pane = pane_for(&path);
+        pane.editor.insert("x");
+        fs::write(&path, "two\n").unwrap();
+        assert!(pane.reload());
+        assert_eq!(pane.editor.text(), "two\n");
+        assert!(!pane.is_dirty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn read_only_side() {
+        let pane = Pane::new(
+            FileInput {
+                label: "a@HEAD".to_string(),
+                path: "a.txt".into(),
+                content: Some(decode(b"a\n".to_vec())),
+                disk_path: None,
+            },
+            None,
+        );
+        assert!(!pane.writable());
+        assert!(pane.info().ends_with("read-only"));
+    }
+}

@@ -86,6 +86,44 @@ pub fn line_job(
     job
 }
 
+/// Character index in the tab-expanded line of a byte offset in the line.
+pub fn expanded_index(line: &str, byte: usize) -> usize {
+    let mut index = 0;
+    for (i, c) in line.char_indices() {
+        if i >= byte {
+            break;
+        }
+        index += if c == '\t' {
+            TAB_WIDTH - index % TAB_WIDTH
+        } else {
+            1
+        };
+    }
+    index
+}
+
+/// Byte offset of a character index in the tab-expanded line.
+/// An index inside the spaces of a tab goes to the nearer side of the tab.
+pub fn byte_at_expanded(line: &str, index: usize) -> usize {
+    let mut expanded = 0;
+    for (i, c) in line.char_indices() {
+        let width = if c == '\t' {
+            TAB_WIDTH - expanded % TAB_WIDTH
+        } else {
+            1
+        };
+        if expanded + width > index {
+            return if index - expanded > width / 2 {
+                i + c.len_utf8()
+            } else {
+                i
+            };
+        }
+        expanded += width;
+    }
+    line.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +170,20 @@ mod tests {
         );
         assert_eq!(job.sections[0].format.color, Color32::RED);
         assert_eq!(job.sections[3].format.color, Color32::WHITE);
+    }
+
+    #[test]
+    fn expanded_indexes() {
+        let line = "a\tè\tb";
+        assert_eq!(expanded_index(line, 0), 0);
+        assert_eq!(expanded_index(line, 2), 4);
+        assert_eq!(expanded_index(line, 4), 5);
+        assert_eq!(expanded_index(line, 5), 8);
+        assert_eq!(byte_at_expanded(line, 4), 2);
+        assert_eq!(byte_at_expanded(line, 2), 1);
+        assert_eq!(byte_at_expanded(line, 3), 2);
+        assert_eq!(byte_at_expanded(line, 8), 5);
+        assert_eq!(byte_at_expanded(line, 99), line.len());
     }
 
     #[test]

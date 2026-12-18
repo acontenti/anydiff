@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
 
 use anydiff_core::compare::compare;
@@ -5,10 +6,13 @@ use anydiff_core::content::decode;
 use anydiff_core::{CompareOptions, Entry, Locator, NodeKind, Source};
 use egui::{Key, Ui};
 
-use crate::file_view::{FileInput, FileView, ViewMode};
+use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
+use crate::pane::FileInput;
 
 /// What the background thread loaded.
+/// A value moves once from the loading thread, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Loaded {
     Files(FileInput, FileInput),
     Folders(Box<FolderInput>),
@@ -37,10 +41,20 @@ enum Screen {
     },
 }
 
+/// An action that waits for an answer about unsaved edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Back,
+    Close,
+}
+
 pub struct App {
     screen: Screen,
     /// Error from opening a file of the folder view.
     message: Option<String>,
+    pending: Option<Pending>,
+    /// The user chose to close the window.
+    closing: bool,
 }
 
 impl App {
@@ -55,6 +69,8 @@ impl App {
         App {
             screen: Screen::Loading(receiver),
             message: None,
+            pending: None,
+            closing: false,
         }
     }
 
@@ -63,6 +79,8 @@ impl App {
         App {
             screen: screen_for(loaded),
             message: None,
+            pending: None,
+            closing: false,
         }
     }
 
@@ -87,6 +105,21 @@ impl App {
         }
     }
 
+    /// The file view, if one is shown.
+    pub fn file_view(&mut self) -> Option<&mut FileView> {
+        match &mut self.screen {
+            Screen::Ready {
+                file: Some(view), ..
+            } => Some(view),
+            _ => None,
+        }
+    }
+
+    /// True if the file view has edits that are not saved.
+    pub fn has_unsaved_edits(&self) -> bool {
+        matches!(&self.screen, Screen::Ready { file: Some(view), .. } if view.is_dirty())
+    }
+
     /// True while a file comparison is shown.
     pub fn shows_file(&self) -> bool {
         matches!(self.screen, Screen::Ready { file: Some(_), .. })
@@ -101,7 +134,16 @@ impl App {
                 Err(message) => Screen::Error(message),
             };
         }
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.closing
+            && self.has_unsaved_edits()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.pending = Some(Pending::Close);
+        }
         let message = &mut self.message;
+        let pending = &mut self.pending;
         egui::CentralPanel::default().show(ui, |ui| match &mut self.screen {
             Screen::Loading(_) => {
                 ui.centered_and_justified(|ui| ui.spinner());
@@ -116,9 +158,11 @@ impl App {
                     let mut back = false;
                     if folders.is_some() {
                         back = ui.button("Back to folder").on_hover_text("Esc").clicked()
-                            || ui.input(|i| i.key_pressed(Key::Escape));
+                            || (!view.uses_escape() && ui.input(|i| i.key_pressed(Key::Escape)));
                     }
-                    if back {
+                    if back && view.is_dirty() {
+                        *pending = Some(Pending::Back);
+                    } else if back {
                         *file = None;
                     } else {
                         view.show(ui);
@@ -142,6 +186,47 @@ impl App {
                 }
             }
         });
+        self.ask_about_unsaved_edits(&ctx);
+    }
+
+    fn ask_about_unsaved_edits(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.pending else {
+            return;
+        };
+        let Screen::Ready {
+            file: Some(view), ..
+        } = &mut self.screen
+        else {
+            self.pending = None;
+            return;
+        };
+        let (mut save, mut discard, mut cancel) = (false, false, false);
+        egui::Modal::new(egui::Id::unique("anydiff unsaved dialog")).show(ctx, |ui| {
+            ui.strong("Unsaved edits");
+            ui.label("Save the edits before leaving this comparison?");
+            ui.horizontal(|ui| {
+                save = ui.button("Save").clicked();
+                discard = ui.button("Discard").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        let proceed = (save && view.save_all()) || discard;
+        if proceed {
+            self.pending = None;
+            match pending {
+                Pending::Back => {
+                    if let Screen::Ready { file, .. } = &mut self.screen {
+                        *file = None;
+                    }
+                }
+                Pending::Close => {
+                    self.closing = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        } else if cancel || save {
+            self.pending = None;
+        }
     }
 }
 
@@ -206,6 +291,10 @@ fn file_input(source: &Source) -> Result<FileInput, String> {
         label: source.locator().to_string(),
         path: source.locator().path.clone(),
         content: Some(source.read_content().map_err(|e| e.to_string())?),
+        disk_path: source
+            .disk_path()
+            .filter(|_| source.is_writable())
+            .map(Path::to_path_buf),
     })
 }
 
@@ -227,10 +316,15 @@ fn open_pair(folders: &Folders, index: usize) -> Result<FileView, String> {
             )),
             None => None,
         };
+        let disk_path = source
+            .disk_path()
+            .filter(|_| source.is_writable())
+            .map(|root| root.join(path));
         Ok::<_, String>(FileInput {
             label: locator.to_string(),
             path: locator.path,
             content,
+            disk_path,
         })
     };
     Ok(FileView::new(

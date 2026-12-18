@@ -10,6 +10,8 @@ publish.workspace = true
 anydiff-core = { path = "../anydiff-core" }
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
 egui = "0.38"
+encoding_rs = "0.8.44"
+regex = "1.13.2"
 syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "default-themes", "regex-fancy", "parsing"] }
 
 [dev-dependencies]

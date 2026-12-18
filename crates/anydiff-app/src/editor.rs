@@ -1,0 +1,758 @@
+use std::ops::Range;
+
+use crate::text::{TAB_WIDTH, line_ranges};
+
+/// Selected bytes. `head` is the cursor and `anchor` is the other end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Selection {
+    pub anchor: usize,
+    pub head: usize,
+}
+
+impl Selection {
+    pub fn cursor(pos: usize) -> Selection {
+        Selection {
+            anchor: pos,
+            head: pos,
+        }
+    }
+
+    pub fn range(&self) -> Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// One change of the text, kept for undo and redo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Edit {
+    at: usize,
+    removed: String,
+    inserted: String,
+    before: Selection,
+    after: Selection,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Motion {
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Up,
+    Down,
+    LineStart,
+    LineEnd,
+    DocStart,
+    DocEnd,
+    PageUp(usize),
+    PageDown(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CharClass {
+    Word,
+    Space,
+    LineBreak,
+    Other,
+}
+
+fn class(c: char) -> CharClass {
+    if c == '\n' || c == '\r' {
+        CharClass::LineBreak
+    } else if c.is_whitespace() {
+        CharClass::Space
+    } else if c.is_alphanumeric() || c == '_' {
+        CharClass::Word
+    } else {
+        CharClass::Other
+    }
+}
+
+/// A text with a selection and undo history.
+pub struct Editor {
+    text: String,
+    lines: Vec<Range<usize>>,
+    pub selection: Selection,
+    /// Visual column that up and down movement keeps.
+    preferred_column: Option<usize>,
+    undo: Vec<Edit>,
+    redo: Vec<Edit>,
+    /// True while typed characters join the last edit.
+    typing: bool,
+    version: u64,
+    /// Line break that Enter inserts: the most common one in the text.
+    line_break: &'static str,
+}
+
+impl Editor {
+    pub fn new(text: String) -> Editor {
+        let line_break = main_line_break(&text);
+        Editor {
+            lines: line_ranges(&text),
+            text,
+            selection: Selection::default(),
+            preferred_column: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing: false,
+            version: 0,
+            line_break,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Byte ranges of the lines without line breaks.
+    pub fn lines(&self) -> &[Range<usize>] {
+        &self.lines
+    }
+
+    pub fn line(&self, index: usize) -> &str {
+        &self.text[self.lines[index].clone()]
+    }
+
+    /// Changes on every edit, undo and redo.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn line_break(&self) -> &'static str {
+        self.line_break
+    }
+
+    /// Replaces the whole text and clears the history.
+    pub fn set_text(&mut self, text: String) {
+        self.line_break = main_line_break(&text);
+        self.text = text;
+        self.lines = line_ranges(&self.text);
+        let end = self.text.len();
+        self.selection = Selection::cursor(self.selection.head.min(end));
+        self.snap_selection();
+        self.undo.clear();
+        self.redo.clear();
+        self.typing = false;
+        self.version += 1;
+    }
+
+    /// The line that contains a byte. A byte in a line break belongs to the line before it.
+    pub fn line_of(&self, pos: usize) -> usize {
+        match self.lines.binary_search_by(|r| r.start.cmp(&pos)) {
+            Ok(i) => i,
+            Err(0) => 0,
+            Err(i) => i - 1,
+        }
+    }
+
+    /// Line and byte offset in the line text. An offset inside a line break is the end of the line.
+    pub fn line_col(&self, pos: usize) -> (usize, usize) {
+        if self.lines.is_empty() {
+            return (0, 0);
+        }
+        let line = self.line_of(pos);
+        let range = &self.lines[line];
+        (line, pos.clamp(range.start, range.end) - range.start)
+    }
+
+    /// The byte of a line and a byte offset in it, clamped to the line text.
+    pub fn pos(&self, line: usize, col: usize) -> usize {
+        match self.lines.get(line) {
+            Some(range) => (range.start + col).min(range.end),
+            None => self.text.len(),
+        }
+    }
+
+    /// Column of a byte in a line, with tabs expanded.
+    pub fn visual_column(&self, line: usize, col: usize) -> usize {
+        let Some(range) = self.lines.get(line) else {
+            return 0;
+        };
+        let text = &self.text[range.clone()];
+        let mut column = 0;
+        for (i, c) in text.char_indices() {
+            if i >= col {
+                break;
+            }
+            column += if c == '\t' {
+                TAB_WIDTH - column % TAB_WIDTH
+            } else {
+                1
+            };
+        }
+        column
+    }
+
+    /// The byte offset in a line nearest to a visual column.
+    pub fn col_at_visual(&self, line: usize, target: usize) -> usize {
+        let Some(range) = self.lines.get(line) else {
+            return 0;
+        };
+        let text = &self.text[range.clone()];
+        let mut column = 0;
+        for (i, c) in text.char_indices() {
+            let width = if c == '\t' {
+                TAB_WIDTH - column % TAB_WIDTH
+            } else {
+                1
+            };
+            if column + width > target {
+                return if target - column > width / 2 {
+                    i + c.len_utf8()
+                } else {
+                    i
+                };
+            }
+            column += width;
+        }
+        text.len()
+    }
+
+    pub fn selected_text(&self) -> &str {
+        &self.text[self.selection.range()]
+    }
+
+    /// The text of whole lines, with their line breaks.
+    pub fn lines_text(&self, lines: Range<u32>) -> &str {
+        &self.text[self.line_span(lines)]
+    }
+
+    /// Byte range of whole lines, with their line breaks.
+    fn line_span(&self, lines: Range<u32>) -> Range<usize> {
+        let start = |line: u32| {
+            self.lines
+                .get(line as usize)
+                .map_or(self.text.len(), |r| r.start)
+        };
+        start(lines.start)..start(lines.end)
+    }
+
+    fn replace(&mut self, range: Range<usize>, inserted: &str, after: Selection, typing: bool) {
+        let edit = Edit {
+            at: range.start,
+            removed: self.text[range.clone()].to_string(),
+            inserted: inserted.to_string(),
+            before: self.selection,
+            after,
+        };
+        self.text.replace_range(range, inserted);
+        self.lines = line_ranges(&self.text);
+        self.selection = after;
+        self.redo.clear();
+        self.version += 1;
+        match self.undo.last_mut() {
+            Some(last)
+                if typing
+                    && self.typing
+                    && last.removed.is_empty()
+                    && edit.removed.is_empty()
+                    && last.at + last.inserted.len() == edit.at =>
+            {
+                last.inserted.push_str(&edit.inserted);
+                last.after = edit.after;
+            }
+            _ => self.undo.push(edit),
+        }
+        self.typing = typing;
+    }
+
+    /// Replaces the selection with text, as when typing or pasting.
+    pub fn insert(&mut self, text: &str) {
+        let range = self.selection.range();
+        let end = range.start + text.len();
+        let typing = !text.contains(['\n', '\r']) && text.chars().count() == 1;
+        self.replace(range, text, Selection::cursor(end), typing);
+        self.preferred_column = None;
+    }
+
+    /// Inserts the line break of the text.
+    pub fn newline(&mut self) {
+        let line_break = self.line_break;
+        self.insert(line_break);
+    }
+
+    /// Deletes the selection, or the character or word before the cursor.
+    pub fn backspace(&mut self, word: bool) {
+        if self.selection.is_empty() {
+            let from = if word {
+                self.word_left(self.selection.head)
+            } else {
+                self.prev_boundary(self.selection.head)
+            };
+            self.selection.anchor = from;
+        }
+        self.delete_selection();
+    }
+
+    /// Deletes the selection, or the character or word after the cursor.
+    pub fn delete(&mut self, word: bool) {
+        if self.selection.is_empty() {
+            let to = if word {
+                self.word_right(self.selection.head)
+            } else {
+                self.next_boundary(self.selection.head)
+            };
+            self.selection.anchor = to;
+        }
+        self.delete_selection();
+    }
+
+    fn delete_selection(&mut self) {
+        let range = self.selection.range();
+        if !range.is_empty() {
+            self.replace(range.clone(), "", Selection::cursor(range.start), false);
+        }
+        self.preferred_column = None;
+    }
+
+    /// Replaces whole lines, with their line breaks, by `text`, and puts the cursor at the start.
+    pub fn replace_lines(&mut self, lines: Range<u32>, text: &str) {
+        let span = self.line_span(lines);
+        let start = span.start;
+        self.replace(span, text, Selection::cursor(start), false);
+        self.preferred_column = None;
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(edit) = self.undo.pop() else {
+            return false;
+        };
+        let range = edit.at..edit.at + edit.inserted.len();
+        self.text.replace_range(range, &edit.removed);
+        self.lines = line_ranges(&self.text);
+        self.selection = edit.before;
+        self.redo.push(edit);
+        self.typing = false;
+        self.version += 1;
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(edit) = self.redo.pop() else {
+            return false;
+        };
+        let range = edit.at..edit.at + edit.removed.len();
+        self.text.replace_range(range, &edit.inserted);
+        self.lines = line_ranges(&self.text);
+        self.selection = edit.after;
+        self.undo.push(edit);
+        self.typing = false;
+        self.version += 1;
+        true
+    }
+
+    pub fn select_all(&mut self) {
+        self.selection = Selection {
+            anchor: 0,
+            head: self.text.len(),
+        };
+        self.typing = false;
+    }
+
+    /// Selects the word, whitespace run or character at a byte.
+    pub fn select_word_at(&mut self, pos: usize) {
+        let pos = self.snap(pos);
+        let Some(c) = self.text[pos..].chars().next() else {
+            self.selection = Selection::cursor(pos);
+            return;
+        };
+        let kind = class(c);
+        let start = self.text[..pos]
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| class(*c) == kind)
+            .last()
+            .map_or(pos, |(i, _)| i);
+        let end = self.text[pos..]
+            .char_indices()
+            .find(|(_, c)| class(*c) != kind)
+            .map_or(self.text.len(), |(i, _)| pos + i);
+        self.selection = Selection {
+            anchor: start,
+            head: end,
+        };
+        self.typing = false;
+    }
+
+    /// Selects a whole line with its line break.
+    pub fn select_line(&mut self, line: usize) {
+        let span = self.line_span(line as u32..line as u32 + 1);
+        self.selection = Selection {
+            anchor: span.start,
+            head: span.end,
+        };
+        self.typing = false;
+    }
+
+    /// Moves the cursor. With `select`, the anchor stays and the selection grows.
+    pub fn move_cursor(&mut self, motion: Motion, select: bool) {
+        let head = self.selection.head;
+        let collapse = !select && !self.selection.is_empty();
+        let new_head = match motion {
+            Motion::Left if collapse => self.selection.range().start,
+            Motion::Right if collapse => self.selection.range().end,
+            Motion::Left => self.prev_boundary(head),
+            Motion::Right => self.next_boundary(head),
+            Motion::WordLeft => self.word_left(head),
+            Motion::WordRight => self.word_right(head),
+            Motion::Up => self.vertical(-1),
+            Motion::Down => self.vertical(1),
+            Motion::PageUp(lines) => self.vertical(-(lines as isize)),
+            Motion::PageDown(lines) => self.vertical(lines as isize),
+            Motion::LineStart => {
+                let (line, col) = self.line_col(head);
+                let text = self.line(line.min(self.lines.len().saturating_sub(1)));
+                let indent = text.len() - text.trim_start().len();
+                let target = if col == indent { 0 } else { indent };
+                self.pos(line, target)
+            }
+            Motion::LineEnd => {
+                let (line, _) = self.line_col(head);
+                self.pos(line, usize::MAX)
+            }
+            Motion::DocStart => 0,
+            Motion::DocEnd => self.text.len(),
+        };
+        if !matches!(
+            motion,
+            Motion::Up | Motion::Down | Motion::PageUp(_) | Motion::PageDown(_)
+        ) {
+            self.preferred_column = None;
+        }
+        self.selection.head = new_head;
+        if !select {
+            self.selection.anchor = new_head;
+        }
+        self.typing = false;
+    }
+
+    /// Places the cursor at a byte, or extends the selection to it.
+    pub fn click(&mut self, pos: usize, select: bool) {
+        let pos = self.snap(pos);
+        self.selection.head = pos;
+        if !select {
+            self.selection.anchor = pos;
+        }
+        self.preferred_column = None;
+        self.typing = false;
+    }
+
+    fn vertical(&mut self, lines: isize) -> usize {
+        let (line, col) = self.line_col(self.selection.head);
+        let column = match self.preferred_column {
+            Some(column) => column,
+            None => self.visual_column(line, col),
+        };
+        self.preferred_column = Some(column);
+        let last = self.lines.len().saturating_sub(1) as isize;
+        let target = line as isize + lines;
+        if target < 0 {
+            return 0;
+        }
+        if target > last {
+            return self.text.len();
+        }
+        let target = target as usize;
+        self.pos(target, self.col_at_visual(target, column))
+    }
+
+    fn snap(&self, pos: usize) -> usize {
+        let mut pos = pos.min(self.text.len());
+        while !self.text.is_char_boundary(pos) {
+            pos -= 1;
+        }
+        // A position between \r and \n moves before the \r.
+        if pos > 0
+            && self.text.as_bytes()[pos - 1] == b'\r'
+            && self.text.as_bytes().get(pos) == Some(&b'\n')
+        {
+            pos -= 1;
+        }
+        pos
+    }
+
+    fn snap_selection(&mut self) {
+        self.selection.anchor = self.snap(self.selection.anchor);
+        self.selection.head = self.snap(self.selection.head);
+    }
+
+    fn prev_boundary(&self, pos: usize) -> usize {
+        if self.text[..pos].ends_with("\r\n") {
+            return pos - 2;
+        }
+        self.text[..pos]
+            .chars()
+            .next_back()
+            .map_or(0, |c| pos - c.len_utf8())
+    }
+
+    fn next_boundary(&self, pos: usize) -> usize {
+        if self.text[pos..].starts_with("\r\n") {
+            return pos + 2;
+        }
+        self.text[pos..]
+            .chars()
+            .next()
+            .map_or(pos, |c| pos + c.len_utf8())
+    }
+
+    fn word_left(&self, pos: usize) -> usize {
+        let mut chars = self.text[..pos].char_indices().rev().peekable();
+        let Some(&(_, first)) = chars.peek() else {
+            return 0;
+        };
+        if class(first) == CharClass::LineBreak {
+            return self.prev_boundary(pos);
+        }
+        while chars
+            .peek()
+            .is_some_and(|(_, c)| class(*c) == CharClass::Space)
+        {
+            chars.next();
+        }
+        let Some(&(_, c)) = chars.peek() else {
+            return 0;
+        };
+        let kind = class(c);
+        if kind == CharClass::LineBreak {
+            return chars.peek().map_or(0, |(i, c)| i + c.len_utf8());
+        }
+        let mut start = pos;
+        while let Some(&(i, c)) = chars.peek() {
+            if class(c) != kind {
+                break;
+            }
+            start = i;
+            chars.next();
+        }
+        start
+    }
+
+    fn word_right(&self, pos: usize) -> usize {
+        let rest = &self.text[pos..];
+        let mut chars = rest.char_indices().peekable();
+        let Some(&(_, first)) = chars.peek() else {
+            return pos;
+        };
+        if class(first) == CharClass::LineBreak {
+            return self.next_boundary(pos);
+        }
+        let kind = class(first);
+        while chars.peek().is_some_and(|(_, c)| class(*c) == kind) {
+            chars.next();
+        }
+        while chars
+            .peek()
+            .is_some_and(|(_, c)| class(*c) == CharClass::Space)
+        {
+            chars.next();
+        }
+        chars.peek().map_or(self.text.len(), |(i, _)| pos + i)
+    }
+}
+
+/// The most common line break of a text, LF if it has none.
+fn main_line_break(text: &str) -> &'static str {
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count() - crlf;
+    let cr = text.matches('\r').count() - crlf;
+    if crlf > lf && crlf >= cr {
+        "\r\n"
+    } else if cr > lf && cr > crlf {
+        "\r"
+    } else {
+        "\n"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor(text: &str, cursor: usize) -> Editor {
+        let mut e = Editor::new(text.to_string());
+        e.selection = Selection::cursor(cursor);
+        e
+    }
+
+    #[test]
+    fn typing_and_undo() {
+        let mut e = editor("ab\n", 1);
+        for c in ["x", "y", "z"] {
+            e.insert(c);
+        }
+        assert_eq!(e.text(), "axyzb\n");
+        assert_eq!(e.selection, Selection::cursor(4));
+        assert!(e.undo());
+        assert_eq!(e.text(), "ab\n");
+        assert_eq!(e.selection, Selection::cursor(1));
+        assert!(e.redo());
+        assert_eq!(e.text(), "axyzb\n");
+        assert!(!e.redo());
+    }
+
+    #[test]
+    fn moving_ends_a_typing_run() {
+        let mut e = editor("ab", 0);
+        e.insert("x");
+        e.move_cursor(Motion::Right, false);
+        e.insert("y");
+        assert_eq!(e.text(), "xayb");
+        e.undo();
+        assert_eq!(e.text(), "xab");
+    }
+
+    #[test]
+    fn typing_replaces_the_selection() {
+        let mut e = editor("hello world", 0);
+        e.selection = Selection {
+            anchor: 6,
+            head: 11,
+        };
+        e.insert("there");
+        assert_eq!(e.text(), "hello there");
+        e.undo();
+        assert_eq!(e.text(), "hello world");
+        assert_eq!(e.selected_text(), "world");
+    }
+
+    #[test]
+    fn backspace_and_delete() {
+        let mut e = editor("one two\r\nthree", 9);
+        e.backspace(false);
+        assert_eq!(e.text(), "one twothree");
+        e.backspace(true);
+        assert_eq!(e.text(), "one three");
+        e.delete(true);
+        assert_eq!(e.text(), "one ");
+        e.move_cursor(Motion::DocStart, false);
+        e.delete(false);
+        assert_eq!(e.text(), "ne ");
+    }
+
+    #[test]
+    fn newline_uses_the_line_break_of_the_text() {
+        let mut e = editor("a\r\nb\r\n", 1);
+        e.newline();
+        assert_eq!(e.text(), "a\r\n\r\nb\r\n");
+        let mut lf = editor("a\nb", 1);
+        lf.newline();
+        assert_eq!(lf.text(), "a\n\nb");
+    }
+
+    #[test]
+    fn up_and_down_keep_the_column() {
+        let mut e = editor("abcdef\nab\nabcdef\n", 5);
+        e.move_cursor(Motion::Down, false);
+        assert_eq!(e.line_col(e.selection.head), (1, 2));
+        e.move_cursor(Motion::Down, false);
+        assert_eq!(e.line_col(e.selection.head), (2, 5));
+        e.move_cursor(Motion::Up, true);
+        assert_eq!(e.selected_text(), "\nabcde");
+    }
+
+    #[test]
+    fn up_and_down_count_tabs_as_columns() {
+        let mut e = editor("\tx\n12345\n", 1);
+        e.move_cursor(Motion::Down, false);
+        assert_eq!(e.line_col(e.selection.head), (1, 4));
+    }
+
+    #[test]
+    fn word_motion() {
+        let mut e = editor("let value = 42; // done", 0);
+        let mut stops = Vec::new();
+        for _ in 0..6 {
+            e.move_cursor(Motion::WordRight, false);
+            stops.push(e.selection.head);
+        }
+        assert_eq!(stops, [4, 10, 12, 14, 16, 19]);
+        e.move_cursor(Motion::WordLeft, false);
+        assert_eq!(e.selection.head, 16);
+    }
+
+    #[test]
+    fn line_start_toggles_between_indent_and_column_zero() {
+        let mut e = editor("    code\n", 6);
+        e.move_cursor(Motion::LineStart, false);
+        assert_eq!(e.selection.head, 4);
+        e.move_cursor(Motion::LineStart, false);
+        assert_eq!(e.selection.head, 0);
+        e.move_cursor(Motion::LineEnd, false);
+        assert_eq!(e.selection.head, 8);
+    }
+
+    #[test]
+    fn crlf_is_one_step() {
+        let mut e = editor("a\r\nb", 1);
+        e.move_cursor(Motion::Right, false);
+        assert_eq!(e.selection.head, 3);
+        e.move_cursor(Motion::Left, false);
+        assert_eq!(e.selection.head, 1);
+        e.click(2, false);
+        assert_eq!(e.selection.head, 1);
+    }
+
+    #[test]
+    fn replace_lines_for_block_transfer() {
+        let mut e = editor("1\n2\n3\n4\n", 0);
+        e.replace_lines(1..3, "two\nthree\nmore\n");
+        assert_eq!(e.text(), "1\ntwo\nthree\nmore\n4\n");
+        assert_eq!(e.lines_text(1..4), "two\nthree\nmore\n");
+        e.replace_lines(4..4, "inserted\n");
+        assert_eq!(e.text(), "1\ntwo\nthree\nmore\ninserted\n4\n");
+        e.undo();
+        e.undo();
+        assert_eq!(e.text(), "1\n2\n3\n4\n");
+        e.replace_lines(4..4, "end\n");
+        assert_eq!(e.text(), "1\n2\n3\n4\nend\n");
+    }
+
+    #[test]
+    fn select_word_and_line() {
+        let mut e = editor("foo bar_baz(1)\nnext\n", 0);
+        e.select_word_at(6);
+        assert_eq!(e.selected_text(), "bar_baz");
+        e.select_line(0);
+        assert_eq!(e.selected_text(), "foo bar_baz(1)\n");
+        e.select_all();
+        assert_eq!(e.selected_text().len(), e.text().len());
+    }
+
+    #[test]
+    fn multibyte_characters() {
+        let mut e = editor("caffè!", 6);
+        e.move_cursor(Motion::Left, false);
+        assert_eq!(e.selection.head, 4);
+        e.backspace(false);
+        assert_eq!(e.text(), "cafè!");
+        assert_eq!(e.selection.head, 3);
+        // Byte 4 is inside è.
+        e.click(4, false);
+        assert_eq!(e.selection.head, 3);
+    }
+
+    #[test]
+    fn visual_columns() {
+        let e = editor("a\tb\n", 0);
+        assert_eq!(e.visual_column(0, 2), 4);
+        assert_eq!(e.col_at_visual(0, 4), 2);
+        assert_eq!(e.col_at_visual(0, 3), 2);
+        assert_eq!(e.col_at_visual(0, 1), 1);
+        assert_eq!(e.col_at_visual(0, 99), 3);
+    }
+
+    #[test]
+    fn empty_text() {
+        let mut e = editor("", 0);
+        e.move_cursor(Motion::Down, false);
+        e.backspace(false);
+        e.insert("x");
+        assert_eq!(e.text(), "x");
+        assert_eq!(e.line_col(1), (0, 1));
+    }
+}

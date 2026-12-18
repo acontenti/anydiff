@@ -46,6 +46,7 @@ fn input(label: &str, text: &str) -> FileInput {
         label: label.to_string(),
         path: "main.rs".into(),
         content: Some(decode(text.as_bytes().to_vec())),
+        disk_path: None,
     }
 }
 
@@ -194,4 +195,138 @@ fn save(harness: &mut Harness<'_, App>, name: &str) {
             .save(std::path::Path::new(&dir).join(format!("{name}.png")))
             .expect("save the image");
     }
+}
+
+fn click(harness: &mut Harness<'_, App>, pos: egui::Pos2) {
+    harness.hover_at(pos);
+    harness.run();
+    harness.drag_at(pos);
+    harness.run();
+    harness.drop_at(pos);
+    harness.run();
+}
+
+#[test]
+fn edit_save_undo_and_find() {
+    use anydiff_app::Side;
+    use anydiff_core::{Locator, Source};
+    use egui::{Event, Key, Modifiers};
+
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("main.rs", LEFT);
+    repo.commit("first");
+    repo.write("main.rs", RIGHT);
+    let path = repo.path().join("main.rs");
+    let left = Source::open(&Locator::at_rev(&path, "HEAD")).unwrap();
+    let input = |source: &Source, disk: bool| FileInput {
+        label: source.locator().to_string(),
+        path: path.clone(),
+        content: Some(source.read_content().unwrap()),
+        disk_path: disk.then(|| path.clone()),
+    };
+    let right = Source::open(&Locator::disk(&path)).unwrap();
+    let app = App::from_loaded(Loaded::Files(input(&left, false), input(&right, true)));
+    let mut harness = Harness::builder()
+        .with_size([1000.0, 420.0])
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    harness.run();
+
+    // Click into the right pane, go to the end of the first line and type.
+    click(&mut harness, egui::pos2(800.0, 200.0));
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Home);
+    harness.key_press(Key::End);
+    harness.event(Event::Text(" // edited".to_string()));
+    harness.run();
+    let view = harness.state_mut().file_view().unwrap();
+    assert!(
+        view.text(Side::Right)
+            .starts_with("use std::io; // edited\n")
+    );
+    assert!(view.is_dirty());
+    assert!(!view.is_writable(Side::Left));
+    save(&mut harness, "edit_typed");
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    harness.run();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("use std::io; // edited\n")
+    );
+    assert!(!harness.state_mut().file_view().unwrap().is_dirty());
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    harness.run();
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.text(Side::Right), RIGHT);
+    assert!(view.is_dirty());
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.run();
+    harness.event(Event::Text("UNWRAP_OR".to_string()));
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(
+        harness
+            .state_mut()
+            .file_view()
+            .unwrap()
+            .selected_text(Side::Right),
+        "unwrap_or"
+    );
+    save(&mut harness, "edit_find");
+}
+
+#[test]
+fn unsaved_edits_ask_before_going_back() {
+    use anydiff_core::{CompareOptions, Locator, Source, compare::compare};
+    use egui::{Event, Key};
+    use egui_kittest::kittest::Queryable;
+
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a.txt", "one\ntwo\n");
+    repo.commit("first");
+    repo.write("a.txt", "one\nTWO\n");
+    let left = Source::open(&Locator::at_rev(repo.path(), "HEAD")).unwrap();
+    let right = Source::open(&Locator::disk(repo.path())).unwrap();
+    let comparison = compare(&left, &right, &CompareOptions::default()).unwrap();
+    let app = App::from_loaded(Loaded::Folders(Box::new(anydiff_app::FolderInput {
+        left,
+        right,
+        comparison,
+    })));
+    let mut harness = Harness::builder()
+        .with_size([900.0, 400.0])
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    harness.run();
+    harness.state_mut().folder_view().unwrap().open_request = Some(0);
+    harness.run();
+    assert!(
+        harness
+            .state_mut()
+            .file_view()
+            .unwrap()
+            .is_writable(anydiff_app::Side::Right)
+    );
+
+    click(&mut harness, egui::pos2(700.0, 150.0));
+    harness.event(Event::Text("x".to_string()));
+    harness.run();
+    assert!(harness.state().has_unsaved_edits());
+
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.state().shows_file());
+    save(&mut harness, "unsaved_dialog");
+
+    harness.get_by_label("Discard").click();
+    harness.run();
+    assert!(!harness.state().shows_file());
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "one\nTWO\n"
+    );
 }

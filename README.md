@@ -84,6 +84,19 @@ Files:
 - F7 and Shift+F7 go to the next and previous change. Page Up, Page Down, Ctrl+Home and Ctrl+End scroll.
 - The toolbar sets whitespace comparison, line endings, and side by side or unified view.
 
+Editing:
+
+- A side that is a file on disk can be edited. A side from Git is read-only. A file that exists only on the other side can be written, and saving creates it.
+- Arrows, Home, End, Page Up and Page Down move the cursor. Ctrl moves by word or to the start and end of the file, and Shift selects.
+- Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes, and Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A work as usual. Double-click selects a word, triple-click a line.
+- Enter inserts the line break that the file uses most.
+- The `>>` and `<<` buttons between the sides replace a block of the side that can be edited with the block of the other side. Ctrl+click inserts the block after it instead.
+- The comparison is updated while you type. Texts larger than 256 KB are compared on a background thread.
+- Ctrl+F opens the find bar. Enter, Shift+Enter, F3 and Shift+F3 go to the next and previous match.
+- Ctrl+S saves with the encoding, BOM and line breaks of the file. If the file changed on disk since it was loaded, or if its bytes could not be decoded exactly, a dialog asks first.
+- A file that changes on disk is loaded again if it has no unsaved edits. Otherwise a bar asks which version to keep.
+- Going back to the folder tree or closing the window with unsaved edits asks to save or discard them.
+
 Folders:
 
 - Folders come first, then files. Each changed file has the status letter of `compare`.
