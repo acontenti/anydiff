@@ -149,7 +149,7 @@ Tests need `git` on the `PATH`. The window tests render with wgpu and need a GPU
 
 With `ANYDIFF_RENDER_DIR` set, they save the rendered images there.
 
-CI runs the tests on Linux for every push, and also on Windows and macOS for `main`, pull requests, manual runs and commits whose message contains `[ci full]`.
+CI runs the tests on Linux for every push, and also on Windows and macOS for `main`, pull requests, manual runs and commits with `[ci full]` in the first line of the message.
 
 ## Crates
 

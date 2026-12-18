@@ -2,7 +2,7 @@ name: CI
 
 # Linux runs on every push. Windows and macOS cost more runner minutes, so they
 # run on main, on pull requests, when started by hand, and on a push whose last
-# commit message contains "[ci full]".
+# commit has "[ci full]" in the first line of its message.
 on:
   push:
   pull_request:
@@ -26,12 +26,14 @@ jobs:
     steps:
       - id: pick
         env:
-          FULL: >-
-            ${{ github.event_name != 'push'
-            || github.ref == 'refs/heads/main'
-            || contains(github.event.head_commit.message, '[ci full]') }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          MESSAGE: ${{ github.event.head_commit.message }}
         run: |
-          if [ "$FULL" = "true" ]; then
+          # Only the first line of the message counts, so a description that
+          # mentions [ci full] does not start the full run.
+          if [ "$EVENT" != push ] || [ "$REF" = refs/heads/main ] \
+            || printf '%s\n' "$MESSAGE" | head -n 1 | grep -qF '[ci full]'; then
             echo 'os=["ubuntu-latest","windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
           else
             echo 'os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
@@ -45,7 +47,7 @@ jobs:
         os: ${{ fromJSON(needs.platforms.outputs.os) }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -61,7 +63,7 @@ jobs:
         env:
           ANYDIFF_RENDER_DIR: ${{ runner.temp }}/render
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: render-${{ matrix.os }}
           path: ${{ runner.temp }}/render
