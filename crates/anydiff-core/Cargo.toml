@@ -1,0 +1,12 @@
+[package]
+name = "anydiff-core"
+description = "Sources, diff, folder matching and history for anydiff"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+anydiff-testutil = { path = "../anydiff-testutil" }
