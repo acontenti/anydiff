@@ -90,7 +90,15 @@ impl TestRepo {
 
     /// Runs git in the working tree and returns its trimmed stdout. Panics if git fails.
     pub fn git(&self, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let mut command = Command::new("git");
+        // Variables such as GIT_AUTHOR_NAME or GIT_CONFIG_COUNT set by a CI or a
+        // sandbox would override the config of the test repository.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(name);
+            }
+        }
+        let output = command
             .args(args)
             .current_dir(self.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
