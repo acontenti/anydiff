@@ -1,8 +1,11 @@
 pub mod content;
+pub mod diff;
 pub mod locator;
 pub mod source;
+pub mod unified;
 
 pub use content::{Content, LineEnding, TextFormat};
+pub use diff::{DiffOptions, Hunk, Span, TextDiff, Whitespace};
 pub use gix::ObjectId;
 pub use locator::{Locator, Rev};
 pub use source::{Entry, NodeKind, Source};

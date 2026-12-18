@@ -1,0 +1,156 @@
+use std::fs;
+use std::process::{Command, Output};
+
+use anydiff_testutil::TestRepo;
+
+fn anydiff(repo: &TestRepo, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_anydiff"))
+        .args(args)
+        .current_dir(repo.path())
+        .output()
+        .expect("run anydiff")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8(output.stderr.clone()).unwrap()
+}
+
+#[test]
+fn diff_between_revisions() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    repo.commit("first");
+    repo.write("a.txt", "one\n2\nthree\n");
+    repo.commit("second");
+
+    let output = anydiff(&repo, &["diff", "a.txt@HEAD~1", "a.txt@HEAD"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stdout(&output),
+        "--- a.txt@HEAD~1\n+++ a.txt@HEAD\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n"
+    );
+}
+
+#[test]
+fn diff_equal_files_exits_zero() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "same\n");
+    repo.commit("first");
+    let output = anydiff(&repo, &["diff", "a.txt", "a.txt@HEAD"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+}
+
+#[test]
+fn diff_disk_against_file_in_other_repository() {
+    let one = TestRepo::new();
+    one.write("lib/x.c", "int x;\n");
+    one.commit("x");
+    let two = TestRepo::new();
+    two.write("src/x.c", "int y;\n");
+    two.commit("y");
+
+    let other = format!("{}@main", two.path().join("src/x.c").display());
+    let output = anydiff(&one, &["diff", "-U", "0", "lib/x.c", &other]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).ends_with("@@ -1 +1 @@\n-int x;\n+int y;\n"));
+}
+
+#[test]
+fn line_endings_are_ignored_with_a_note() {
+    let repo = TestRepo::new();
+    repo.write("lf.txt", "a\nb\n")
+        .write("crlf.txt", "a\r\nb\r\n");
+    let output = anydiff(&repo, &["diff", "lf.txt", "crlf.txt"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stderr(&output).contains("line endings differ (LF and CRLF)"));
+
+    let strict = anydiff(&repo, &["diff", "--strict-eol", "lf.txt", "crlf.txt"]);
+    assert_eq!(strict.status.code(), Some(1));
+}
+
+#[test]
+fn whitespace_flags() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "x = 1\n")
+        .write("b.txt", "  x  =  1  \n");
+    assert_eq!(
+        anydiff(&repo, &["diff", "a.txt", "b.txt"]).status.code(),
+        Some(1)
+    );
+    assert_eq!(
+        anydiff(&repo, &["diff", "-w", "a.txt", "b.txt"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        anydiff(&repo, &["diff", "--trim-whitespace", "a.txt", "b.txt"])
+            .status
+            .code(),
+        Some(1)
+    );
+}
+
+#[test]
+fn encodings_are_compared_as_text() {
+    let repo = TestRepo::new();
+    repo.write("utf8.txt", "caffè\n");
+    let mut utf16 = vec![0xFF, 0xFE];
+    for unit in "caffè\n".encode_utf16() {
+        utf16.extend_from_slice(&unit.to_le_bytes());
+    }
+    fs::write(repo.path().join("utf16.txt"), utf16).unwrap();
+    let output = anydiff(&repo, &["diff", "utf8.txt", "utf16.txt"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(stderr(&output).contains("encodings differ: UTF-8 and UTF-16LE with BOM"));
+}
+
+#[test]
+fn binary_files() {
+    let repo = TestRepo::new();
+    fs::write(repo.path().join("a.bin"), b"\x00\x01").unwrap();
+    fs::write(repo.path().join("b.bin"), b"\x00\x02").unwrap();
+    let output = anydiff(&repo, &["diff", "a.bin", "b.bin"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stdout(&output), "Binary files a.bin and b.bin differ\n");
+    assert_eq!(
+        anydiff(&repo, &["diff", "a.bin", "a.bin"]).status.code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn errors_exit_two() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit("a");
+    let output = anydiff(&repo, &["diff", "a.txt", "missing.txt"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("missing.txt does not exist"));
+    assert_eq!(
+        anydiff(&repo, &["diff", ".", "a.txt"]).status.code(),
+        Some(2)
+    );
+}
+
+#[test]
+fn color_always_marks_changed_words() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "let x = 1;\n")
+        .write("b.txt", "let y = 1;\n");
+    let output = anydiff(&repo, &["diff", "--color", "always", "a.txt", "b.txt"]);
+    let text = stdout(&output);
+    assert!(
+        text.contains("\x1b[31m-let \x1b[7mx\x1b[27m = 1;\x1b[0m"),
+        "{text:?}"
+    );
+    assert!(
+        text.contains("\x1b[32m+let \x1b[7my\x1b[27m = 1;\x1b[0m"),
+        "{text:?}"
+    );
+}

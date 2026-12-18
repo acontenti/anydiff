@@ -1,0 +1,470 @@
+use std::borrow::Cow;
+use std::ops::Range;
+
+use imara_diff::{Algorithm, Diff, InternedInput, Interner};
+
+use crate::content::{LineEnding, line_ending};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Whitespace {
+    #[default]
+    Exact,
+    /// Ignore whitespace at the start and end of each line.
+    Trim,
+    /// Ignore all whitespace inside lines.
+    Ignore,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiffOptions {
+    pub whitespace: Whitespace,
+    /// Compare `\r\n`, `\r` and `\n` as equal.
+    /// A missing line break at the end of the text is still a difference.
+    pub ignore_line_endings: bool,
+}
+
+impl Default for DiffOptions {
+    fn default() -> Self {
+        DiffOptions {
+            whitespace: Whitespace::Exact,
+            ignore_line_endings: true,
+        }
+    }
+}
+
+/// A changed part of one line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Span {
+    /// Line index, 0-based.
+    pub line: u32,
+    /// Byte range inside the line. It covers the line break only if the line break changed.
+    pub bytes: Range<u32>,
+}
+
+/// A block of changed lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hunk {
+    /// Line range in the left text, 0-based, end exclusive. Empty for added lines.
+    pub left: Range<u32>,
+    /// Line range in the right text, 0-based, end exclusive. Empty for removed lines.
+    pub right: Range<u32>,
+    /// Changed words in the left lines. Empty if the hunk only adds or removes lines, or if it is too large.
+    pub left_spans: Vec<Span>,
+    /// Changed words in the right lines.
+    pub right_spans: Vec<Span>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextDiff {
+    pub hunks: Vec<Hunk>,
+    /// True if the two texts use different line breaks.
+    pub line_endings_differ: bool,
+}
+
+impl TextDiff {
+    pub fn is_empty(&self) -> bool {
+        self.hunks.is_empty()
+    }
+}
+
+/// Word diff runs only on hunks with at most this many bytes on each side.
+const INLINE_MAX_BYTES: usize = 64 * 1024;
+
+/// Splits text into lines. Each line keeps its line break. The last line has none if the text does not end with one.
+pub fn split_lines(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' => {
+                lines.push(&text[start..=i]);
+                start = i + 1;
+            }
+            b'\r' => {
+                let end = if bytes.get(i + 1) == Some(&b'\n') {
+                    i + 1
+                } else {
+                    i
+                };
+                lines.push(&text[start..=end]);
+                start = end + 1;
+                i = end;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if start < bytes.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+/// Splits a line into its text and its line break.
+pub fn split_line_break(line: &str) -> (&str, &str) {
+    let body = line
+        .strip_suffix("\r\n")
+        .or_else(|| line.strip_suffix('\n'))
+        .or_else(|| line.strip_suffix('\r'))
+        .unwrap_or(line);
+    (body, &line[body.len()..])
+}
+
+/// Compares two texts line by line, then word by word inside each changed block.
+pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
+    let left_lines = split_lines(left);
+    let right_lines = split_lines(right);
+
+    let mut interner = Interner::new(left_lines.len() + right_lines.len());
+    let before = left_lines
+        .iter()
+        .map(|line| interner.intern(line_key(line, options)))
+        .collect();
+    let after = right_lines
+        .iter()
+        .map(|line| interner.intern(line_key(line, options)))
+        .collect();
+    let input = InternedInput {
+        before,
+        after,
+        interner,
+    };
+    let mut line_diff = Diff::compute(Algorithm::Histogram, &input);
+    line_diff.postprocess_lines(&input);
+
+    let hunks = line_diff
+        .hunks()
+        .map(|hunk| {
+            let left_part = &left_lines[hunk.before.start as usize..hunk.before.end as usize];
+            let right_part = &right_lines[hunk.after.start as usize..hunk.after.end as usize];
+            let (left_spans, right_spans) = word_diff(
+                left_part,
+                hunk.before.start,
+                right_part,
+                hunk.after.start,
+                options,
+            );
+            Hunk {
+                left: hunk.before,
+                right: hunk.after,
+                left_spans,
+                right_spans,
+            }
+        })
+        .collect();
+
+    let (left_eol, right_eol) = (line_ending(left), line_ending(right));
+    TextDiff {
+        hunks,
+        line_endings_differ: left_eol != right_eol
+            && left_eol != LineEnding::None
+            && right_eol != LineEnding::None,
+    }
+}
+
+fn line_key<'a>(line: &'a str, options: &DiffOptions) -> Cow<'a, [u8]> {
+    if options.whitespace == Whitespace::Exact && !options.ignore_line_endings {
+        return Cow::Borrowed(line.as_bytes());
+    }
+    let (body, line_break) = split_line_break(line);
+    let body: Cow<'a, str> = match options.whitespace {
+        Whitespace::Exact => Cow::Borrowed(body),
+        Whitespace::Trim => Cow::Borrowed(body.trim()),
+        Whitespace::Ignore if body.contains(char::is_whitespace) => {
+            Cow::Owned(body.chars().filter(|c| !c.is_whitespace()).collect())
+        }
+        Whitespace::Ignore => Cow::Borrowed(body),
+    };
+    let line_break = match line_break {
+        "" => "",
+        _ if options.ignore_line_endings => "\n",
+        other => other,
+    };
+    match body {
+        Cow::Borrowed(body) if line_break.is_empty() => Cow::Borrowed(body.as_bytes()),
+        Cow::Borrowed(body)
+            if line.as_bytes().starts_with(body.as_bytes())
+                && &line[body.len()..] == line_break =>
+        {
+            Cow::Borrowed(line.as_bytes())
+        }
+        body => {
+            let mut key = body.into_owned().into_bytes();
+            key.extend_from_slice(line_break.as_bytes());
+            Cow::Owned(key)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenClass {
+    Word,
+    Space,
+    LineBreak,
+    Other,
+}
+
+struct Token<'a> {
+    line: u32,
+    bytes: Range<u32>,
+    text: &'a str,
+}
+
+fn char_class(c: char) -> TokenClass {
+    if c == '\r' || c == '\n' {
+        TokenClass::LineBreak
+    } else if c.is_whitespace() {
+        TokenClass::Space
+    } else if c.is_alphanumeric() || c == '_' {
+        TokenClass::Word
+    } else {
+        TokenClass::Other
+    }
+}
+
+/// Splits lines into words, whitespace runs, single punctuation characters and line breaks.
+/// Whitespace and line breaks are left out when the options ignore them.
+fn tokenize<'a>(lines: &[&'a str], first_line: u32, options: &DiffOptions) -> Vec<Token<'a>> {
+    let mut tokens = Vec::new();
+    for (offset, line) in lines.iter().enumerate() {
+        let line_index = first_line + offset as u32;
+        let mut chars = line.char_indices().peekable();
+        while let Some((start, c)) = chars.next() {
+            let class = char_class(c);
+            let mut end = start + c.len_utf8();
+            if class != TokenClass::Other {
+                while let Some(&(next, nc)) = chars.peek() {
+                    if char_class(nc) != class {
+                        break;
+                    }
+                    end = next + nc.len_utf8();
+                    chars.next();
+                }
+            }
+            let keep = match class {
+                TokenClass::Space => options.whitespace == Whitespace::Exact,
+                TokenClass::LineBreak => !options.ignore_line_endings,
+                TokenClass::Word | TokenClass::Other => true,
+            };
+            if keep {
+                tokens.push(Token {
+                    line: line_index,
+                    bytes: start as u32..end as u32,
+                    text: &line[start..end],
+                });
+            }
+        }
+    }
+    tokens
+}
+
+fn word_diff(
+    left: &[&str],
+    left_start: u32,
+    right: &[&str],
+    right_start: u32,
+    options: &DiffOptions,
+) -> (Vec<Span>, Vec<Span>) {
+    let size = |lines: &[&str]| lines.iter().map(|line| line.len()).sum::<usize>();
+    if left.is_empty()
+        || right.is_empty()
+        || size(left) > INLINE_MAX_BYTES
+        || size(right) > INLINE_MAX_BYTES
+    {
+        return (Vec::new(), Vec::new());
+    }
+    let left_tokens = tokenize(left, left_start, options);
+    let right_tokens = tokenize(right, right_start, options);
+
+    let mut interner = Interner::new(left_tokens.len() + right_tokens.len());
+    let before = left_tokens
+        .iter()
+        .map(|t| interner.intern(t.text))
+        .collect();
+    let after = right_tokens
+        .iter()
+        .map(|t| interner.intern(t.text))
+        .collect();
+    let input = InternedInput {
+        before,
+        after,
+        interner,
+    };
+    let mut token_diff = Diff::compute(Algorithm::Myers, &input);
+    token_diff.postprocess_no_heuristic(&input);
+
+    let left_changed = (0..left_tokens.len()).filter(|&i| token_diff.is_removed(i as u32));
+    let right_changed = (0..right_tokens.len()).filter(|&i| token_diff.is_added(i as u32));
+    (
+        merge_spans(left_changed.map(|i| &left_tokens[i]), left, left_start),
+        merge_spans(right_changed.map(|i| &right_tokens[i]), right, right_start),
+    )
+}
+
+/// Joins changed tokens on the same line when only whitespace is between them.
+fn merge_spans<'a>(
+    changed: impl Iterator<Item = &'a Token<'a>>,
+    lines: &[&str],
+    first_line: u32,
+) -> Vec<Span> {
+    let mut spans: Vec<Span> = Vec::new();
+    for token in changed {
+        if let Some(last) = spans.last_mut()
+            && last.line == token.line
+        {
+            let line = lines[(token.line - first_line) as usize];
+            let gap = &line[last.bytes.end as usize..token.bytes.start as usize];
+            if gap
+                .chars()
+                .all(|c| c.is_whitespace() && c != '\r' && c != '\n')
+            {
+                last.bytes.end = token.bytes.end;
+                continue;
+            }
+        }
+        spans.push(Span {
+            line: token.line,
+            bytes: token.bytes.clone(),
+        });
+    }
+    spans
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ranges(diff: &TextDiff) -> Vec<(Range<u32>, Range<u32>)> {
+        diff.hunks
+            .iter()
+            .map(|h| (h.left.clone(), h.right.clone()))
+            .collect()
+    }
+
+    fn span_texts<'a>(text: &'a str, spans: &[Span]) -> Vec<&'a str> {
+        let lines = split_lines(text);
+        spans
+            .iter()
+            .map(|s| &lines[s.line as usize][s.bytes.start as usize..s.bytes.end as usize])
+            .collect()
+    }
+
+    #[test]
+    fn split_lines_keeps_line_breaks() {
+        assert_eq!(split_lines("a\nb\r\nc\rd"), ["a\n", "b\r\n", "c\r", "d"]);
+        assert_eq!(split_lines("a\n"), ["a\n"]);
+        assert!(split_lines("").is_empty());
+    }
+
+    #[test]
+    fn identical() {
+        assert!(diff("a\nb\n", "a\nb\n", &DiffOptions::default()).is_empty());
+    }
+
+    #[test]
+    fn insert_delete_modify() {
+        let options = DiffOptions::default();
+        assert_eq!(
+            ranges(&diff("a\nc\n", "a\nb\nc\n", &options)),
+            [(1..1, 1..2)]
+        );
+        assert_eq!(
+            ranges(&diff("a\nb\nc\n", "a\nc\n", &options)),
+            [(1..2, 1..1)]
+        );
+        assert_eq!(
+            ranges(&diff("a\nb\nc\n", "a\nB\nc\n", &options)),
+            [(1..2, 1..2)]
+        );
+    }
+
+    #[test]
+    fn whitespace_options() {
+        let left = "fn x() {\n    a;\n}\n";
+        let right = "fn x() {\n  a; \n}\n";
+        let exact = DiffOptions::default();
+        let trim = DiffOptions {
+            whitespace: Whitespace::Trim,
+            ..exact
+        };
+        let ignore = DiffOptions {
+            whitespace: Whitespace::Ignore,
+            ..exact
+        };
+        assert_eq!(diff(left, right, &exact).hunks.len(), 1);
+        assert!(diff(left, right, &trim).is_empty());
+        assert!(diff("a b\n", "ab\n", &ignore).is_empty());
+        assert!(!diff("a b\n", "ab\n", &trim).is_empty());
+    }
+
+    #[test]
+    fn line_endings() {
+        let strict = DiffOptions {
+            ignore_line_endings: false,
+            ..DiffOptions::default()
+        };
+        let result = diff("a\r\nb\r\n", "a\nb\n", &DiffOptions::default());
+        assert!(result.is_empty());
+        assert!(result.line_endings_differ);
+        assert_eq!(
+            ranges(&diff("a\r\nb\r\n", "a\nb\n", &strict)),
+            [(0..2, 0..2)]
+        );
+        assert!(!diff("a\n", "a\n", &strict).line_endings_differ);
+    }
+
+    #[test]
+    fn missing_final_line_break_is_a_change() {
+        let result = diff("a\nb", "a\nb\n", &DiffOptions::default());
+        assert_eq!(ranges(&result), [(1..2, 1..2)]);
+    }
+
+    #[test]
+    fn word_spans() {
+        let left = "let x = 1;\n";
+        let right = "let y = 1;\n";
+        let result = diff(left, right, &DiffOptions::default());
+        assert_eq!(span_texts(left, &result.hunks[0].left_spans), ["x"]);
+        assert_eq!(span_texts(right, &result.hunks[0].right_spans), ["y"]);
+    }
+
+    #[test]
+    fn word_spans_merge_over_whitespace() {
+        let left = "a b c\n";
+        let right = "a x y c\n";
+        let result = diff(left, right, &DiffOptions::default());
+        assert_eq!(span_texts(left, &result.hunks[0].left_spans), ["b"]);
+        assert_eq!(span_texts(right, &result.hunks[0].right_spans), ["x y"]);
+    }
+
+    #[test]
+    fn word_spans_use_byte_offsets() {
+        let left = "città è bella\n";
+        let right = "città era bella\n";
+        let result = diff(left, right, &DiffOptions::default());
+        assert_eq!(span_texts(left, &result.hunks[0].left_spans), ["è"]);
+        assert_eq!(span_texts(right, &result.hunks[0].right_spans), ["era"]);
+    }
+
+    #[test]
+    fn word_spans_on_line_break_change() {
+        let strict = DiffOptions {
+            ignore_line_endings: false,
+            ..DiffOptions::default()
+        };
+        let left = "a\r\n";
+        let right = "a\n";
+        let result = diff(left, right, &strict);
+        assert_eq!(span_texts(left, &result.hunks[0].left_spans), ["\r\n"]);
+        assert_eq!(span_texts(right, &result.hunks[0].right_spans), ["\n"]);
+    }
+
+    #[test]
+    fn no_word_spans_for_pure_insert() {
+        let result = diff("a\n", "a\nb\n", &DiffOptions::default());
+        assert!(result.hunks[0].left_spans.is_empty());
+        assert!(result.hunks[0].right_spans.is_empty());
+    }
+}

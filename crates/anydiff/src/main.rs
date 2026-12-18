@@ -1,8 +1,11 @@
-use std::io::{self, Write};
+mod print_diff;
 
-use anydiff_core::{Content, LineEnding, Locator, NodeKind, Source};
+use std::io::{self, Write};
+use std::process::ExitCode;
+
+use anydiff_core::{Content, DiffOptions, LineEnding, Locator, NodeKind, Source, Whitespace};
 use anyhow::Result;
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 const LOCATOR_HELP: &str = "\
 A LOCATOR is PATH for a file or folder on disk, or PATH@REV for the same path at a Git revision.
@@ -24,16 +27,50 @@ enum Command {
     Cat { locator: String },
     /// List the files under a folder
     Ls { locator: String },
+    /// Compare two files and print a unified diff. Exit code 0 if equal, 1 if different, 2 on error.
+    Diff {
+        left: String,
+        right: String,
+        /// Number of unchanged lines around each change
+        #[arg(short = 'U', long, default_value_t = 3)]
+        context: u32,
+        /// Ignore whitespace at the start and end of lines
+        #[arg(long, conflicts_with = "ignore_whitespace")]
+        trim_whitespace: bool,
+        /// Ignore all whitespace inside lines
+        #[arg(short = 'w', long)]
+        ignore_whitespace: bool,
+        /// Treat CRLF, CR and LF as different
+        #[arg(long)]
+        strict_eol: bool,
+        #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
+        color: ColorWhen,
+    },
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
+#[derive(Clone, Copy, ValueEnum)]
+enum ColorWhen {
+    Auto,
+    Always,
+    Never,
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
-        Command::Info { locator } => info(&open(&locator)?),
+        Command::Info { locator } => info(&open(&locator)?)?,
         Command::Cat { locator } => {
             let bytes = open(&locator)?.read()?;
             io::stdout().write_all(&bytes)?;
-            Ok(())
         }
         Command::Ls { locator } => {
             let mut out = io::stdout().lock();
@@ -44,13 +81,120 @@ fn main() -> Result<()> {
                     NodeKind::Submodule => writeln!(out, "{}  (submodule)", entry.path)?,
                 }
             }
-            Ok(())
+        }
+        Command::Diff {
+            left,
+            right,
+            context,
+            trim_whitespace,
+            ignore_whitespace,
+            strict_eol,
+            color,
+        } => {
+            let whitespace = if ignore_whitespace {
+                Whitespace::Ignore
+            } else if trim_whitespace {
+                Whitespace::Trim
+            } else {
+                Whitespace::Exact
+            };
+            let options = DiffOptions {
+                whitespace,
+                ignore_line_endings: !strict_eol,
+            };
+            let color = match color {
+                ColorWhen::Auto => anstream::ColorChoice::Auto,
+                ColorWhen::Always => anstream::ColorChoice::Always,
+                ColorWhen::Never => anstream::ColorChoice::Never,
+            };
+            let differ = diff(&open(&left)?, &open(&right)?, &options, context, color)?;
+            return Ok(ExitCode::from(u8::from(differ)));
         }
     }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn open(text: &str) -> Result<Source> {
     Ok(Source::open(&Locator::parse(text))?)
+}
+
+/// Prints the diff of two files. Returns true if they differ.
+fn diff(
+    left: &Source,
+    right: &Source,
+    options: &DiffOptions,
+    context: u32,
+    color: anstream::ColorChoice,
+) -> Result<bool> {
+    let left_label = left.locator().to_string();
+    let right_label = right.locator().to_string();
+    let (left_content, right_content) = (left.read_content()?, right.read_content()?);
+    let (left_text, left_format, right_text, right_format) = match (left_content, right_content) {
+        (
+            Content::Text {
+                text: lt,
+                format: lf,
+                ..
+            },
+            Content::Text {
+                text: rt,
+                format: rf,
+                ..
+            },
+        ) => (lt, lf, rt, rf),
+        (l, r) => {
+            let differ = l != r;
+            if differ {
+                println!("Binary files {left_label} and {right_label} differ");
+            }
+            return Ok(differ);
+        }
+    };
+
+    if (left_format.encoding, left_format.bom) != (right_format.encoding, right_format.bom) {
+        eprintln!(
+            "note: encodings differ: {} and {}",
+            describe_encoding(left_format.encoding.name(), left_format.bom),
+            describe_encoding(right_format.encoding.name(), right_format.bom)
+        );
+    }
+    let result = anydiff_core::diff::diff(&left_text, &right_text, options);
+    if result.line_endings_differ && options.ignore_line_endings {
+        eprintln!(
+            "note: line endings differ ({} and {}) and are ignored. Use --strict-eol to compare them.",
+            eol_name(left_format.line_ending),
+            eol_name(right_format.line_ending)
+        );
+    }
+    let mut out = anstream::AutoStream::new(io::stdout().lock(), color);
+    print_diff::print(
+        &mut out,
+        &left_text,
+        &right_text,
+        &result,
+        context,
+        &left_label,
+        &right_label,
+    )?;
+    Ok(!result.is_empty())
+}
+
+fn describe_encoding(name: &str, bom: bool) -> String {
+    if bom {
+        format!("{name} with BOM")
+    } else {
+        name.to_string()
+    }
+}
+
+fn eol_name(line_ending: LineEnding) -> &'static str {
+    match line_ending {
+        LineEnding::None => "none",
+        LineEnding::Lf => "LF",
+        LineEnding::CrLf => "CRLF",
+        LineEnding::Cr => "CR",
+        LineEnding::Mixed => "mixed",
+    }
 }
 
 fn info(source: &Source) -> Result<()> {
@@ -79,16 +223,9 @@ fn info(source: &Source) -> Result<()> {
                 format,
                 lossless,
             } => {
-                let line_ending = match format.line_ending {
-                    LineEnding::None => "none",
-                    LineEnding::Lf => "LF",
-                    LineEnding::CrLf => "CRLF",
-                    LineEnding::Cr => "CR",
-                    LineEnding::Mixed => "mixed",
-                };
                 println!("encoding  {}", format.encoding.name());
                 println!("bom       {}", yes_no(format.bom));
-                println!("eol       {line_ending}");
+                println!("eol       {}", eol_name(format.line_ending));
                 println!("lines     {}", text.lines().count());
                 if !lossless {
                     println!("warning   saving this text again would change its bytes");
