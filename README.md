@@ -84,12 +84,14 @@ A folder on disk inside a Git working tree takes the blob id of unchanged files 
 
 ## Window
 
-The window shows two files side by side, or the tree of two folders.
+The window shows two files side by side, or the tree of two folders. It uses the fonts of the system. The button at the top right switches between the system theme, light and dark.
 
 Files:
 
 - Changed blocks are colored and joined by bands. Changed words have a stronger color.
-- The two sides scroll together and keep the middle line aligned. The strip at the right edge marks every change. Click or drag it to jump.
+- The two sides scroll together and keep the middle line aligned. Each side has a scroll bar on its outer edge that marks every change. Click or drag it to jump.
+- The header of each side shows the file name, the folder, the revision, and a lock for a read-only side or a pencil for an editable one.
+- The status bar shows the line and column of the cursor, the selection, the encoding and the line breaks.
 - F7 and Shift+F7 go to the next and previous change. Page Up, Page Down, Ctrl+Home and Ctrl+End scroll.
 - The toolbar sets whitespace comparison, line endings, and side by side or unified view.
 
@@ -108,8 +110,9 @@ Editing:
 
 Folders:
 
-- Folders come first, then files. Each changed file has the status letter of `compare`.
-- Checkboxes filter by status. Equal files and folders are hidden by default.
+- The left and right folders are two columns of one tree, with the status of each file between them. Folders come first, then files.
+- File names have the color of their status. A moved file shows its old folder on the left.
+- The buttons with counts filter by status. Equal files and folders are hidden by default.
 - Double-click a file, or select it with the arrow keys and press Enter, to compare it. Esc goes back to the tree.
 
 ## Install

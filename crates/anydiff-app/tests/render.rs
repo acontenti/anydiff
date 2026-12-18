@@ -44,7 +44,8 @@ fn main() {
 fn input(label: &str, text: &str) -> FileInput {
     FileInput {
         label: label.to_string(),
-        path: "main.rs".into(),
+        path: label.split('@').next().unwrap().into(),
+        revision: label.split_once('@').map(|(_, rev)| rev.to_string()),
         content: Some(decode(text.as_bytes().to_vec())),
         disk_path: None,
     }
@@ -221,6 +222,7 @@ fn edit_save_undo_and_find() {
     let input = |source: &Source, disk: bool| FileInput {
         label: source.locator().to_string(),
         path: path.clone(),
+        revision: (!disk).then(|| "HEAD".to_string()),
         content: Some(source.read_content().unwrap()),
         disk_path: disk.then(|| path.clone()),
     };
@@ -329,4 +331,85 @@ fn unsaved_edits_ask_before_going_back() {
         std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
         "one\nTWO\n"
     );
+}
+
+#[test]
+fn light_theme() {
+    let app = App::from_loaded(Loaded::Files(
+        input("main.rs@HEAD~1", LEFT),
+        input("main.rs", RIGHT),
+    ));
+    render(app, [1100.0, 460.0], "light_file", |harness| {
+        harness.ctx.set_theme(egui::ThemePreference::Light);
+        for _ in 0..20 {
+            harness.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let (_repo, app) = folder_app();
+    render(app, [800.0, 300.0], "light_folder", |harness| {
+        harness.ctx.set_theme(egui::ThemePreference::Light);
+        harness.run();
+    });
+}
+
+#[test]
+fn both_sides_editable() {
+    use anydiff_app::Side;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("old/main.rs", LEFT).write("new/main.rs", RIGHT);
+    let disk = |rel: &str| {
+        let path = repo.path().join(rel);
+        FileInput {
+            label: rel.to_string(),
+            path: rel.into(),
+            revision: None,
+            content: Some(decode(std::fs::read(&path).unwrap())),
+            disk_path: Some(path),
+        }
+    };
+    let mut app = App::from_loaded(Loaded::Files(disk("old/main.rs"), disk("new/main.rs")));
+    let view = app.file_view().unwrap();
+    assert!(view.is_writable(Side::Left));
+    assert!(view.is_writable(Side::Right));
+    render(app, [1100.0, 460.0], "both_editable", |_| {});
+}
+
+#[test]
+fn current_change_is_outlined() {
+    let app = App::from_loaded(Loaded::Files(
+        input("main.rs@HEAD~1", LEFT),
+        input("main.rs", RIGHT),
+    ));
+    let mut harness = Harness::builder()
+        .with_size([1100.0, 460.0])
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    harness.run();
+    assert_eq!(
+        harness.state_mut().file_view().unwrap().current_change(),
+        None
+    );
+    harness.key_press(egui::Key::F7);
+    harness.run();
+    harness.key_press(egui::Key::F7);
+    harness.run();
+    assert_eq!(
+        harness.state_mut().file_view().unwrap().current_change(),
+        Some(1)
+    );
+    for _ in 0..10 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.run();
+    save(&mut harness, "current_change");
+
+    harness.key_press(egui::Key::F7);
+    harness.run();
+    assert_eq!(
+        harness.state_mut().file_view().unwrap().current_change(),
+        Some(2)
+    );
+    save(&mut harness, "current_change_curve");
 }

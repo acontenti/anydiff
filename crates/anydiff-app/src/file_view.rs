@@ -48,6 +48,8 @@ enum Dialog {
 
 /// Width of the strip with change markers at the right edge.
 const OVERVIEW_WIDTH: f32 = 14.0;
+/// Height of the horizontal scroll bars.
+const SCROLL_BAR_HEIGHT: f32 = 10.0;
 /// Width of the band between the two panes.
 const MIDDLE_WIDTH: f32 = 48.0;
 /// Space between the line numbers and the text.
@@ -61,9 +63,15 @@ const SYNC_DIFF_BYTES: usize = 256 * 1024;
 struct Geometry {
     panes: [Rect; 2],
     texts: [Rect; 2],
+    /// Line number columns: at the right edge of the left pane and at the left edge of the right pane.
+    gutters: [Rect; 2],
     middle: Rect,
-    overview: Rect,
+    /// Vertical scroll bars with change markers: left of the left pane, right of the right pane.
+    overviews: [Rect; 2],
+    /// Horizontal scroll bars under the text of each pane.
+    horizontal_bars: [Rect; 2],
     line_height: f32,
+    digit_width: f32,
     visible: f32,
 }
 
@@ -99,6 +107,9 @@ pub struct FileView {
     find: Option<FindBar>,
     dialog: Option<Dialog>,
     pub message: Option<String>,
+    /// Side and position of the cursor in the last frame, and when it got there.
+    /// The cursor is shown without blinking for a moment after it moves.
+    cursor_seen: (Side, usize, f64),
 }
 
 impl FileView {
@@ -143,6 +154,7 @@ impl FileView {
             find: None,
             dialog: None,
             message: None,
+            cursor_seen: (Side::Right, 0, 0.0),
         };
         view.recompute_now();
         view
@@ -153,6 +165,21 @@ impl FileView {
         self.options = options;
         self.recompute_now();
         self
+    }
+
+    /// The file name of the right side, or of the left side if the right side has no file.
+    pub fn title(&self) -> String {
+        let pane = if self.panes[1].note.is_some() {
+            &self.panes[0]
+        } else {
+            &self.panes[1]
+        };
+        pane.label.clone()
+    }
+
+    /// Index of the current change, the one that F7 moved to or that contains the cursor.
+    pub fn current_change(&self) -> Option<usize> {
+        self.current
     }
 
     /// Number of changed blocks.
@@ -361,9 +388,6 @@ impl FileView {
         }
         self.refresh_diff(&ctx);
         self.toolbar(ui);
-        if let Some(message) = &self.message {
-            ui.colored_label(ui.visuals().error_fg_color, message.as_str());
-        }
         for side in [Side::Left, Side::Right] {
             if self.panes[index(side)].changed_on_disk {
                 let mut reload = false;
@@ -384,7 +408,7 @@ impl FileView {
                 }
             }
         }
-        ui.separator();
+        egui::Panel::bottom("anydiff file status").show(ui, |ui| self.status_bar(ui));
         match self.mode {
             ViewMode::SideBySide => self.side_by_side(ui),
             ViewMode::Unified => self.unified(ui),
@@ -437,62 +461,35 @@ impl FileView {
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
+        use egui_phosphor::regular as icon;
         ui.horizontal(|ui| {
-            if ui
-                .button("Previous change")
-                .on_hover_text("Shift+F7")
-                .clicked()
-            {
-                self.step(false);
-            }
-            if ui.button("Next change").on_hover_text("F7").clicked() {
-                self.step(true);
-            }
-            let count = self.change_count();
-            let status = match (count, self.current) {
-                (0, _) => "No differences".to_string(),
-                (n, Some(i)) => format!("Change {} of {n}", i + 1),
-                (1, None) => "1 change".to_string(),
-                (n, None) => format!("{n} changes"),
-            };
-            ui.label(status);
-            ui.separator();
-
-            let before = self.options;
-            egui::ComboBox::from_label("Whitespace")
-                .selected_text(match self.options.whitespace {
-                    Whitespace::Exact => "Compare whitespace",
-                    Whitespace::Trim => "Trim whitespace",
-                    Whitespace::Ignore => "Ignore whitespace",
-                })
-                .show_ui(ui, |ui| {
-                    let w = &mut self.options.whitespace;
-                    ui.selectable_value(w, Whitespace::Exact, "Compare whitespace");
-                    ui.selectable_value(w, Whitespace::Trim, "Trim whitespace");
-                    ui.selectable_value(w, Whitespace::Ignore, "Ignore whitespace");
-                });
-            ui.checkbox(&mut self.options.ignore_line_endings, "Ignore line endings");
-            if self.options != before {
-                self.recompute_now();
-            }
-            ui.separator();
-            ui.selectable_value(&mut self.mode, ViewMode::SideBySide, "Side by side");
-            ui.selectable_value(&mut self.mode, ViewMode::Unified, "Unified");
-            if self.diff.line_endings_differ && self.options.ignore_line_endings {
-                ui.separator();
-                ui.weak("Line endings differ");
-            }
-            if self.panes.iter().any(Pane::writable) {
-                ui.separator();
-                let dirty = self.is_dirty();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.panes.iter().any(Pane::writable) {
+                    let dirty = self.is_dirty();
+                    if ui
+                        .add_enabled(
+                            dirty,
+                            egui::Button::new(format!("{}  Save", icon::FLOPPY_DISK)),
+                        )
+                        .on_hover_text("Save the edited side (Ctrl+S)")
+                        .clicked()
+                    {
+                        self.save_all();
+                    }
+                }
+                let finding = self.find.is_some();
                 if ui
-                    .add_enabled(dirty, egui::Button::new("Save"))
-                    .on_hover_text("Ctrl+S")
+                    .selectable_label(finding, icon::MAGNIFYING_GLASS)
+                    .on_hover_text("Find (Ctrl+F)")
                     .clicked()
                 {
-                    self.save_all();
+                    self.toggle_find();
                 }
-            }
+                ui.separator();
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    self.toolbar_left(ui);
+                });
+            });
         });
         if let Some(find) = &mut self.find {
             let mut close = false;
@@ -532,6 +529,86 @@ impl FileView {
                 self.find_next(forward);
             }
         }
+    }
+
+    fn toolbar_left(&mut self, ui: &mut Ui) {
+        use egui_phosphor::regular as icon;
+        if ui
+            .button(icon::ARROW_UP)
+            .on_hover_text("Previous change (Shift+F7)")
+            .clicked()
+        {
+            self.step(false);
+        }
+        if ui
+            .button(icon::ARROW_DOWN)
+            .on_hover_text("Next change (F7)")
+            .clicked()
+        {
+            self.step(true);
+        }
+        let count = self.change_count();
+        let status = match (count, self.current) {
+            (0, _) => "No differences".to_string(),
+            (n, Some(i)) => format!("Change {} of {n}", i + 1),
+            (1, None) => "1 change".to_string(),
+            (n, None) => format!("{n} changes"),
+        };
+        ui.label(status);
+        ui.separator();
+
+        let before = self.options;
+        ui.weak("Whitespace");
+        segmented(ui, |ui| {
+            let w = &mut self.options.whitespace;
+            ui.selectable_value(w, Whitespace::Exact, "Compare")
+                .on_hover_text("Compare all whitespace");
+            ui.selectable_value(w, Whitespace::Trim, "Trim")
+                .on_hover_text("Ignore whitespace at the start and end of lines");
+            ui.selectable_value(w, Whitespace::Ignore, "Ignore")
+                .on_hover_text("Ignore all whitespace inside lines");
+        });
+        ui.checkbox(&mut self.options.ignore_line_endings, "Ignore line endings")
+            .on_hover_text("Compare CRLF, CR and LF as equal");
+        if self.options != before {
+            self.recompute_now();
+        }
+        ui.separator();
+        segmented(ui, |ui| {
+            ui.selectable_value(
+                &mut self.mode,
+                ViewMode::SideBySide,
+                format!("{}  Side by side", icon::COLUMNS),
+            );
+            ui.selectable_value(
+                &mut self.mode,
+                ViewMode::Unified,
+                format!("{}  Unified", icon::ROWS),
+            );
+        });
+        if self.diff.line_endings_differ && self.options.ignore_line_endings {
+            ui.separator();
+            ui.weak("Line endings differ");
+        }
+    }
+
+    /// Opens the find bar with the selected text, or closes it.
+    fn toggle_find(&mut self) {
+        if self.find.is_some() {
+            self.find = None;
+            return;
+        }
+        let editor = &self.panes[index(self.active)].editor;
+        let query = if editor.selection.is_empty() || editor.selected_text().contains('\n') {
+            String::new()
+        } else {
+            editor.selected_text().to_string()
+        };
+        self.find = Some(FindBar {
+            query,
+            match_case: false,
+            focus: true,
+        });
     }
 
     fn find_regex(&self) -> Option<Regex> {
@@ -606,30 +683,53 @@ impl FileView {
         let font = FontId::monospace(FONT_SIZE);
         let line_height = ui.fonts_mut(|f| f.row_height(&font));
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
-        let header_height = line_height + 6.0;
-        let body = Rect::from_min_max(pos2(rect.left(), rect.top() + header_height), rect.max);
-        let pane_width = ((body.width() - OVERVIEW_WIDTH - MIDDLE_WIDTH) / 2.0).max(0.0);
-        let left = Rect::from_min_size(body.min, vec2(pane_width, body.height()));
+        let header_height = line_height + 14.0;
+        let body = Rect::from_min_max(
+            pos2(rect.left(), rect.top() + header_height),
+            pos2(rect.right(), rect.bottom() - SCROLL_BAR_HEIGHT),
+        );
+        let pane_width = ((body.width() - 2.0 * OVERVIEW_WIDTH - MIDDLE_WIDTH) / 2.0).max(0.0);
+        let left_overview = Rect::from_min_size(body.min, vec2(OVERVIEW_WIDTH, body.height()));
+        let left = Rect::from_min_size(left_overview.right_top(), vec2(pane_width, body.height()));
         let middle = Rect::from_min_size(left.right_top(), vec2(MIDDLE_WIDTH, body.height()));
         let right = Rect::from_min_size(middle.right_top(), vec2(pane_width, body.height()));
-        let overview = Rect::from_min_size(right.right_top(), vec2(OVERVIEW_WIDTH, body.height()));
-        let text_rect = |pane: &Pane, rect: Rect| {
+        let right_overview =
+            Rect::from_min_size(right.right_top(), vec2(OVERVIEW_WIDTH, body.height()));
+        let gutter_width = |pane: &Pane| {
             let digits = pane.editor.lines().len().max(1).to_string().len() as f32;
-            let gutter = digits * digit_width + 2.0 * GUTTER_PADDING;
+            digits * digit_width + 2.0 * GUTTER_PADDING
+        };
+        let (left_width, right_width) =
+            (gutter_width(&self.panes[0]), gutter_width(&self.panes[1]));
+        let gutters = [
+            Rect::from_min_max(pos2(left.right() - left_width, left.top()), left.max),
+            Rect::from_min_max(right.min, pos2(right.left() + right_width, right.bottom())),
+        ];
+        let texts = [
             Rect::from_min_max(
-                pos2(rect.left() + gutter + GUTTER_PADDING, rect.top()),
-                rect.max,
+                pos2(left.left() + GUTTER_PADDING, left.top()),
+                pos2(gutters[0].left() - GUTTER_PADDING, left.bottom()),
+            ),
+            Rect::from_min_max(
+                pos2(gutters[1].right() + GUTTER_PADDING, right.top()),
+                right.max,
+            ),
+        ];
+        let bar = |text: Rect| {
+            Rect::from_min_max(
+                pos2(text.left(), text.bottom()),
+                pos2(text.right(), text.bottom() + SCROLL_BAR_HEIGHT),
             )
         };
         Geometry {
             panes: [left, right],
-            texts: [
-                text_rect(&self.panes[0], left),
-                text_rect(&self.panes[1], right),
-            ],
+            gutters,
+            horizontal_bars: [bar(texts[0]), bar(texts[1])],
+            texts,
             middle,
-            overview,
+            overviews: [left_overview, right_overview],
             line_height,
+            digit_width,
             visible: body.height() / line_height,
         }
     }
@@ -663,12 +763,25 @@ impl FileView {
         let edited = if response.has_focus() {
             self.handle_keys(ui, &geometry)
         } else {
+            let (f7, shift) = ui.input(|i| (i.key_pressed(Key::F7), i.modifiers.shift));
+            if f7 {
+                self.step(!shift);
+            }
             false
         };
         if edited {
             self.refresh_diff(ui.ctx());
         }
         self.apply_scroll(&geometry);
+        let editor = &self.panes[index(self.active)].editor;
+        let head = editor.selection.head;
+        if (self.cursor_seen.0, self.cursor_seen.1) != (self.active, head) {
+            self.cursor_seen = (self.active, head, ui.input(|i| i.time));
+            let line = editor.line_col(head).0 as u32;
+            if let Some(hunk) = self.blocks.at(self.active, line) {
+                self.current = Some(hunk);
+            }
+        }
 
         let painter = ui.painter_at(rect);
         let header_height = geometry.panes[0].top() - rect.top();
@@ -680,16 +793,13 @@ impl FileView {
                 pos2(pane_rect.left(), rect.top()),
                 vec2(pane_rect.width(), header_height),
             );
-            let pane = &self.panes[i];
-            let dirty = if pane.is_dirty() { "* " } else { "" };
-            let label = format!("{dirty}{}   {}", pane.label, pane.info());
-            ui.painter_at(header).text(
-                header.left_center() + vec2(6.0, 0.0),
-                Align2::LEFT_CENTER,
-                label,
-                FontId::proportional(FONT_SIZE),
-                ui.visuals().strong_text_color(),
+            ui.painter().rect_filled(header, 0.0, palette.gutter);
+            let mut header_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(header.shrink2(vec2(8.0, 0.0)))
+                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
+            self.header(&mut header_ui, side);
             let focused = response.has_focus() && self.active == side;
             self.draw_pane(
                 ui,
@@ -703,8 +813,18 @@ impl FileView {
             );
         }
         self.draw_connectors(&painter, &geometry, &palette);
+        self.draw_current_outline(&painter, &geometry, &palette);
         self.draw_transfer_buttons(ui, &geometry);
-        self.draw_overview(&painter, &geometry, &palette, ui.visuals().text_color());
+        for side in [Side::Left, Side::Right] {
+            self.draw_overview(
+                &painter,
+                &geometry,
+                side,
+                &palette,
+                ui.visuals().text_color(),
+            );
+        }
+        self.draw_horizontal_bars(&painter, &geometry, ui.visuals().text_color());
 
         if response.has_focus() {
             let pane = &self.panes[index(self.active)];
@@ -721,6 +841,54 @@ impl FileView {
                 });
             }
         }
+    }
+
+    /// File name, folder, revision and state of one side, laid out right to left.
+    fn header(&self, ui: &mut Ui, side: Side) {
+        use egui::RichText;
+        use egui_phosphor::regular as icon;
+        let pane = &self.panes[index(side)];
+        ui.weak(RichText::new(pane.info()).small());
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let (state, tip) = if pane.note.is_some() {
+                (icon::FILE, "No text to edit")
+            } else if pane.is_new_file() {
+                (icon::FILE_PLUS, "New file: saving creates it")
+            } else if pane.writable() {
+                (icon::PENCIL_SIMPLE, "Editable: a file on disk")
+            } else {
+                (icon::LOCK_SIMPLE, "Read-only")
+            };
+            ui.label(state).on_hover_text(tip);
+            let name = pane
+                .path
+                .file_name()
+                .map_or_else(|| pane.label.clone(), |n| n.to_string_lossy().into_owned());
+            ui.label(RichText::new(name).strong())
+                .on_hover_text(&pane.label);
+            if pane.is_dirty() {
+                ui.label(RichText::new(icon::CIRCLE).color(ui.visuals().warn_fg_color))
+                    .on_hover_text("Unsaved edits");
+            }
+            if let Some(revision) = &pane.revision {
+                egui::Frame::new()
+                    .fill(ui.visuals().widgets.inactive.bg_fill)
+                    .corner_radius(4)
+                    .inner_margin(egui::Margin::symmetric(6, 1))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(format!("{}  {revision}", icon::GIT_COMMIT)).small(),
+                        );
+                    });
+            }
+            if let Some(parent) = pane.path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                ui.add(
+                    egui::Label::new(RichText::new(parent.display().to_string()).weak().small())
+                        .truncate(),
+                )
+                .on_hover_text(&pane.label);
+            }
+        });
     }
 
     /// Byte under a point of a pane, as a position in the editor text.
@@ -791,11 +959,27 @@ impl FileView {
         let side = [Side::Left, Side::Right]
             .into_iter()
             .find(|s| geometry.panes[index(*s)].contains(point));
-        if response.is_pointer_button_down_on() && geometry.overview.contains(point) {
-            let fraction = (point.y - geometry.overview.top()) / geometry.overview.height();
-            self.offsets[1] = fraction * self.blocks.right_len as f32 - geometry.visible / 2.0;
-            self.sync(Side::Right, geometry.visible);
-            return;
+        if response.is_pointer_button_down_on() {
+            for side in [Side::Left, Side::Right] {
+                let i = index(side);
+                let bar = geometry.overviews[i];
+                if bar.contains(point) {
+                    let total = [self.blocks.left_len, self.blocks.right_len][i] as f32;
+                    let fraction = (point.y - bar.top()) / bar.height();
+                    self.offsets[i] = fraction * total - geometry.visible / 2.0;
+                    self.sync(side, geometry.visible);
+                    return;
+                }
+                let bar = geometry.horizontal_bars[i];
+                if bar.contains(point) {
+                    let content = self.content_width(geometry);
+                    let fraction = (point.x - bar.left()) / bar.width();
+                    let max = (content - geometry.texts[i].width()).max(0.0);
+                    self.horizontal =
+                        (fraction * content - geometry.texts[i].width() / 2.0).clamp(0.0, max);
+                    return;
+                }
+            }
         }
         let Some(side) = side else {
             return;
@@ -839,7 +1023,10 @@ impl FileView {
             self.sync(side, geometry.visible);
         }
         if delta.x != 0.0 {
-            self.horizontal = (self.horizontal - delta.x).max(0.0);
+            let max = (self.content_width(geometry)
+                - geometry.texts[0].width().min(geometry.texts[1].width()))
+            .max(0.0);
+            self.horizontal = (self.horizontal - delta.x).clamp(0.0, max);
         }
     }
 
@@ -972,6 +1159,11 @@ impl FileView {
         if let Some(target) = self.pending_jump.take() {
             self.offsets[0] = self.blocks.start(target, Side::Left) as f32 - visible / 3.0;
             self.sync(Side::Left, visible);
+            let line = self.blocks.start(target, self.active) as usize;
+            let editor = &mut self.panes[index(self.active)].editor;
+            let pos = editor.pos(line, 0);
+            editor.click(pos, false);
+            self.current = Some(target);
         }
         if self.reveal_cursor {
             self.reveal_cursor = false;
@@ -986,7 +1178,7 @@ impl FileView {
             }
             let width = geometry.texts[i].width();
             let column = editor.visual_column(editor.line_of(editor.selection.head), col) as f32;
-            let x = column * geometry.line_height * 0.55;
+            let x = column * geometry.digit_width;
             if x < self.horizontal {
                 self.horizontal = (x - 40.0).max(0.0);
             } else if x > self.horizontal + width - 40.0 {
@@ -1033,15 +1225,14 @@ impl FileView {
             );
             return;
         }
-        let gutter = Rect::from_min_max(
-            rect.min,
-            pos2(text_rect.left() - GUTTER_PADDING, rect.bottom()),
-        );
+        let gutter = geometry.gutters[i];
         painter.rect_filled(gutter, 0.0, palette.gutter);
         let text_painter = ui.painter_at(text_rect);
         let editor = &pane.editor;
         let selection = editor.selection.range();
         let selection_color = ui.visuals().selection.bg_fill;
+        let cursor_line = editor.line_col(editor.selection.head).0;
+        let current_line_color = ui.visuals().text_color().gamma_multiply(0.06);
         let match_color = Color32::from_rgba_unmultiplied(0xd0, 0xa0, 0x20, 0x70);
 
         let offset = self.offsets[i];
@@ -1054,6 +1245,9 @@ impl FileView {
             let hunk = self.blocks.at(side, line as u32);
             if let Some(h) = hunk {
                 painter.rect_filled(line_rect, 0.0, palette.block(self.blocks.kind(h)));
+            }
+            if focused && line == cursor_line && selection.is_empty() {
+                painter.rect_filled(line_rect, 0.0, current_line_color);
             }
             painter.text(
                 pos2(gutter.right() - GUTTER_PADDING, y),
@@ -1136,7 +1330,16 @@ impl FileView {
         }
 
         if focused && let Some(cursor) = self.cursor_rect(ui, side, geometry, font) {
-            text_painter.rect_filled(cursor, 0.0, ui.visuals().text_cursor.stroke.color);
+            let (_, _, since) = self.cursor_seen;
+            let elapsed = ui.input(|i| i.time) - since;
+            let blink = ui.visuals().text_cursor.blink;
+            if !blink || elapsed < 0.6 || ((elapsed * 2.0) as u64).is_multiple_of(2) {
+                text_painter.rect_filled(cursor, 0.0, ui.visuals().text_cursor.stroke.color);
+            }
+            if blink {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+            }
         }
     }
 
@@ -1144,6 +1347,7 @@ impl FileView {
     fn draw_connectors(&self, painter: &egui::Painter, geometry: &Geometry, palette: &Palette) {
         let rect = geometry.middle;
         let painter = painter.with_clip_rect(rect);
+        painter.rect_filled(rect, 0.0, palette.gutter);
         let y = |side: Side, line: u32| {
             rect.top() + (line as f32 - self.offsets[index(side)]) * geometry.line_height
         };
@@ -1185,6 +1389,49 @@ impl FileView {
         }
     }
 
+    /// Draws one closed outline around the current change: the left block, the band and the right block.
+    fn draw_current_outline(
+        &self,
+        painter: &egui::Painter,
+        geometry: &Geometry,
+        palette: &Palette,
+    ) {
+        let Some(current) = self.current.filter(|&c| c < self.blocks.hunks.len()) else {
+            return;
+        };
+        let [left_pane, right_pane] = geometry.panes;
+        let middle = geometry.middle;
+        let body = left_pane.union(middle).union(right_pane);
+        let painter = painter.with_clip_rect(body.expand(1.0));
+        let (left, right) = &self.blocks.hunks[current];
+        let y = |side: Side, line: u32| {
+            body.top() + (line as f32 - self.offsets[index(side)]) * geometry.line_height
+        };
+        let (left_top, left_bottom) = (y(Side::Left, left.start), y(Side::Left, left.end));
+        let (right_top, right_bottom) = (y(Side::Right, right.start), y(Side::Right, right.end));
+        const STEPS: usize = 12;
+        let curve = |from: f32, to: f32| {
+            (0..=STEPS).map(move |step| {
+                let t = step as f32 / STEPS as f32;
+                let s = t * t * (3.0 - 2.0 * t);
+                pos2(middle.left() + t * middle.width(), from + s * (to - from))
+            })
+        };
+        let inset = 1.0;
+        let mut points = vec![pos2(left_pane.left() + inset, left_top)];
+        points.extend(curve(left_top, right_top));
+        points.push(pos2(right_pane.right() - inset, right_top));
+        points.push(pos2(right_pane.right() - inset, right_bottom));
+        let mut back: Vec<_> = curve(left_bottom, right_bottom).collect();
+        back.reverse();
+        points.extend(back);
+        points.push(pos2(left_pane.left() + inset, left_bottom));
+        painter.add(Shape::closed_line(
+            points,
+            Stroke::new(2.0, palette.current),
+        ));
+    }
+
     /// Draws `>>` and `<<` buttons that copy a block to a side that can be edited.
     fn draw_transfer_buttons(&mut self, ui: &mut Ui, geometry: &Geometry) {
         let rect = geometry.middle;
@@ -1201,14 +1448,14 @@ impl FileView {
                         Side::Left,
                         left.start,
                         rect.left() + 1.0,
-                        ">>",
+                        egui_phosphor::regular::CARET_DOUBLE_RIGHT,
                         "Replace the right block with this block. Ctrl+click inserts it after the right block.",
                     ),
                     Side::Left => (
                         Side::Right,
                         right.start,
                         rect.right() - size.x - 1.0,
-                        "<<",
+                        egui_phosphor::regular::CARET_DOUBLE_LEFT,
                         "Replace the left block with this block. Ctrl+click inserts it after the left block.",
                     ),
                 };
@@ -1231,7 +1478,7 @@ impl FileView {
                     button.center(),
                     Align2::CENTER_CENTER,
                     label,
-                    FontId::monospace(11.0),
+                    FontId::proportional(12.0),
                     visuals.text_color(),
                 );
                 if response.clicked() {
@@ -1246,35 +1493,110 @@ impl FileView {
         }
     }
 
-    /// Draws change markers for the whole right file and a box for the visible part.
+    /// Draws the change markers of one side over its whole length, and a box for the visible part.
     fn draw_overview(
         &self,
         painter: &egui::Painter,
         geometry: &Geometry,
+        side: Side,
         palette: &Palette,
         frame_color: Color32,
     ) {
-        let rect = geometry.overview;
-        let total = self.blocks.right_len.max(1) as f32;
+        let i = index(side);
+        let rect = geometry.overviews[i];
+        painter.rect_filled(rect, 0.0, palette.gutter);
+        let total = [self.blocks.left_len, self.blocks.right_len][i].max(1) as f32;
         let y = |line: f32| rect.top() + line / total * rect.height();
         for h in 0..self.blocks.hunks.len() {
-            let (_, right) = &self.blocks.hunks[h];
-            let top = y(right.start as f32);
-            let bottom = y(right.end as f32).max(top + 2.0);
-            painter.rect_filled(
-                Rect::from_x_y_ranges(rect.left() + 2.0..=rect.right() - 2.0, top..=bottom),
-                0.0,
-                palette.word(self.blocks.kind(h)),
-            );
+            let (left, right) = &self.blocks.hunks[h];
+            let range = if side == Side::Left { left } else { right };
+            let top = y(range.start as f32);
+            let bottom = y(range.end as f32).max(top + 2.0);
+            let marker =
+                Rect::from_x_y_ranges(rect.left() + 3.0..=rect.right() - 3.0, top..=bottom);
+            painter.rect_filled(marker, 1.0, palette.word(self.blocks.kind(h)));
+            if self.current == Some(h) {
+                painter.rect_stroke(
+                    marker.expand(1.5),
+                    2.0,
+                    Stroke::new(1.5, palette.current),
+                    egui::StrokeKind::Outside,
+                );
+            }
         }
-        let top = y(self.offsets[1]);
-        let bottom = y(self.offsets[1] + geometry.visible).min(rect.bottom());
+        let top = y(self.offsets[i]);
+        let bottom = y(self.offsets[i] + geometry.visible).min(rect.bottom());
+        let thumb = Rect::from_x_y_ranges(rect.left() + 1.0..=rect.right() - 1.0, top..=bottom);
+        painter.rect_filled(thumb, 3.0, frame_color.gamma_multiply(0.12));
         painter.rect_stroke(
-            Rect::from_x_y_ranges(rect.x_range(), top..=bottom),
-            0.0,
-            Stroke::new(1.0, frame_color.gamma_multiply(0.6)),
+            thumb,
+            3.0,
+            Stroke::new(1.0, frame_color.gamma_multiply(0.35)),
             egui::StrokeKind::Inside,
         );
+    }
+
+    /// Width of the longest line of the two sides, in points.
+    fn content_width(&self, geometry: &Geometry) -> f32 {
+        let columns = self.panes.iter().map(Pane::max_columns).max().unwrap_or(0);
+        columns as f32 * geometry.digit_width + 40.0
+    }
+
+    /// Draws a horizontal scroll bar under each pane when the longest line does not fit.
+    fn draw_horizontal_bars(
+        &self,
+        painter: &egui::Painter,
+        geometry: &Geometry,
+        frame_color: Color32,
+    ) {
+        let content = self.content_width(geometry);
+        for i in 0..2 {
+            let bar = geometry.horizontal_bars[i];
+            let width = geometry.texts[i].width();
+            if content <= width || bar.width() <= 0.0 {
+                continue;
+            }
+            let start = bar.left() + self.horizontal / content * bar.width();
+            let end = (start + width / content * bar.width()).min(bar.right());
+            let thumb = Rect::from_x_y_ranges(start..=end, bar.top() + 2.0..=bar.bottom() - 2.0);
+            painter.rect_filled(thumb, 3.0, frame_color.gamma_multiply(0.3));
+        }
+    }
+
+    /// Cursor position, selection and file format of the side with the keyboard.
+    fn status_bar(&self, ui: &mut Ui) {
+        let pane = &self.panes[index(self.active)];
+        let editor = &pane.editor;
+        ui.horizontal(|ui| {
+            let side = match self.active {
+                Side::Left => "Left",
+                Side::Right => "Right",
+            };
+            ui.weak(side);
+            let (line, col) = editor.line_col(editor.selection.head);
+            let column = editor.visual_column(line, col) + 1;
+            ui.label(format!("Ln {}, Col {column}", line + 1));
+            let selected = editor.selected_text().chars().count();
+            if selected > 0 {
+                ui.weak(format!("{selected} selected"));
+            }
+            if let Some(message) = &self.message {
+                ui.colored_label(ui.visuals().warn_fg_color, message);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let state = if pane.note.is_some() {
+                    ""
+                } else if pane.is_new_file() {
+                    "New file"
+                } else if pane.writable() {
+                    "Editable"
+                } else {
+                    "Read-only"
+                };
+                ui.weak(state);
+                ui.weak(pane.info());
+            });
+        });
     }
 
     fn unified(&mut self, ui: &mut Ui) {
@@ -1323,6 +1645,19 @@ impl FileView {
 
         let first = self.unified_offset.floor().max(0.0) as usize;
         let count = (rect.height() / line_height).ceil() as usize + 1;
+        if let Some(current) = self.current.filter(|&c| c < self.hunk_rows.len()) {
+            let (left, right) = &self.blocks.hunks[current];
+            let start = self.hunk_rows[current] as f32;
+            let rows = (left.len() + right.len()) as f32;
+            let top = rect.top() + (start - self.unified_offset) * line_height;
+            let bottom = top + rows * line_height;
+            painter.rect_stroke(
+                Rect::from_x_y_ranges(rect.x_range(), top..=bottom),
+                0.0,
+                Stroke::new(2.0, palette.current),
+                egui::StrokeKind::Inside,
+            );
+        }
         for row_index in first..(first + count).min(self.rows.len()) {
             let row = self.rows[row_index];
             let y = rect.top() + (row_index as f32 - self.unified_offset) * line_height;
@@ -1384,6 +1719,18 @@ impl FileView {
     }
 }
 
+/// Draws buttons that belong together as one group.
+fn segmented(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(ui.visuals().extreme_bg_color)
+        .corner_radius(6)
+        .inner_margin(egui::Margin::same(2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            add(ui);
+        });
+}
+
 fn index(side: Side) -> usize {
     match side {
         Side::Left => 0,
@@ -1415,6 +1762,7 @@ mod tests {
         FileInput {
             label: "x".to_string(),
             path: "x.txt".into(),
+            revision: None,
             content: Some(decode(text.as_bytes().to_vec())),
             disk_path: disk.then(|| std::env::temp_dir().join("anydiff-never-written.txt")),
         }

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use anydiff_core::{Comparison, Status};
-use egui::{Color32, Key, RichText, Ui};
+use egui::{Align2, Color32, Key, Sense, Ui, pos2, vec2};
 
 /// A node of the folder tree.
 enum Node {
@@ -99,6 +99,11 @@ impl FolderView {
         };
         view.rebuild_rows();
         view
+    }
+
+    /// The two folders, for a title.
+    pub fn title(&self) -> String {
+        format!("{}  vs  {}", self.left_label, self.right_label)
     }
 
     /// Paths of the visible rows, folders with a trailing `/`.
@@ -213,10 +218,11 @@ impl FolderView {
 
     pub fn show(&mut self, ui: &mut Ui) {
         self.toolbar(ui);
-        ui.separator();
         self.handle_keys(ui);
 
-        let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 4.0;
+        let row_height = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+        let dark = ui.visuals().dark_mode;
+        self.column_headers(ui, row_height);
         let mut toggle = None;
         let mut select = None;
         let mut open = None;
@@ -225,15 +231,23 @@ impl FolderView {
             row_height,
             self.rows.len(),
             |ui, range| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 for row_index in range {
+                    let (rect, response) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), row_height),
+                        Sense::click(),
+                    );
                     let row = &self.rows[row_index];
-                    let selected = self.selected == Some(row_index);
-                    let response = ui
-                        .horizontal(|ui| {
-                            ui.set_min_height(row_height);
-                            self.row_ui(ui, row, selected)
-                        })
-                        .inner;
+                    let label = self.row_label(row);
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::TreeItem,
+                            true,
+                            self.selected == Some(row_index),
+                            &label,
+                        )
+                    });
+                    self.paint_row(ui, rect, row, row_index, &response, dark);
                     if response.clicked() {
                         select = Some(row_index);
                         if let Row::Folder { path, .. } = row {
@@ -244,6 +258,19 @@ impl FolderView {
                         && let Row::Pair { index, .. } = row
                     {
                         open = Some(*index);
+                    }
+                    if let Row::Pair { index, .. } = row {
+                        let pair = &self.comparison.pairs[*index];
+                        if let (Some(left), Some(right)) = (&pair.left, &pair.right)
+                            && left.path != right.path
+                        {
+                            response.on_hover_text(format!(
+                                "{}  {}  {}",
+                                left.path,
+                                egui_phosphor::regular::ARROW_RIGHT,
+                                right.path
+                            ));
+                        }
                     }
                 }
             },
@@ -260,62 +287,229 @@ impl FolderView {
         }
     }
 
-    fn row_ui(&self, ui: &mut Ui, row: &Row, selected: bool) -> egui::Response {
-        let indent = |depth: usize| 18.0 * depth as f32;
+    /// Text of a row for screen readers and tests.
+    fn row_label(&self, row: &Row) -> String {
+        match row {
+            Row::Folder { path, .. } => format!("{path}/"),
+            Row::Pair { index, .. } => self.comparison.pairs[*index].path().to_string(),
+            Row::EqualFolder { index, .. } => {
+                format!("{}/", self.comparison.equal_folders[*index].path)
+            }
+        }
+    }
+
+    /// The names of the two folders above the columns.
+    fn column_headers(&self, ui: &mut Ui, row_height: f32) {
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::hover());
+        let (left, _, right) = columns(rect);
+        let painter = ui.painter();
+        painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let color = ui.visuals().strong_text_color();
+        for (column, text) in [(left, &self.left_label), (right, &self.right_label)] {
+            let galley = painter.layout_no_wrap(text.clone(), font.clone(), color);
+            let pos = pos2(
+                column.left() + 8.0,
+                column.center().y - galley.size().y / 2.0,
+            );
+            painter.with_clip_rect(column).galley(pos, galley, color);
+        }
+    }
+
+    fn paint_row(
+        &self,
+        ui: &Ui,
+        rect: egui::Rect,
+        row: &Row,
+        row_index: usize,
+        response: &egui::Response,
+        dark: bool,
+    ) {
+        use egui_phosphor::regular as icon;
+        let visuals = ui.visuals();
+        let painter = ui.painter_at(rect);
+        if self.selected == Some(row_index) {
+            painter.rect_filled(rect, 0.0, visuals.selection.bg_fill);
+        } else if response.hovered() {
+            painter.rect_filled(rect, 0.0, visuals.widgets.hovered.weak_bg_fill);
+        } else if row_index % 2 == 1 {
+            painter.rect_filled(rect, 0.0, visuals.faint_bg_color);
+        }
+        let (left, middle, right) = columns(rect);
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        let text_color = visuals.text_color();
+        let weak = visuals.weak_text_color();
+        let colors = StatusColors::new(dark);
+
+        // Draws an icon and a name in a column, indented by depth. Returns where the name ends.
+        let cell = |column: egui::Rect,
+                    depth: usize,
+                    marker: Option<&str>,
+                    glyph: &str,
+                    name: &str,
+                    color: Color32| {
+            let mut x = column.left() + 8.0 + 16.0 * depth as f32;
+            let clip = painter.with_clip_rect(column);
+            if let Some(marker) = marker {
+                clip.text(
+                    pos2(x, column.center().y),
+                    Align2::LEFT_CENTER,
+                    marker,
+                    small.clone(),
+                    weak,
+                );
+            }
+            x += 16.0;
+            clip.text(
+                pos2(x, column.center().y),
+                Align2::LEFT_CENTER,
+                glyph,
+                font.clone(),
+                color,
+            );
+            x += 22.0;
+            let galley = painter.layout_no_wrap(name.to_string(), font.clone(), color);
+            let end = x + galley.size().x;
+            clip.galley(
+                pos2(x, column.center().y - galley.size().y / 2.0),
+                galley,
+                color,
+            );
+            end
+        };
+
         match row {
             Row::Folder {
                 path,
                 depth,
                 changed,
             } => {
-                ui.add_space(indent(*depth));
-                let marker = if self.collapsed.contains(path) {
-                    "+"
+                let open = !self.collapsed.contains(path);
+                let marker = if open {
+                    icon::CARET_DOWN
                 } else {
-                    "-"
+                    icon::CARET_RIGHT
+                };
+                let glyph = if open {
+                    icon::FOLDER_OPEN
+                } else {
+                    icon::FOLDER_SIMPLE
                 };
                 let name = path.rsplit('/').next().unwrap_or(path);
-                let mut text = format!("{marker} {name}/");
+                cell(left, *depth, Some(marker), glyph, name, text_color);
+                cell(right, *depth, Some(marker), glyph, name, text_color);
                 if *changed > 0 {
-                    text.push_str(&format!("   {changed} changed"));
+                    painter.text(
+                        middle.center(),
+                        Align2::CENTER_CENTER,
+                        changed.to_string(),
+                        small.clone(),
+                        weak,
+                    );
                 }
-                ui.selectable_label(selected, RichText::new(text).monospace())
             }
             Row::Pair { index, depth } => {
-                ui.add_space(indent(*depth) + 14.0);
                 let pair = &self.comparison.pairs[*index];
-                let (code, color) =
-                    status_code(pair.status, pair.similarity, ui.visuals().dark_mode);
-                ui.label(RichText::new(format!("{code:<5}")).monospace().color(color));
-                let name = pair.path().rsplit('/').next().unwrap_or(pair.path());
-                let mut text = name.to_string();
-                if let (Some(left), Some(right)) = (&pair.left, &pair.right)
-                    && left.path != right.path
-                {
-                    text.push_str(&format!("   from {}", left.path));
+                let (code, code_color) = status_code(pair.status, pair.similarity, dark);
+                let name_color = colors.name(pair.status, text_color);
+                let file_name = |entry: &anydiff_core::Entry| {
+                    entry
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&entry.path)
+                        .to_string()
+                };
+                if let Some(entry) = &pair.left {
+                    let color = if pair.status == Status::OnlyLeft {
+                        colors.deleted
+                    } else {
+                        name_color
+                    };
+                    let end = cell(
+                        left,
+                        *depth,
+                        None,
+                        icon::FILE_TEXT,
+                        &file_name(entry),
+                        color,
+                    );
+                    if let Some(right_entry) = &pair.right
+                        && right_entry.path != entry.path
+                    {
+                        let folder = entry.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+                        if !folder.is_empty() {
+                            painter.with_clip_rect(left).text(
+                                pos2(end + 8.0, left.center().y),
+                                Align2::LEFT_CENTER,
+                                folder,
+                                small.clone(),
+                                weak,
+                            );
+                        }
+                    }
                 }
-                ui.selectable_label(selected, RichText::new(text).monospace())
+                if let Some(entry) = &pair.right {
+                    let color = if pair.status == Status::OnlyRight {
+                        colors.added
+                    } else {
+                        name_color
+                    };
+                    cell(
+                        right,
+                        *depth,
+                        None,
+                        icon::FILE_TEXT,
+                        &file_name(entry),
+                        color,
+                    );
+                }
+                let badge =
+                    egui::Rect::from_center_size(middle.center(), vec2(44.0, rect.height() - 8.0));
+                painter.rect_filled(badge, 4.0, code_color.gamma_multiply(0.18));
+                painter.text(
+                    badge.center(),
+                    Align2::CENTER_CENTER,
+                    code,
+                    small.clone(),
+                    code_color,
+                );
             }
             Row::EqualFolder { index, depth } => {
-                ui.add_space(indent(*depth));
                 let folder = &self.comparison.equal_folders[*index];
                 let name = if folder.path.is_empty() {
                     "."
                 } else {
                     folder.path.rsplit('/').next().unwrap_or(&folder.path)
                 };
-                let text = format!("= {name}/   {} equal files", folder.files);
-                ui.selectable_label(selected, RichText::new(text).monospace().weak())
+                let end_left = cell(left, *depth, None, icon::FOLDER_SIMPLE, name, weak);
+                let end_right = cell(right, *depth, None, icon::FOLDER_SIMPLE, name, weak);
+                let note = format!("{} equal files", folder.files);
+                for (column, end) in [(left, end_left), (right, end_right)] {
+                    painter.with_clip_rect(column).text(
+                        pos2(end + 8.0, column.center().y),
+                        Align2::LEFT_CENTER,
+                        &note,
+                        small.clone(),
+                        weak,
+                    );
+                }
+                painter.text(
+                    middle.center(),
+                    Align2::CENTER_CENTER,
+                    "=",
+                    small.clone(),
+                    weak,
+                );
             }
         }
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.strong(&self.left_label);
-            ui.label("vs");
-            ui.strong(&self.right_label);
-        });
+        let dark = ui.visuals().dark_mode;
+        let colors = StatusColors::new(dark);
         ui.horizontal(|ui| {
             let c = &self.comparison;
             let counts = [
@@ -327,23 +521,70 @@ impl FolderView {
             ];
             let similarity_skipped = c.similarity_skipped;
             let mut filters = self.filters;
-            ui.checkbox(&mut filters.modified, format!("Modified ({})", counts[0]));
-            ui.checkbox(&mut filters.moved, format!("Moved ({})", counts[1]));
-            ui.checkbox(&mut filters.only_left, format!("Only left ({})", counts[2]));
-            ui.checkbox(
-                &mut filters.only_right,
-                format!("Only right ({})", counts[3]),
-            );
-            ui.checkbox(&mut filters.equal, format!("Equal ({})", counts[4]));
+            let chips = [
+                (
+                    &mut filters.modified,
+                    "Modified",
+                    counts[0],
+                    colors.modified,
+                ),
+                (&mut filters.moved, "Moved", counts[1], colors.moved),
+                (
+                    &mut filters.only_left,
+                    "Only left",
+                    counts[2],
+                    colors.deleted,
+                ),
+                (
+                    &mut filters.only_right,
+                    "Only right",
+                    counts[3],
+                    colors.added,
+                ),
+                (
+                    &mut filters.equal,
+                    "Equal",
+                    counts[4],
+                    ui.visuals().weak_text_color(),
+                ),
+            ];
+            for (value, name, count, color) in chips {
+                let text = egui::RichText::new(format!(
+                    "{}  {name}  {count}",
+                    egui_phosphor::regular::CIRCLE
+                ));
+                let response = ui.selectable_label(
+                    *value,
+                    text.color(if *value {
+                        color
+                    } else {
+                        ui.visuals().weak_text_color()
+                    }),
+                );
+                if response
+                    .on_hover_text(format!("Show or hide: {name}"))
+                    .clicked()
+                {
+                    *value = !*value;
+                }
+            }
             if filters != self.filters {
                 self.set_filters(filters);
             }
             ui.separator();
-            if ui.button("Expand all").clicked() {
+            if ui
+                .button(egui_phosphor::regular::ARROWS_OUT_LINE_VERTICAL)
+                .on_hover_text("Expand all folders")
+                .clicked()
+            {
                 self.collapsed.clear();
                 self.rebuild_rows();
             }
-            if ui.button("Collapse all").clicked() {
+            if ui
+                .button(egui_phosphor::regular::ROWS)
+                .on_hover_text("Collapse all folders")
+                .clicked()
+            {
                 let mut folders = Vec::new();
                 collect_folders(&self.root, "", &mut folders);
                 self.collapsed = folders.into_iter().collect();
@@ -431,30 +672,67 @@ fn collect_folders(nodes: &BTreeMap<String, Node>, prefix: &str, out: &mut Vec<S
     }
 }
 
+/// Width of the status column between the two sides.
+const STATUS_WIDTH: f32 = 56.0;
+
+/// Splits a row into the left column, the status column and the right column.
+fn columns(rect: egui::Rect) -> (egui::Rect, egui::Rect, egui::Rect) {
+    let side = ((rect.width() - STATUS_WIDTH) / 2.0).max(0.0);
+    let left = egui::Rect::from_min_size(rect.min, vec2(side, rect.height()));
+    let middle = egui::Rect::from_min_size(left.right_top(), vec2(STATUS_WIDTH, rect.height()));
+    let right = egui::Rect::from_min_max(middle.right_top(), rect.max);
+    (left, middle, right)
+}
+
+/// Colors of file names and status badges.
+#[derive(Debug, Clone, Copy)]
+struct StatusColors {
+    modified: Color32,
+    moved: Color32,
+    added: Color32,
+    deleted: Color32,
+}
+
+impl StatusColors {
+    fn new(dark: bool) -> Self {
+        if dark {
+            StatusColors {
+                modified: Color32::from_rgb(0x6c, 0x9e, 0xe0),
+                moved: Color32::from_rgb(0x5c, 0xb8, 0xc8),
+                added: Color32::from_rgb(0x6a, 0xc0, 0x6a),
+                deleted: Color32::from_rgb(0xd0, 0x70, 0x70),
+            }
+        } else {
+            StatusColors {
+                modified: Color32::from_rgb(0x1f, 0x5f, 0xc0),
+                moved: Color32::from_rgb(0x10, 0x7a, 0x8c),
+                added: Color32::from_rgb(0x2a, 0x80, 0x2a),
+                deleted: Color32::from_rgb(0xb0, 0x30, 0x30),
+            }
+        }
+    }
+
+    fn name(&self, status: Status, normal: Color32) -> Color32 {
+        match status {
+            Status::Equal => normal,
+            Status::Modified => self.modified,
+            Status::Moved | Status::MovedModified => self.moved,
+            Status::OnlyLeft => self.deleted,
+            Status::OnlyRight => self.added,
+        }
+    }
+}
+
 /// The status letters of the printed folder comparison and a color for them.
 pub fn status_code(status: Status, similarity: Option<u8>, dark: bool) -> (String, Color32) {
-    let (green, red, yellow, cyan) = if dark {
-        (
-            Color32::from_rgb(0x6a, 0xc0, 0x6a),
-            Color32::from_rgb(0xe0, 0x6c, 0x6c),
-            Color32::from_rgb(0xd0, 0xb0, 0x50),
-            Color32::from_rgb(0x5c, 0xb0, 0xd0),
-        )
-    } else {
-        (
-            Color32::from_rgb(0x2a, 0x80, 0x2a),
-            Color32::from_rgb(0xb0, 0x30, 0x30),
-            Color32::from_rgb(0x90, 0x70, 0x00),
-            Color32::from_rgb(0x20, 0x70, 0x90),
-        )
-    };
+    let colors = StatusColors::new(dark);
     match status {
         Status::Equal => ("=".to_string(), Color32::GRAY),
-        Status::Modified => ("M".to_string(), yellow),
-        Status::Moved => ("R100".to_string(), cyan),
-        Status::MovedModified => (format!("R{:03}", similarity.unwrap_or(0)), cyan),
-        Status::OnlyLeft => ("D".to_string(), red),
-        Status::OnlyRight => ("A".to_string(), green),
+        Status::Modified => ("M".to_string(), colors.modified),
+        Status::Moved => ("R100".to_string(), colors.moved),
+        Status::MovedModified => (format!("R{:03}", similarity.unwrap_or(0)), colors.moved),
+        Status::OnlyLeft => ("D".to_string(), colors.deleted),
+        Status::OnlyRight => ("A".to_string(), colors.added),
     }
 }
 

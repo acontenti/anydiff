@@ -14,8 +14,10 @@ use crate::highlight::{Highlight, LineStyles};
 /// One side of a file comparison.
 pub struct FileInput {
     pub label: String,
-    /// Path that selects the syntax colors.
+    /// Path shown in the header. Its extension selects the syntax colors.
     pub path: PathBuf,
+    /// The revision and commit for a side from Git, shown in the header.
+    pub revision: Option<String>,
     /// None if the file does not exist on this side.
     pub content: Option<Content>,
     /// The file on disk for a side that can be edited and saved.
@@ -55,7 +57,8 @@ const HIGHLIGHT_DELAY: Duration = Duration::from_millis(300);
 
 pub struct Pane {
     pub label: String,
-    path: PathBuf,
+    pub path: PathBuf,
+    pub revision: Option<String>,
     pub editor: Editor,
     /// Shown instead of the text for a binary file, or a missing file that cannot be created.
     pub note: Option<String>,
@@ -66,10 +69,13 @@ pub struct Pane {
     /// The file on disk changed while the pane has unsaved edits.
     pub changed_on_disk: bool,
     pub words: HashMap<u32, Vec<Range<u32>>>,
-    highlight: Option<(u64, Highlight)>,
+    /// Colors being computed, with the editor version and whether they are for a dark theme.
+    highlight: Option<(u64, bool, Highlight)>,
     styles: Option<Arc<LineStyles>>,
     seen_version: u64,
     changed_at: Instant,
+    /// Editor version and the visual width of the longest line.
+    columns: std::cell::Cell<(u64, usize)>,
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -123,6 +129,7 @@ impl Pane {
         Pane {
             label: input.label,
             path: input.path,
+            revision: input.revision,
             editor: Editor::new(text),
             note,
             format,
@@ -135,6 +142,7 @@ impl Pane {
             styles: None,
             seen_version: 0,
             changed_at: Instant::now(),
+            columns: std::cell::Cell::new((u64::MAX, 0)),
         }
     }
 
@@ -163,13 +171,22 @@ impl Pane {
             LineEnding::Mixed => "mixed line breaks",
         };
         let bom = if self.format.bom { " with BOM" } else { "" };
-        let mut info = format!("{}{bom}, {eol}", self.format.encoding.name());
-        if self.is_new_file() {
-            info.push_str(", new file");
-        } else if !self.writable() {
-            info.push_str(", read-only");
+        format!("{}{bom} · {eol}", self.format.encoding.name())
+    }
+
+    /// Visual width of the longest line in columns, with tabs expanded.
+    pub fn max_columns(&self) -> usize {
+        let version = self.editor.version();
+        let (cached, columns) = self.columns.get();
+        if cached == version {
+            return columns;
         }
-        info
+        let columns = (0..self.editor.lines().len())
+            .map(|line| crate::text::expanded_index(self.editor.line(line), usize::MAX))
+            .max()
+            .unwrap_or(0);
+        self.columns.set((version, columns));
+        columns
     }
 
     /// The syntax colors. They are computed again on a background thread
@@ -183,21 +200,22 @@ impl Pane {
             self.seen_version = version;
             self.changed_at = Instant::now();
         }
-        let current = self.highlight.as_ref().map(|(v, _)| *v);
-        if current != Some(version) {
-            if current.is_none() || self.changed_at.elapsed() >= HIGHLIGHT_DELAY {
+        let current = self.highlight.as_ref().map(|(v, d, _)| (*v, *d));
+        if current != Some((version, dark)) {
+            let theme_changed = current.is_some_and(|(_, d)| d != dark);
+            if current.is_none() || theme_changed || self.changed_at.elapsed() >= HIGHLIGHT_DELAY {
                 let highlight = Highlight::start(
                     self.editor.text().to_string(),
                     &self.path,
                     dark,
                     ctx.clone(),
                 );
-                self.highlight = Some((version, highlight));
+                self.highlight = Some((version, dark, highlight));
             } else {
                 ctx.request_repaint_after(HIGHLIGHT_DELAY);
             }
         }
-        if let Some(styles) = self.highlight.as_ref().and_then(|(_, h)| h.get()) {
+        if let Some(styles) = self.highlight.as_ref().and_then(|(_, _, h)| h.get()) {
             self.styles = Some(styles);
         }
         self.styles.clone()
@@ -296,6 +314,7 @@ mod tests {
             FileInput {
                 label: "test".to_string(),
                 path: path.to_path_buf(),
+                revision: None,
                 content,
                 disk_path: Some(path.to_path_buf()),
             },
@@ -404,12 +423,13 @@ mod tests {
             FileInput {
                 label: "a@HEAD".to_string(),
                 path: "a.txt".into(),
+                revision: Some("HEAD".to_string()),
                 content: Some(decode(b"a\n".to_vec())),
                 disk_path: None,
             },
             None,
         );
         assert!(!pane.writable());
-        assert!(pane.info().ends_with("read-only"));
+        assert_eq!(pane.info(), "UTF-8 · LF");
     }
 }

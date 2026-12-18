@@ -14,6 +14,8 @@ pub struct Palette {
     pub line_number: Color32,
     pub text: Color32,
     pub gutter: Color32,
+    /// Outline of the current change.
+    pub current: Color32,
 }
 
 impl Palette {
@@ -29,6 +31,7 @@ impl Palette {
                 line_number: Color32::from_rgb(0x80, 0x80, 0x80),
                 text: Color32::from_rgb(0xd4, 0xd4, 0xd4),
                 gutter: Color32::from_rgb(0x2b, 0x2d, 0x30),
+                current: Color32::from_rgb(0xe8, 0xb3, 0x3c),
             }
         } else {
             Palette {
@@ -41,6 +44,7 @@ impl Palette {
                 line_number: Color32::from_rgb(0x99, 0x99, 0x99),
                 text: Color32::from_rgb(0x20, 0x20, 0x20),
                 gutter: Color32::from_rgb(0xf0, 0xf0, 0xf0),
+                current: Color32::from_rgb(0xd0, 0x8a, 0x00),
             }
         }
     }

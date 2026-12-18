@@ -3,12 +3,13 @@ use std::sync::mpsc::{Receiver, channel};
 
 use anydiff_core::compare::compare;
 use anydiff_core::content::decode;
-use anydiff_core::{CompareOptions, DiffOptions, Entry, Locator, NodeKind, Source};
+use anydiff_core::{CompareOptions, DiffOptions, Entry, Locator, NodeKind, Rev, Source};
 use egui::{Key, Ui};
 
 use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
 use crate::pane::FileInput;
+use crate::theme;
 
 /// What the background thread loaded.
 /// A value moves once from the loading thread, so its size does not matter.
@@ -55,6 +56,8 @@ pub struct App {
     pending: Option<Pending>,
     /// The user chose to close the window.
     closing: bool,
+    /// Fonts and style are set.
+    styled: bool,
     /// Options of every file comparison that opens.
     options: DiffOptions,
 }
@@ -73,6 +76,7 @@ impl App {
             message: None,
             pending: None,
             closing: false,
+            styled: false,
             options,
         }
     }
@@ -84,6 +88,7 @@ impl App {
             message: None,
             pending: None,
             closing: false,
+            styled: false,
             options: DiffOptions::default(),
         }
     }
@@ -139,6 +144,10 @@ impl App {
             };
         }
         let ctx = ui.ctx().clone();
+        if !self.styled {
+            theme::setup(&ctx);
+            self.styled = true;
+        }
         if ctx.input(|i| i.viewport().close_requested())
             && !self.closing
             && self.has_unsaved_edits()
@@ -146,6 +155,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Close);
         }
+        let back = self.top_bar(ui);
         let message = &mut self.message;
         let pending = &mut self.pending;
         let options = self.options;
@@ -160,11 +170,9 @@ impl App {
             }
             Screen::Ready { folders, file } => {
                 if let Some(view) = file {
-                    let mut back = false;
-                    if folders.is_some() {
-                        back = ui.button("Back to folder").on_hover_text("Esc").clicked()
-                            || (!view.uses_escape() && ui.input(|i| i.key_pressed(Key::Escape)));
-                    }
+                    let back = folders.is_some()
+                        && (back
+                            || (!view.uses_escape() && ui.input(|i| i.key_pressed(Key::Escape))));
                     if back && view.is_dirty() {
                         *pending = Some(Pending::Back);
                     } else if back {
@@ -192,6 +200,52 @@ impl App {
             }
         });
         self.ask_about_unsaved_edits(&ctx);
+    }
+
+    /// Draws the bar at the top: the way back to the folders and the theme button.
+    /// Returns true if the back button was clicked.
+    fn top_bar(&mut self, ui: &mut Ui) -> bool {
+        use egui_phosphor::regular as icon;
+        let mut back = false;
+        egui::Panel::top("anydiff top bar").show(ui, |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let preference = ui.ctx().options(|o| o.theme_preference);
+                if ui
+                    .button(theme::icon(preference))
+                    .on_hover_text(theme::name(preference))
+                    .clicked()
+                {
+                    ui.ctx().set_theme(theme::next(preference));
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let Screen::Ready {
+                        folders: Some(folders),
+                        file,
+                    } = &self.screen
+                    else {
+                        ui.strong("anydiff");
+                        return;
+                    };
+                    let folder_title = format!("{}  {}", icon::FOLDER_SIMPLE, folders.view.title());
+                    match file {
+                        Some(view) => {
+                            back = ui
+                                .button(format!("{}  Folders", icon::ARROW_LEFT))
+                                .on_hover_text("Back to the folder comparison (Esc)")
+                                .clicked();
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(view.title()).strong())
+                                    .truncate(),
+                            );
+                        }
+                        None => {
+                            ui.add(egui::Label::new(folder_title).truncate());
+                        }
+                    }
+                });
+            });
+        });
+        back
     }
 
     fn ask_about_unsaved_edits(&mut self, ctx: &egui::Context) {
@@ -291,10 +345,25 @@ fn load(left: &Locator, right: &Locator) -> Result<Loaded, String> {
     }
 }
 
+/// The revision of a source from Git with the start of its commit id, as `HEAD~3 · 4791624e`.
+fn revision(source: &Source) -> Option<String> {
+    match &source.locator().rev {
+        None => None,
+        Some(Rev::Index) => Some("staged".to_string()),
+        Some(Rev::Commit(spec)) => Some(match source.commit_id() {
+            Some(id) if !id.to_string().starts_with(spec.as_str()) => {
+                format!("{spec} · {}", &id.to_string()[..8])
+            }
+            _ => spec.clone(),
+        }),
+    }
+}
+
 fn file_input(source: &Source) -> Result<FileInput, String> {
     Ok(FileInput {
         label: source.locator().to_string(),
         path: source.locator().path.clone(),
+        revision: revision(source),
         content: Some(source.read_content().map_err(|e| e.to_string())?),
         disk_path: source
             .disk_path()
@@ -328,6 +397,7 @@ fn open_pair(folders: &Folders, index: usize, options: DiffOptions) -> Result<Fi
         Ok::<_, String>(FileInput {
             label: locator.to_string(),
             path: locator.path,
+            revision: revision(source),
             content,
             disk_path,
         })
