@@ -406,3 +406,90 @@ fn index_against_disk() {
         ]
     );
 }
+
+#[test]
+fn index_against_commit_skips_equal_folders() {
+    let repo = TestRepo::new();
+    repo.write("keep/a.txt", "a\n")
+        .write("keep/deep/b.txt", "b\n")
+        .write("edit/c.txt", &lines("c", 10))
+        .write("edit/same/d.txt", "d\n")
+        .write("top.txt", "t\n");
+    repo.commit("first");
+    repo.write("edit/c.txt", &(lines("c", 10) + "more\n"))
+        .write("edit/new.txt", "new\n");
+    // Adding single files keeps the cache tree of the other folders. git add -A clears all of it.
+    repo.git(&["add", "edit/c.txt", "edit/new.txt"]);
+
+    let options = CompareOptions::default();
+    let head = open(&repo, "", Some("HEAD"));
+    let index = open(&repo, "", Some("index"));
+    let comparison = compare(&head, &index, &options).unwrap();
+    let expected = vec![
+        s(Status::Modified, "edit/c.txt", "edit/c.txt"),
+        s(Status::OnlyRight, "", "edit/new.txt"),
+        s(Status::Equal, "top.txt", "top.txt"),
+    ];
+    assert_eq!(summary(&comparison), expected);
+    let folder = |path: &str, files| EqualFolder {
+        path: path.to_string(),
+        files,
+    };
+    assert_eq!(
+        comparison.equal_folders,
+        [folder("edit/same", 1), folder("keep", 2)]
+    );
+    assert_eq!(comparison.count(Status::Equal), 4);
+
+    // The other way round, and from a sub-folder.
+    let reversed = compare(&index, &head, &options).unwrap();
+    assert_eq!(reversed.equal_folders, comparison.equal_folders);
+    assert_eq!(reversed.pairs[0].status, Status::Modified);
+    assert_eq!(reversed.pairs[1].status, Status::OnlyLeft);
+    let sub = compare(
+        &open(&repo, "edit", Some("HEAD")),
+        &open(&repo, "edit", Some("index")),
+        &options,
+    )
+    .unwrap();
+    assert_eq!(sub.equal_folders, [folder("same", 1)]);
+    assert_eq!(
+        summary(&sub),
+        [
+            s(Status::Modified, "c.txt", "c.txt"),
+            s(Status::OnlyRight, "", "new.txt"),
+        ]
+    );
+    let equal = compare(
+        &open(&repo, "keep", Some("HEAD")),
+        &open(&repo, "keep", Some("index")),
+        &options,
+    )
+    .unwrap();
+    assert!(equal.pairs.is_empty());
+    assert_eq!(equal.equal_folders, [folder("", 2)]);
+}
+
+#[test]
+fn index_without_cache_tree_is_listed_in_full() {
+    let repo = TestRepo::new();
+    repo.write("keep/a.txt", "a\n").write("x.txt", "x\n");
+    repo.commit("first");
+    // git add -A clears the cache tree of every folder.
+    repo.write("x.txt", "y\n");
+    repo.git(&["add", "-A"]);
+    let comparison = compare(
+        &open(&repo, "", Some("HEAD")),
+        &open(&repo, "", Some("index")),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert!(comparison.equal_folders.is_empty());
+    assert_eq!(
+        summary(&comparison),
+        [
+            s(Status::Equal, "keep/a.txt", "keep/a.txt"),
+            s(Status::Modified, "x.txt", "x.txt"),
+        ]
+    );
+}

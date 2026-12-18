@@ -69,9 +69,9 @@ Files are paired by path first, then by identical content, then by similar conte
 - `--json` prints JSON with a summary and one object per file.
 - `--threshold N` sets the minimum percent of shared content for a moved and modified file. The default is 50.
 - `--no-moves` pairs files only by path.
-- `--all` also lists equal files. Between two commits, a folder with the same tree id on both sides is one line, `=     path/ (N files)`.
+- `--all` also lists equal files. Between two commits, or a commit and the index, a folder with the same tree id on both sides is one line, `=     path/ (N files)`.
 
-Two folders in commits are compared tree by tree, like `git diff-tree`. Sub-folders with the same tree id are not opened.
+Two folders in commits are compared tree by tree, like `git diff-tree`. Sub-folders with the same tree id are not opened. A folder in a commit and the same folder in the index are compared the same way, with the tree ids that the index keeps for the folders that did not change since Git last wrote a tree. `git add -A` clears them, and a commit writes them again.
 
 A folder on disk inside a Git working tree takes the blob id of unchanged files from the Git index, as `git status` does. Other files on disk are read and hashed.
 

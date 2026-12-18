@@ -25,10 +25,10 @@ pub(crate) struct TreeDiff {
     pub equal_folders: Vec<EqualFolder>,
 }
 
-struct Item {
-    name: String,
-    kind: EntryKind,
-    id: ObjectId,
+pub(crate) struct Item {
+    pub name: String,
+    pub kind: EntryKind,
+    pub id: ObjectId,
 }
 
 /// Compares two trees level by level, like `git diff-tree`.
@@ -144,7 +144,7 @@ fn file_entry(item: &Item, path: String) -> Entry {
     }
 }
 
-fn read_tree(repo: &gix::Repository, id: ObjectId) -> Result<Vec<Item>> {
+pub(crate) fn read_tree(repo: &gix::Repository, id: ObjectId) -> Result<Vec<Item>> {
     let tree = repo.find_tree(id).map_err(git_err)?;
     let decoded = tree.decode().map_err(git_err)?;
     Ok(decoded

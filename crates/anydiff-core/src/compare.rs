@@ -145,7 +145,14 @@ pub fn compare(left: &Source, right: &Source, options: &CompareOptions) -> Resul
         {
             collect_trees(&left_repo, left_tree, &right_repo, right_tree)?
         }
-        _ => collect_lists(left, right)?,
+        _ => match (
+            collect_commit_index(left, right)?,
+            collect_commit_index(right, left)?,
+        ) {
+            (Some(collected), _) => collected,
+            (_, Some(collected)) => collected.swap(),
+            _ => collect_lists(left, right)?,
+        },
     };
     pair_files(
         ReaderOf::Source(left),
@@ -381,6 +388,140 @@ fn collect_trees(
         same_path: diff.same_path,
         equal_folders,
     })
+}
+
+impl Collected {
+    /// The same files with left and right exchanged.
+    fn swap(self) -> Collected {
+        Collected {
+            left: self.right,
+            right: self.left,
+            left_ids: self.right_ids,
+            right_ids: self.left_ids,
+            same_path: self.same_path.into_iter().map(|(i, j)| (j, i)).collect(),
+            equal_folders: self.equal_folders,
+        }
+    }
+}
+
+/// Collects a folder in a commit on the left and a folder in the index on the right.
+///
+/// The cache tree of the index has the tree ids of the folders that did not change since Git
+/// last wrote a tree from the index. A sub-folder with the same tree id in the commit is equal
+/// and is not opened, as between two commits. None if the sides are of other kinds or the index
+/// has no cache tree for the folder.
+fn collect_commit_index(commit: &Source, index: &Source) -> Result<Option<Collected>> {
+    let (Some((commit_repo, tree)), Some((index_repo, rel))) = (commit.tree(), index.index_path())
+    else {
+        return Ok(None);
+    };
+    if index.kind() != crate::source::NodeKind::Dir {
+        return Ok(None);
+    }
+    let local = index_repo.to_thread_local();
+    let file = local.index_or_empty().map_err(crate::source::git_err)?;
+    let Some(mut node) = file.tree() else {
+        return Ok(None);
+    };
+    for name in rel.split('/').filter(|name| !name.is_empty()) {
+        match node
+            .children
+            .iter()
+            .find(|child| child.name.as_slice() == name.as_bytes())
+        {
+            Some(child) => node = child,
+            None => return Ok(None),
+        }
+    }
+    let base = if rel.is_empty() {
+        String::new()
+    } else {
+        format!("{rel}/")
+    };
+    // Files of the index under a folder, which are its files when the folder is equal.
+    let files_under = |prefix: &str| {
+        use gix::bstr::ByteSlice;
+        file.prefixed_entries(format!("{base}{prefix}").as_bytes().as_bstr())
+            .map_or(0, |entries| entries.len())
+    };
+
+    let mut left = Vec::new();
+    let mut equal_folders = Vec::new();
+    let mut stack = vec![(tree, Some(node), String::new())];
+    while let Some((tree, node, prefix)) = stack.pop() {
+        if let Some(node) = node
+            && node.num_entries.is_some()
+            && node.id == tree
+        {
+            equal_folders.push(EqualFolder {
+                path: prefix.trim_end_matches('/').to_string(),
+                files: files_under(&prefix),
+            });
+            continue;
+        }
+        for item in crate::treediff::read_tree(&commit_repo, tree)? {
+            let path = format!("{prefix}{}", item.name);
+            if item.kind == gix::object::tree::EntryKind::Tree {
+                let child = node.and_then(|node| {
+                    node.children
+                        .iter()
+                        .find(|child| child.name.as_slice() == item.name.as_bytes())
+                });
+                stack.push((item.id, child, format!("{path}/")));
+            } else {
+                left.push(Entry {
+                    path,
+                    kind: crate::source::node_kind(item.kind),
+                    id: Some(item.id),
+                });
+            }
+        }
+    }
+    equal_folders.sort_by(|a, b| a.path.cmp(&b.path));
+    drop(file);
+
+    let in_equal_folder = |path: &str| {
+        equal_folders.iter().any(|folder| {
+            folder.path.is_empty()
+                || path
+                    .strip_prefix(folder.path.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    let right: Vec<Entry> = index
+        .list()?
+        .into_iter()
+        .filter(|entry| !in_equal_folder(&entry.path))
+        .collect();
+    left.sort_by(|a, b| a.path.cmp(&b.path));
+    let ids = |entries: &[Entry]| -> Vec<Ids> {
+        entries
+            .iter()
+            .map(|e| Ids {
+                raw: e.id.expect("Git entries have ids"),
+                normalized: None,
+            })
+            .collect()
+    };
+    let right_by_path: HashMap<&str, usize> = right
+        .iter()
+        .enumerate()
+        .map(|(j, e)| (e.path.as_str(), j))
+        .collect();
+    let same_path = left
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| right_by_path.get(e.path.as_str()).map(|&j| (i, j)))
+        .collect();
+    drop(right_by_path);
+    Ok(Some(Collected {
+        left_ids: ids(&left),
+        right_ids: ids(&right),
+        left,
+        right,
+        same_path,
+        equal_folders,
+    }))
 }
 
 fn collect_lists(left: &Source, right: &Source) -> Result<Collected> {
