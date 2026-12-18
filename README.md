@@ -24,6 +24,8 @@ anydiff --history -n 20 lib/parser/lexer.cpp
 
 With `--print` and `--json` the exit code is 0 if the sides are equal, 1 if they differ and 2 on error. A third argument is reserved for three-way comparison, which is not available yet.
 
+`anydiff A B` checks both locators before it starts the window process, so errors reach the caller.
+
 ### Locators
 
 A locator is `PATH` for a file or folder on disk, or `PATH@REV` for the same path at a Git revision.
@@ -117,11 +119,24 @@ Folders:
 
 ## Install
 
-```
-cargo install --path crates/anydiff
-```
+Each release has one archive per platform and a `SHA256SUMS` file:
 
-`anydiff A B` checks both locators before it starts the window process, so errors reach the caller.
+| Archive | Platform |
+| --- | --- |
+| `anydiff-VERSION-windows-x64.zip` | Windows on x64 |
+| `anydiff-VERSION-windows-arm64.zip` | Windows on ARM |
+| `anydiff-VERSION-macos-universal.tar.gz` | macOS on Apple Silicon and Intel |
+| `anydiff-VERSION-linux-x64.tar.gz` | Linux on x64, glibc 2.35 or later |
+| `anydiff-VERSION-linux-arm64.tar.gz` | Linux on ARM64, glibc 2.35 or later |
+
+Put the `anydiff` executable in a folder on the `PATH`.
+
+- On Linux the window needs `libxkbcommon-x11` for X11, or `libwayland-client` for Wayland, and OpenGL. Desktop installations have them. On Debian and Ubuntu the packages are `libxkbcommon-x11-0` and `libgl1`.
+- On macOS the executable is not signed. If it was downloaded with a browser, run `xattr -d com.apple.quarantine anydiff` once, or macOS refuses to start it.
+
+To build from source instead, run `cargo install --path crates/anydiff`.
+
+A tag such as `v0.1.0` that matches the version in `Cargo.toml` starts the release workflow. It builds every platform and creates a draft release on GitHub, which is published by hand.
 
 ## Build and test
 
@@ -130,8 +145,11 @@ cargo build --release
 cargo test --workspace
 ```
 
-Tests need `git` on the `PATH`. The window tests render with wgpu and need a GPU adapter.
+Tests need `git` on the `PATH`. The window tests render with wgpu and need a GPU adapter. On Linux without a GPU, the software Vulkan driver works: on Debian and Ubuntu it is the `mesa-vulkan-drivers` package.
+
 With `ANYDIFF_RENDER_DIR` set, they save the rendered images there.
+
+CI runs the tests on Linux for every push, and also on Windows and macOS for `main`, pull requests, manual runs and commits whose message contains `[ci full]`.
 
 ## Crates
 
