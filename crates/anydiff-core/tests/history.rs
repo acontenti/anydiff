@@ -1,5 +1,5 @@
 use anydiff_core::history::history;
-use anydiff_core::{Error, HistoryEntry, HistoryOptions, Locator, Source, Status};
+use anydiff_core::{HistoryEntry, HistoryOptions, Locator, Source, Status};
 use anydiff_testutil::TestRepo;
 
 fn open(repo: &TestRepo, rel: &str, rev: Option<&str>) -> Source {
@@ -33,7 +33,13 @@ fn summary(entries: &[HistoryEntry]) -> Vec<Summary> {
                     (p.status, path(&p.left), path(&p.right))
                 })
                 .collect();
-            (e.commit.summary.clone(), e.path.clone(), changes)
+            (
+                e.commit
+                    .as_ref()
+                    .map_or("(staged)".to_string(), |c| c.summary.clone()),
+                e.path.clone(),
+                changes,
+            )
         })
         .collect()
 }
@@ -101,7 +107,10 @@ fn file_history_matches_git_log_follow() {
         &HistoryOptions::default(),
     )
     .unwrap();
-    let ours: Vec<String> = entries.iter().map(|e| e.commit.id.to_string()).collect();
+    let ours: Vec<String> = entries
+        .iter()
+        .map(|e| e.commit.as_ref().unwrap().id.to_string())
+        .collect();
     let git = repo.git(&["log", "--follow", "--format=%H", "--", "lib/parser/lexer.c"]);
     assert_eq!(ours.join("\n"), git);
 }
@@ -137,7 +146,7 @@ fn commit_info() {
         &HistoryOptions::default(),
     )
     .unwrap();
-    let first = &entries[0].commit;
+    let first = entries[0].commit.as_ref().unwrap();
     assert_eq!(first.author_name, "anydiff test");
     assert_eq!(first.author_email, "test@anydiff.invalid");
     assert_eq!(first.time, 1_767_225_600);
@@ -163,7 +172,10 @@ fn merge_follows_the_branch_that_changed_the_file() {
         &HistoryOptions::default(),
     )
     .unwrap();
-    let summaries: Vec<&str> = entries.iter().map(|e| e.commit.summary.as_str()).collect();
+    let summaries: Vec<&str> = entries
+        .iter()
+        .map(|e| e.commit.as_ref().unwrap().summary.as_str())
+        .collect();
     assert_eq!(summaries, ["change a on feature", "base"]);
     let git = repo.git(&["log", "--format=%s", "--", "a.txt"]);
     assert_eq!(summaries.join("\n"), git);
@@ -257,12 +269,158 @@ fn root_folder_history() {
     assert_eq!(entries[1].changes[0].status, Status::MovedModified);
 }
 
+fn staged(repo: &TestRepo, rel: &str) -> Vec<Summary> {
+    summary(&history(&open(repo, rel, Some("index")), &HistoryOptions::default()).unwrap())
+}
+
 #[test]
-fn index_is_not_supported() {
+fn index_starts_with_the_staged_change() {
     let repo = file_repo();
-    let source = open(&repo, "other.txt", Some("index"));
-    assert!(matches!(
-        history(&source, &HistoryOptions::default()),
-        Err(Error::Unsupported(_))
-    ));
+    repo.write("other.txt", "o3\n");
+    repo.git(&["add", "other.txt"]);
+    assert_eq!(
+        staged(&repo, "other.txt"),
+        [
+            e(
+                "(staged)",
+                "other.txt",
+                vec![c(Status::Modified, "other.txt", "other.txt")]
+            ),
+            e(
+                "touch other",
+                "other.txt",
+                vec![c(Status::Modified, "other.txt", "other.txt")]
+            ),
+            e(
+                "add lexer",
+                "other.txt",
+                vec![c(Status::OnlyRight, "", "other.txt")]
+            ),
+        ]
+    );
+
+    let entries = history(
+        &open(&repo, "other.txt", Some("index")),
+        &HistoryOptions {
+            max_entries: Some(1),
+            ..HistoryOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].commit.is_none());
+}
+
+#[test]
+fn index_without_staged_change_is_the_history_of_head() {
+    let repo = file_repo();
+    // A change on disk that is not staged.
+    repo.write("other.txt", "o3\n");
+    let at_index = staged(&repo, "other.txt");
+    let at_head = summary(
+        &history(
+            &open(&repo, "other.txt", Some("HEAD")),
+            &HistoryOptions::default(),
+        )
+        .unwrap(),
+    );
+    assert_eq!(at_index, at_head);
+}
+
+#[test]
+fn index_follows_a_staged_rename() {
+    let repo = file_repo();
+    repo.rename("lib/parser/lexer.c", "lib/lexer.c");
+    let entries = staged(&repo, "lib/lexer.c");
+    assert_eq!(
+        entries[0],
+        e(
+            "(staged)",
+            "lib/lexer.c",
+            vec![c(Status::Moved, "lib/parser/lexer.c", "lib/lexer.c")]
+        )
+    );
+    assert_eq!(entries[1].0, "edit moved lexer");
+    assert_eq!(entries[1].1, "lib/parser/lexer.c");
+    assert_eq!(entries.len(), 5);
+
+    let no_follow = history(
+        &open(&repo, "lib/lexer.c", Some("index")),
+        &HistoryOptions {
+            follow: false,
+            ..HistoryOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&no_follow),
+        [e(
+            "(staged)",
+            "lib/lexer.c",
+            vec![c(Status::OnlyRight, "", "lib/lexer.c")]
+        )]
+    );
+}
+
+#[test]
+fn index_with_a_new_file() {
+    let repo = file_repo();
+    repo.write("new.txt", "new\n");
+    repo.git(&["add", "new.txt"]);
+    assert_eq!(
+        staged(&repo, "new.txt"),
+        [e(
+            "(staged)",
+            "new.txt",
+            vec![c(Status::OnlyRight, "", "new.txt")]
+        )]
+    );
+}
+
+#[test]
+fn index_follows_a_staged_folder_rename() {
+    let repo = TestRepo::new();
+    repo.write("src/a.txt", &lines("a", 10))
+        .write("src/b.txt", &lines("b", 10));
+    repo.commit("add src");
+    repo.rename("src", "lib");
+    repo.write("lib/b.txt", &(lines("b", 10) + "more\n"));
+    repo.git(&["add", "-A"]);
+    assert_eq!(
+        staged(&repo, "lib"),
+        [
+            e(
+                "(staged)",
+                "lib",
+                vec![
+                    c(Status::Moved, "src/a.txt", "lib/a.txt"),
+                    // As in the history of commits: same path inside the moved folder.
+                    c(Status::Modified, "src/b.txt", "lib/b.txt"),
+                ]
+            ),
+            e(
+                "add src",
+                "src",
+                vec![
+                    c(Status::OnlyRight, "", "src/a.txt"),
+                    c(Status::OnlyRight, "", "src/b.txt"),
+                ]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn index_in_a_repository_without_commits() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.git(&["add", "a.txt"]);
+    assert_eq!(
+        staged(&repo, "a.txt"),
+        [e(
+            "(staged)",
+            "a.txt",
+            vec![c(Status::OnlyRight, "", "a.txt")]
+        )]
+    );
 }

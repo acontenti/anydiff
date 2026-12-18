@@ -180,6 +180,23 @@ impl Source {
         }
     }
 
+    /// The repository and path relative to the working tree of a source in the index.
+    pub(crate) fn index_path(&self) -> Option<(&ThreadSafeRepository, &str)> {
+        match &self.origin {
+            Origin::Index { repo, rel, .. } => Some((repo, rel)),
+            _ => None,
+        }
+    }
+
+    /// The blob or tree id of a source in a commit, or the blob id of a file in the index.
+    pub(crate) fn git_id(&self) -> Option<ObjectId> {
+        match &self.origin {
+            Origin::Commit { id, .. } => Some(*id),
+            Origin::Index { id, .. } => *id,
+            Origin::Disk { .. } => None,
+        }
+    }
+
     /// The repository and tree id of a folder in a commit.
     pub(crate) fn tree(&self) -> Option<(gix::Repository, ObjectId)> {
         match &self.origin {

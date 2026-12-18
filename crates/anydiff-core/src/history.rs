@@ -6,7 +6,7 @@ use gix::bstr::ByteSlice;
 use gix::object::tree::EntryKind;
 use gix::{ObjectId, ThreadSafeRepository};
 
-use crate::compare::{CompareOptions, Pair, Status, compare_trees};
+use crate::compare::{CompareOptions, Pair, Status, compare, compare_trees};
 use crate::locator::Locator;
 use crate::source::{Entry, NodeKind, Source, git_err, node_kind, tree_files};
 use crate::{Error, Result};
@@ -25,13 +25,15 @@ pub struct CommitInfo {
     pub summary: String,
 }
 
-/// A commit that changed the file or folder.
+/// A commit that changed the file or folder, or the staged changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry {
-    pub commit: CommitInfo,
+    /// None for the changes staged in the index, against `HEAD`.
+    pub commit: Option<CommitInfo>,
     /// Path of the file or folder in this commit, relative to the working tree. Empty for the root folder.
     pub path: String,
-    /// Changes against the first parent, with paths relative to the working tree.
+    /// Changes against the first parent, or against `HEAD` for the staged changes,
+    /// with paths relative to the working tree.
     /// A file has one change. A folder has one change per changed file.
     pub changes: Vec<Pair>,
 }
@@ -58,12 +60,17 @@ impl Default for HistoryOptions {
 
 /// Lists the commits that changed a file or folder, newest first by committer time.
 ///
-/// A source on disk starts at `HEAD`. Each commit is compared with its parents.
+/// A source on disk starts at `HEAD`. A source in the index starts with the staged changes,
+/// if there are any, and goes on at `HEAD`, following a rename in the index.
+/// Each commit is compared with its parents.
 /// A commit with the same content as one of its parents at the same path is skipped,
 /// and only that parent is followed, as in `git log`.
 /// When the path does not exist in a parent, a rename is searched in the whole commit,
 /// with the same rules as `compare`. A folder follows the old folder that most of its moved files come from.
 pub fn history(source: &Source, options: &HistoryOptions) -> Result<Vec<HistoryEntry>> {
+    if let Some((repo, path)) = source.index_path() {
+        return staged_history(source, repo, path, options);
+    }
     let head;
     let source = match source.commit_path() {
         Some(_) => source,
@@ -78,15 +85,200 @@ pub fn history(source: &Source, options: &HistoryOptions) -> Result<Vec<HistoryE
         }
     };
     let (repo, start, path) = source.commit_path().expect("checked above");
-    let walker = Walker {
-        repo,
-        local: repo.to_thread_local(),
-        is_dir: source.kind() == NodeKind::Dir,
-        options,
-        commits: RefCell::default(),
-        lookups: RefCell::default(),
+    Walker::new(repo, source.kind() == NodeKind::Dir, options).run(start, path.to_string())
+}
+
+/// The staged changes of a file or folder in the index, then its history from `HEAD`.
+fn staged_history(
+    source: &Source,
+    repo: &ThreadSafeRepository,
+    path: &str,
+    options: &HistoryOptions,
+) -> Result<Vec<HistoryEntry>> {
+    let is_dir = source.kind() == NodeKind::Dir;
+    let walker = Walker::new(repo, is_dir, options);
+    let head = match walker.local.head_commit() {
+        Ok(commit) => Some(commit.id),
+        Err(_) => None,
     };
-    walker.run(start, path.to_string())
+    let at = |rev: &str, rel: &str| -> Result<Locator> {
+        let root = repo
+            .work_dir()
+            .ok_or_else(|| Error::Unsupported("history needs a working tree".to_string()))?;
+        Ok(Locator::at_rev(root.join(rel), rev))
+    };
+    let open_at_head = |rel: &str| -> Result<Option<Source>> {
+        if head.is_none() {
+            return Ok(None);
+        }
+        match Source::open(&at("HEAD", rel)?) {
+            Ok(found) if (found.kind() == NodeKind::Dir) == is_dir => Ok(Some(found)),
+            Ok(_) | Err(Error::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    };
+
+    // The path at HEAD: the same path, or the old path of a rename in the index.
+    let mut old_path = open_at_head(path)?.map(|_| path.to_string());
+    let mut moved_file = None;
+    if old_path.is_none() && options.follow && head.is_some() {
+        let comparison = compare(
+            &Source::open(&at("HEAD", "")?)?,
+            &Source::open(&at("index", "")?)?,
+            &options.compare,
+        )?;
+        if is_dir {
+            let files = source.list()?.len();
+            old_path = old_folder(&comparison.pairs, path, files)
+                .filter(|old| open_at_head(old).is_ok_and(|found| found.is_some()));
+        } else {
+            moved_file = comparison.pairs.into_iter().find(|p| {
+                matches!(p.status, Status::Moved | Status::MovedModified)
+                    && p.right.as_ref().is_some_and(|e| e.path == path)
+            });
+            old_path = moved_file
+                .as_ref()
+                .and_then(|p| p.left.as_ref().map(|e| e.path.clone()));
+        }
+    }
+
+    let entry = |path: &str, kind: NodeKind, id: Option<ObjectId>| Entry {
+        path: path.to_string(),
+        kind,
+        id,
+    };
+    let changes = match (&old_path, is_dir) {
+        (Some(old), true) => {
+            let before = open_at_head(old)?.expect("the old folder exists at HEAD");
+            relocate(compare(&before, source, &options.compare)?.pairs, old, path)
+        }
+        (Some(_), false) if moved_file.is_some() => moved_file.into_iter().collect(),
+        (Some(_), false) => {
+            let before = open_at_head(path)?.expect("the file exists at HEAD");
+            if before.git_id() == source.git_id() {
+                Vec::new()
+            } else {
+                vec![Pair {
+                    left: Some(entry(path, before.kind(), before.git_id())),
+                    right: Some(entry(path, source.kind(), source.git_id())),
+                    status: Status::Modified,
+                    similarity: None,
+                }]
+            }
+        }
+        (None, true) => source
+            .list()?
+            .into_iter()
+            .map(|mut file| {
+                file.path = join(path, &file.path);
+                Pair {
+                    left: None,
+                    right: Some(file),
+                    status: Status::OnlyRight,
+                    similarity: None,
+                }
+            })
+            .collect(),
+        (None, false) => vec![Pair {
+            left: None,
+            right: Some(entry(path, source.kind(), source.git_id())),
+            status: Status::OnlyRight,
+            similarity: None,
+        }],
+    };
+
+    let mut entries = Vec::new();
+    if !changes.is_empty() {
+        entries.push(HistoryEntry {
+            commit: None,
+            path: path.to_string(),
+            changes,
+        });
+    }
+    if let (Some(head), Some(old)) = (head, old_path) {
+        let options = HistoryOptions {
+            max_entries: options
+                .max_entries
+                .map(|max| max.saturating_sub(entries.len())),
+            ..*options
+        };
+        if options.max_entries != Some(0) {
+            let walker = Walker::new(repo, is_dir, &options);
+            entries.extend(walker.run(head, old)?);
+        }
+    }
+    Ok(entries)
+}
+
+fn join(base: &str, rel: &str) -> String {
+    match (base.is_empty(), rel.is_empty()) {
+        (true, _) => rel.to_string(),
+        (_, true) => base.to_string(),
+        _ => format!("{base}/{rel}"),
+    }
+}
+
+/// Puts the pairs of a comparison of two folders under their paths, and marks equal files of a moved folder as moved.
+fn relocate(pairs: Vec<Pair>, old_path: &str, path: &str) -> Vec<Pair> {
+    let moved_folder = old_path != path;
+    pairs
+        .into_iter()
+        .filter(|pair| moved_folder || pair.status != Status::Equal)
+        .map(|mut pair| {
+            if pair.status == Status::Equal {
+                pair.status = Status::Moved;
+            }
+            if let Some(left) = &mut pair.left {
+                left.path = join(old_path, &left.path);
+            }
+            if let Some(right) = &mut pair.right {
+                right.path = join(path, &right.path);
+            }
+            pair
+        })
+        .collect()
+}
+
+/// The old path of a file that a comparison of the whole repository found moved to `path`.
+fn old_file(pairs: &[Pair], path: &str) -> Option<String> {
+    pairs
+        .iter()
+        .filter(|p| matches!(p.status, Status::Moved | Status::MovedModified))
+        .filter(|p| p.right.as_ref().is_some_and(|e| e.path == path))
+        .find_map(|p| p.left.as_ref().map(|e| e.path.clone()))
+}
+
+/// The old folder that most of the moved files of folder `path` come from,
+/// if they are at least half of its `files`.
+fn old_folder(pairs: &[Pair], path: &str, files: usize) -> Option<String> {
+    let prefix = format!("{path}/");
+    let mut votes: HashMap<String, usize> = HashMap::new();
+    for pair in pairs
+        .iter()
+        .filter(|p| matches!(p.status, Status::Moved | Status::MovedModified))
+    {
+        let (Some(left), Some(right)) = (&pair.left, &pair.right) else {
+            continue;
+        };
+        let Some(rel) = right.path.strip_prefix(&prefix) else {
+            continue;
+        };
+        let old_folder = if left.path == rel {
+            Some(String::new())
+        } else {
+            left.path
+                .strip_suffix(rel)
+                .and_then(|p| p.strip_suffix('/'))
+                .map(str::to_string)
+        };
+        if let Some(old_folder) = old_folder {
+            *votes.entry(old_folder).or_default() += 1;
+        }
+    }
+    let (old_folder, count) = votes
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))?;
+    (count * 2 >= files).then_some(old_folder)
 }
 
 struct Queued {
@@ -147,7 +339,18 @@ struct CommitData {
     parents: Vec<ObjectId>,
 }
 
-impl Walker<'_> {
+impl<'a> Walker<'a> {
+    fn new(repo: &'a ThreadSafeRepository, is_dir: bool, options: &'a HistoryOptions) -> Self {
+        Walker {
+            repo,
+            local: repo.to_thread_local(),
+            is_dir,
+            options,
+            commits: RefCell::default(),
+            lookups: RefCell::default(),
+        }
+    }
+
     fn run(&self, start: ObjectId, path: String) -> Result<Vec<HistoryEntry>> {
         let mut entries = Vec::new();
         let mut queue = BinaryHeap::new();
@@ -224,7 +427,7 @@ impl Walker<'_> {
             };
             let commit = self.local.find_commit(id).map_err(git_err)?;
             entries.push(HistoryEntry {
-                commit: commit_info(&commit)?,
+                commit: Some(commit_info(&commit)?),
                 path: path.clone(),
                 changes,
             });
@@ -281,51 +484,20 @@ impl Walker<'_> {
             tree,
             &self.options.compare,
         )?;
-        let moved = comparison
-            .pairs
-            .iter()
-            .filter(|p| matches!(p.status, Status::Moved | Status::MovedModified));
         if !self.is_dir {
-            return Ok(moved
-                .filter(|p| p.right.as_ref().is_some_and(|e| e.path == path))
-                .find_map(|p| p.left.as_ref().map(|e| e.path.clone())));
+            return Ok(old_file(&comparison.pairs, path));
         }
-
-        let prefix = format!("{path}/");
-        let mut votes: HashMap<String, usize> = HashMap::new();
-        for pair in moved {
-            let (Some(left), Some(right)) = (&pair.left, &pair.right) else {
-                continue;
-            };
-            let Some(rel) = right.path.strip_prefix(&prefix) else {
-                continue;
-            };
-            let old_folder = if left.path == rel {
-                Some(String::new())
-            } else {
-                left.path
-                    .strip_suffix(rel)
-                    .and_then(|p| p.strip_suffix('/'))
-                    .map(str::to_string)
-            };
-            if let Some(old_folder) = old_folder {
-                *votes.entry(old_folder).or_default() += 1;
-            }
-        }
-        let Some((old_folder, count)) = votes
-            .into_iter()
-            .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
-        else {
-            return Ok(None);
-        };
         let (_, folder_id) = self
             .lookup(tree, path)?
             .expect("folder exists in this commit");
         let files = tree_files(&self.local, folder_id, "")?.len();
+        let Some(old_folder) = old_folder(&comparison.pairs, path, files) else {
+            return Ok(None);
+        };
         let is_folder_in_parent = self
             .lookup(parent_tree, &old_folder)?
             .is_some_and(|(kind, _)| kind == EntryKind::Tree);
-        Ok((count * 2 >= files && is_folder_in_parent).then_some(old_folder))
+        Ok(is_folder_in_parent.then_some(old_folder))
     }
 
     /// Changes from the target in the parent at `old_path`, or from nothing, to the target in this commit.
@@ -377,15 +549,13 @@ impl Walker<'_> {
             }]);
         }
 
-        let prefix = |base: &str, rel: &str| {
-            if base.is_empty() {
-                rel.to_string()
-            } else {
-                format!("{base}/{rel}")
-            }
-        };
         let Some((old_path, _, old_id)) = old else {
-            return Ok(tree_files(&self.local, target, &prefix(path, ""))?
+            let base = if path.is_empty() {
+                String::new()
+            } else {
+                format!("{path}/")
+            };
+            return Ok(tree_files(&self.local, target, &base)?
                 .into_iter()
                 .map(|entry| Pair {
                     left: None,
@@ -423,22 +593,7 @@ impl Walker<'_> {
             }
             pairs.sort_by(|a, b| a.path().cmp(b.path()));
         }
-        Ok(pairs
-            .into_iter()
-            .filter(|pair| moved_folder || pair.status != Status::Equal)
-            .map(|mut pair| {
-                if pair.status == Status::Equal {
-                    pair.status = Status::Moved;
-                }
-                if let Some(left) = &mut pair.left {
-                    left.path = prefix(old_path, &left.path);
-                }
-                if let Some(right) = &mut pair.right {
-                    right.path = prefix(path, &right.path);
-                }
-                pair
-            })
-            .collect())
+        Ok(relocate(pairs, old_path, path))
     }
 
     fn similarity(&self, old: ObjectId, new: ObjectId) -> Result<Option<u8>> {

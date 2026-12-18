@@ -329,3 +329,28 @@ fn json_for_files() {
     assert_eq!(value["line_endings_ignored"], true);
     assert!(value["diff"].as_str().unwrap().contains("-two\n+TWO\n"));
 }
+
+#[test]
+fn history_at_the_index_starts_with_staged_changes() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "one\n");
+    repo.commit("add a");
+    repo.write("a.txt", "two\n");
+    repo.git(&["add", "a.txt"]);
+
+    let output = anydiff(&repo, &["--history", "--color", "never", "a.txt@index"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = stdout(&output);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], "index       staged changes");
+    assert_eq!(lines[1], "    M     a.txt");
+    assert!(lines[2].ends_with("add a"), "{text}");
+
+    let json = anydiff(&repo, &["--history", "--json", "a.txt@index"]);
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let staged = &value["commits"][0];
+    assert_eq!(staged["commit"], "index");
+    assert_eq!(staged["date"], serde_json::Value::Null);
+    assert_eq!(staged["changes"][0]["status"], "modified");
+    assert_eq!(value["commits"][1]["summary"], "add a");
+}

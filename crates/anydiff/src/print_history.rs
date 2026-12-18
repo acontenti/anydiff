@@ -10,18 +10,23 @@ const YELLOW: &str = "\x1b[33m";
 const DIM: &str = "\x1b[2m";
 
 /// One line per commit with short hash, date, author and summary, then one indented line per change.
+/// The staged changes have the line `index  staged changes`.
 pub fn print_text(out: &mut impl Write, entries: &[HistoryEntry]) -> io::Result<()> {
     for entry in entries {
-        let commit = &entry.commit;
-        let hash = commit.id.to_string();
-        writeln!(
-            out,
-            "{YELLOW}{}{RESET}  {}  {DIM}{}{RESET}  {}",
-            &hash[..10.min(hash.len())],
-            &date_time(commit)[..10],
-            commit.author_name,
-            commit.summary
-        )?;
+        match &entry.commit {
+            Some(commit) => {
+                let hash = commit.id.to_string();
+                writeln!(
+                    out,
+                    "{YELLOW}{}{RESET}  {}  {DIM}{}{RESET}  {}",
+                    &hash[..10.min(hash.len())],
+                    &date_time(commit)[..10],
+                    commit.author_name,
+                    commit.summary
+                )?;
+            }
+            None => writeln!(out, "{YELLOW}index{RESET}       {DIM}staged changes{RESET}")?,
+        }
         for change in &entry.changes {
             writeln!(out, "    {}", pair_line(change))?;
         }
@@ -37,9 +42,8 @@ pub fn print_json(
 ) -> io::Result<()> {
     let commits: Vec<Value> = entries
         .iter()
-        .map(|entry| {
-            let commit = &entry.commit;
-            json!({
+        .map(|entry| match &entry.commit {
+            Some(commit) => json!({
                 "commit": commit.id.to_string(),
                 "parents": commit.parents.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
                 "author": commit.author_name,
@@ -48,7 +52,18 @@ pub fn print_json(
                 "summary": commit.summary,
                 "path": entry.path,
                 "changes": entry.changes.iter().map(pair_json).collect::<Vec<_>>(),
-            })
+            }),
+            // The staged changes: "index" is the revision of their locators, as in `path@index`.
+            None => json!({
+                "commit": "index",
+                "parents": [],
+                "author": null,
+                "email": null,
+                "date": null,
+                "summary": null,
+                "path": entry.path,
+                "changes": entry.changes.iter().map(pair_json).collect::<Vec<_>>(),
+            }),
         })
         .collect();
     let value = json!({
