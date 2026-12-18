@@ -91,6 +91,7 @@ The window shows two files side by side, or the tree of two folders. It uses the
 Files:
 
 - Changed blocks are colored and joined by bands. Changed words have a stronger color.
+- Text has syntax colors for the languages that bat knows, such as Rust, C++, Python, TypeScript, TOML and Markdown. The extension of the file selects the language.
 - The two sides scroll together and keep the middle line aligned. Each side has a scroll bar on its outer edge that marks every change. Click or drag it to jump.
 - The header of each side shows the file name, the folder, the revision, and a lock for a read-only side or a pencil for an editable one.
 - The status bar shows the line and column of the cursor, the selection, the encoding and the line breaks.

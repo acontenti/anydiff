@@ -16,7 +16,8 @@ const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 fn syntaxes() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
-    SET.get_or_init(SyntaxSet::load_defaults_newlines)
+    // The syntaxes of bat: those of Sublime Text and many more, such as TypeScript and TOML.
+    SET.get_or_init(two_face::syntax::extra_newlines)
 }
 
 fn theme(dark: bool) -> &'static Theme {
@@ -112,6 +113,20 @@ mod tests {
         let colors: std::collections::HashSet<_> = styles[0].iter().map(|s| s.1).collect();
         assert!(colors.len() > 1);
         assert_eq!(styles[0].last().unwrap().0.end, 13);
+    }
+
+    #[test]
+    fn highlights_typescript_and_toml() {
+        for (text, extension) in [
+            ("const x: number = 1;\n", "ts"),
+            ("const App = () => <div />;\n", "tsx"),
+            ("[package]\nname = \"x\"\n", "toml"),
+        ] {
+            let styles = highlight(text, Some(extension), true);
+            let colors: std::collections::HashSet<_> =
+                styles.iter().flatten().map(|s| s.1).collect();
+            assert!(colors.len() > 1, "{extension}");
+        }
     }
 
     #[test]
