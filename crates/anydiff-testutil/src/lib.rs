@@ -138,10 +138,20 @@ mod tests {
         assert_eq!(repo.read("src/a.txt"), "one\ntwo\nthree\n");
 
         let renames = repo.git(&["diff", "--name-status", "-M", "main", "feature"]);
-        assert!(renames.starts_with('R'), "expected a rename, got {renames:?}");
+        assert!(
+            renames.starts_with('R'),
+            "expected a rename, got {renames:?}"
+        );
         assert!(renames.ends_with("src/a.txt\tlib/b.txt"));
 
-        let history = repo.git(&["log", "--follow", "--format=%s", "feature", "--", "lib/b.txt"]);
+        let history = repo.git(&[
+            "log",
+            "--follow",
+            "--format=%s",
+            "feature",
+            "--",
+            "lib/b.txt",
+        ]);
         assert_eq!(history, "move a to b\nadd a");
     }
 

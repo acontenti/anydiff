@@ -1,0 +1,35 @@
+pub mod content;
+pub mod locator;
+pub mod source;
+
+pub use content::{Content, LineEnding, TextFormat};
+pub use gix::ObjectId;
+pub use locator::{Locator, Rev};
+pub use source::{Entry, NodeKind, Source};
+
+use std::path::PathBuf;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("{0} does not exist")]
+    NotFound(String),
+    #[error("{0} is not inside a Git repository with a working tree")]
+    NoRepository(PathBuf),
+    #[error("cannot resolve revision {rev:?}: {message}")]
+    BadRevision { rev: String, message: String },
+    #[error("{0} is a folder")]
+    IsDir(String),
+    #[error("{0} is not a folder")]
+    NotDir(String),
+    #[error("path is not valid UTF-8: {0}")]
+    NonUtf8Path(PathBuf),
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("Git: {0}")]
+    Git(String),
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
