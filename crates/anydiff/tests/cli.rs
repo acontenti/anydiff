@@ -250,3 +250,35 @@ fn compare_all_lists_equal_folders() {
     assert_eq!(value["equal_folders"][0]["files"], 2);
     assert_eq!(value["summary"]["equal"], 2);
 }
+
+#[test]
+fn history_text_and_json() {
+    let repo = TestRepo::new();
+    let body: String = (0..10).map(|i| format!("line {i}\n")).collect();
+    repo.write("src/a.txt", &body);
+    repo.commit("add a");
+    repo.rename("src/a.txt", "lib/a.txt");
+    repo.commit("move a");
+
+    let output = anydiff(&repo, &["history", "--color", "never", "lib/a.txt"]);
+    assert_eq!(output.status.code(), Some(0));
+    let text = stdout(&output);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 4);
+    assert!(
+        lines[0].ends_with("  2026-01-01  anydiff test  move a"),
+        "{text}"
+    );
+    assert_eq!(lines[1], "    R100  src/a.txt -> lib/a.txt");
+    assert!(lines[2].ends_with("add a"));
+    assert_eq!(lines[3], "    A     src/a.txt");
+
+    let json = anydiff(&repo, &["history", "--json", "-n", "1", "lib/a.txt"]);
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let commit = &value["commits"][0];
+    assert_eq!(commit["commit"], repo.git(&["rev-parse", "HEAD"]));
+    assert_eq!(commit["date"], "2026-01-01T00:00:00+00:00");
+    assert_eq!(commit["changes"][0]["status"], "moved");
+    assert_eq!(commit["changes"][0]["left"], "src/a.txt");
+    assert_eq!(value["commits"].as_array().unwrap().len(), 1);
+}

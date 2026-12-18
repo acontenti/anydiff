@@ -1,6 +1,7 @@
 pub mod compare;
 pub mod content;
 pub mod diff;
+pub mod history;
 pub mod locator;
 pub mod similarity;
 pub mod source;
@@ -11,6 +12,7 @@ pub use compare::{CompareOptions, Comparison, Pair, Status};
 pub use content::{Content, LineEnding, TextFormat};
 pub use diff::{DiffOptions, Hunk, Span, TextDiff, Whitespace};
 pub use gix::ObjectId;
+pub use history::{CommitInfo, HistoryEntry, HistoryOptions};
 pub use locator::{Locator, Rev};
 pub use source::{Entry, NodeKind, Source};
 pub use treediff::EqualFolder;
@@ -38,6 +40,8 @@ pub enum Error {
     },
     #[error("Git: {0}")]
     Git(String),
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

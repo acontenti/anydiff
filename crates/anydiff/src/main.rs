@@ -1,11 +1,13 @@
 mod print_compare;
 mod print_diff;
+mod print_history;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
 use anydiff_core::{
-    CompareOptions, Content, DiffOptions, LineEnding, Locator, NodeKind, Source, Whitespace,
+    CompareOptions, Content, DiffOptions, HistoryOptions, LineEnding, Locator, NodeKind, Source,
+    Whitespace,
 };
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -68,6 +70,23 @@ enum Command {
         /// Pair files only by path
         #[arg(long)]
         no_moves: bool,
+        #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
+        color: ColorWhen,
+    },
+    /// List the commits that changed a file or folder, newest first, and follow renames.
+    ///
+    /// A path on disk starts at HEAD. Paths in the output are relative to the repository root.
+    History {
+        locator: String,
+        /// Stop after this many commits
+        #[arg(short = 'n', long)]
+        max_count: Option<usize>,
+        /// Do not follow renames
+        #[arg(long)]
+        no_follow: bool,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
         #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
         color: ColorWhen,
     },
@@ -161,6 +180,27 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 print_compare::print_summary(&comparison);
             }
             return Ok(ExitCode::from(u8::from(!comparison.is_equal())));
+        }
+        Command::History {
+            locator,
+            max_count,
+            no_follow,
+            json,
+            color,
+        } => {
+            let source = open(&locator)?;
+            let options = HistoryOptions {
+                max_entries: max_count,
+                follow: !no_follow,
+                ..HistoryOptions::default()
+            };
+            let entries = anydiff_core::history::history(&source, &options)?;
+            if json {
+                print_history::print_json(&entries, &source.locator().to_string())?;
+            } else {
+                let mut out = anstream::AutoStream::new(io::stdout().lock(), color.choice());
+                print_history::print_text(&mut out, &entries)?;
+            }
         }
     }
     Ok(ExitCode::SUCCESS)

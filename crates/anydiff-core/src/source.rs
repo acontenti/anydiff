@@ -43,6 +43,8 @@ enum Origin {
     Commit {
         repo: ThreadSafeRepository,
         commit: ObjectId,
+        /// Path relative to the working tree. Empty for the root.
+        rel: String,
         /// Blob or tree id of the path.
         id: ObjectId,
     },
@@ -145,13 +147,23 @@ impl Source {
     /// Returns a reader for the entries of this folder.
     /// Create one reader per thread to read entries in parallel.
     pub fn reader(&self) -> EntryReader<'_> {
-        let repo = match &self.origin {
-            Origin::Disk { .. } => None,
-            Origin::Commit { repo, .. } | Origin::Index { repo, .. } => {
-                Some(repo.to_thread_local())
-            }
-        };
-        EntryReader { source: self, repo }
+        match &self.origin {
+            Origin::Disk { path, .. } => EntryReader {
+                disk_root: Some(path),
+                repo: None,
+            },
+            Origin::Commit { repo, .. } | Origin::Index { repo, .. } => EntryReader::for_repo(repo),
+        }
+    }
+
+    /// The repository, commit and path relative to the working tree of a source in a commit.
+    pub(crate) fn commit_path(&self) -> Option<(&ThreadSafeRepository, ObjectId, &str)> {
+        match &self.origin {
+            Origin::Commit {
+                repo, commit, rel, ..
+            } => Some((repo, *commit, rel)),
+            _ => None,
+        }
     }
 
     /// The repository and tree id of a folder in a commit.
@@ -268,16 +280,25 @@ fn without_metadata(entries: Vec<Entry>) -> Vec<(Entry, Option<fs::Metadata>)> {
 
 /// Reads entries that `Source::list` returned.
 pub struct EntryReader<'a> {
-    source: &'a Source,
+    /// The folder that entry paths are relative to, for a source on disk.
+    disk_root: Option<&'a Path>,
     repo: Option<gix::Repository>,
 }
 
 impl EntryReader<'_> {
+    /// A reader for entries with blob ids in `repo`.
+    pub(crate) fn for_repo(repo: &ThreadSafeRepository) -> EntryReader<'static> {
+        EntryReader {
+            disk_root: None,
+            repo: Some(repo.to_thread_local()),
+        }
+    }
+
     /// Reads the bytes of an entry, with the same rules as `Source::read`.
     /// A symlink on disk gives its target path.
     pub fn read(&self, entry: &Entry) -> Result<Vec<u8>> {
-        match (&self.source.origin, &self.repo) {
-            (Origin::Disk { path: root, .. }, _) => {
+        match (self.disk_root, &self.repo) {
+            (Some(root), _) => {
                 let path = root.join(&entry.path);
                 let io_err = |source| Error::Io {
                     path: path.clone(),
@@ -300,7 +321,7 @@ impl EntryReader<'_> {
                 let mut blob = repo.find_blob(id).map_err(git_err)?;
                 Ok(blob.take_data())
             }
-            (_, None) => unreachable!("Git sources have a repository"),
+            (None, None) => unreachable!("a reader has a folder or a repository"),
         }
     }
 }
@@ -348,6 +369,7 @@ fn open_git(locator: &Locator, rev: &Rev) -> Result<Source> {
                 kind,
                 origin: Origin::Commit {
                     commit: commit_id,
+                    rel,
                     id,
                     repo: repo.into_sync(),
                 },

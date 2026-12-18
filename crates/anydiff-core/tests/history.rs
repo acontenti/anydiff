@@ -1,0 +1,268 @@
+use anydiff_core::history::history;
+use anydiff_core::{Error, HistoryEntry, HistoryOptions, Locator, Source, Status};
+use anydiff_testutil::TestRepo;
+
+fn open(repo: &TestRepo, rel: &str, rev: Option<&str>) -> Source {
+    let path = repo.path().join(rel);
+    let locator = match rev {
+        Some(rev) => Locator::at_rev(path, rev),
+        None => Locator::disk(path),
+    };
+    Source::open(&locator).unwrap()
+}
+
+fn lines(prefix: &str, count: usize) -> String {
+    (0..count).map(|i| format!("{prefix} line {i}\n")).collect()
+}
+
+/// Commit summary, path, and the status and paths of each change.
+type Change = (Status, String, String);
+type Summary = (String, String, Vec<Change>);
+
+fn summary(entries: &[HistoryEntry]) -> Vec<Summary> {
+    entries
+        .iter()
+        .map(|e| {
+            let changes = e
+                .changes
+                .iter()
+                .map(|p| {
+                    let path = |x: &Option<anydiff_core::Entry>| {
+                        x.as_ref().map_or(String::new(), |x| x.path.clone())
+                    };
+                    (p.status, path(&p.left), path(&p.right))
+                })
+                .collect();
+            (e.commit.summary.clone(), e.path.clone(), changes)
+        })
+        .collect()
+}
+
+fn c(status: Status, left: &str, right: &str) -> Change {
+    (status, left.to_string(), right.to_string())
+}
+
+fn e(summary: &str, path: &str, changes: Vec<Change>) -> Summary {
+    (summary.to_string(), path.to_string(), changes)
+}
+
+fn file_repo() -> TestRepo {
+    let repo = TestRepo::new();
+    repo.write("src/lexer.c", &lines("lexer", 20))
+        .write("other.txt", "o\n");
+    repo.commit("add lexer");
+    repo.write("other.txt", "o2\n");
+    repo.commit("touch other");
+    repo.write("src/lexer.c", &(lines("lexer", 20) + "more\n"));
+    repo.commit("edit lexer");
+    repo.rename("src/lexer.c", "lib/parser/lexer.c");
+    repo.write("lib/parser/lexer.c", &(lines("lexer", 19) + "more\n"));
+    repo.commit("move lexer");
+    repo.write("lib/parser/lexer.c", &(lines("lexer", 19) + "more\nend\n"));
+    repo.commit("edit moved lexer");
+    repo
+}
+
+#[test]
+fn file_history_follows_rename() {
+    let repo = file_repo();
+    let entries = history(
+        &open(&repo, "lib/parser/lexer.c", Some("HEAD")),
+        &HistoryOptions::default(),
+    )
+    .unwrap();
+    let path = "lib/parser/lexer.c";
+    let old = "src/lexer.c";
+    assert_eq!(
+        summary(&entries),
+        [
+            e(
+                "edit moved lexer",
+                path,
+                vec![c(Status::Modified, path, path)]
+            ),
+            e(
+                "move lexer",
+                path,
+                vec![c(Status::MovedModified, old, path)]
+            ),
+            e("edit lexer", old, vec![c(Status::Modified, old, old)]),
+            e("add lexer", old, vec![c(Status::OnlyRight, "", old)]),
+        ]
+    );
+    assert!(entries[1].changes[0].similarity.unwrap() >= 90);
+}
+
+#[test]
+fn file_history_matches_git_log_follow() {
+    let repo = file_repo();
+    let entries = history(
+        &open(&repo, "lib/parser/lexer.c", None),
+        &HistoryOptions::default(),
+    )
+    .unwrap();
+    let ours: Vec<String> = entries.iter().map(|e| e.commit.id.to_string()).collect();
+    let git = repo.git(&["log", "--follow", "--format=%H", "--", "lib/parser/lexer.c"]);
+    assert_eq!(ours.join("\n"), git);
+}
+
+#[test]
+fn without_follow_history_stops_at_rename() {
+    let repo = file_repo();
+    let options = HistoryOptions {
+        follow: false,
+        ..HistoryOptions::default()
+    };
+    let entries = history(&open(&repo, "lib/parser/lexer.c", Some("HEAD")), &options).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1].changes[0].status, Status::OnlyRight);
+}
+
+#[test]
+fn max_entries() {
+    let repo = file_repo();
+    let options = HistoryOptions {
+        max_entries: Some(2),
+        ..HistoryOptions::default()
+    };
+    let entries = history(&open(&repo, "lib/parser/lexer.c", Some("HEAD")), &options).unwrap();
+    assert_eq!(entries.len(), 2);
+}
+
+#[test]
+fn commit_info() {
+    let repo = file_repo();
+    let entries = history(
+        &open(&repo, "lib/parser/lexer.c", Some("HEAD")),
+        &HistoryOptions::default(),
+    )
+    .unwrap();
+    let first = &entries[0].commit;
+    assert_eq!(first.author_name, "anydiff test");
+    assert_eq!(first.author_email, "test@anydiff.invalid");
+    assert_eq!(first.time, 1_767_225_600);
+    assert_eq!(first.parents.len(), 1);
+    assert_eq!(first.id.to_string(), repo.git(&["rev-parse", "HEAD"]));
+}
+
+#[test]
+fn merge_follows_the_branch_that_changed_the_file() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n").write("b.txt", "b\n");
+    repo.commit("base");
+    repo.branch("feature");
+    repo.write("a.txt", "a changed\n");
+    repo.commit("change a on feature");
+    repo.checkout("main");
+    repo.write("b.txt", "b changed\n");
+    repo.commit("change b on main");
+    repo.git(&["merge", "-q", "--no-edit", "feature"]);
+
+    let entries = history(
+        &open(&repo, "a.txt", Some("HEAD")),
+        &HistoryOptions::default(),
+    )
+    .unwrap();
+    let summaries: Vec<&str> = entries.iter().map(|e| e.commit.summary.as_str()).collect();
+    assert_eq!(summaries, ["change a on feature", "base"]);
+    let git = repo.git(&["log", "--format=%s", "--", "a.txt"]);
+    assert_eq!(summaries.join("\n"), git);
+}
+
+#[test]
+fn folder_history_follows_folder_rename() {
+    let repo = TestRepo::new();
+    repo.write("src/a.txt", &lines("a", 5))
+        .write("src/b.txt", &lines("b", 5))
+        .write("readme", "r\n");
+    repo.commit("add src");
+    repo.write("src/b.txt", &lines("B", 5));
+    repo.commit("edit b");
+    repo.write("readme", "r2\n");
+    repo.commit("edit readme");
+    repo.rename("src", "lib");
+    repo.commit("rename src to lib");
+    repo.write("lib/c.txt", "c\n");
+    repo.remove("lib/a.txt");
+    repo.commit("add c, remove a");
+
+    let entries = history(
+        &open(&repo, "lib", Some("HEAD")),
+        &HistoryOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&entries),
+        [
+            e(
+                "add c, remove a",
+                "lib",
+                vec![
+                    c(Status::OnlyLeft, "lib/a.txt", ""),
+                    c(Status::OnlyRight, "", "lib/c.txt"),
+                ]
+            ),
+            e(
+                "rename src to lib",
+                "lib",
+                vec![
+                    c(Status::Moved, "src/a.txt", "lib/a.txt"),
+                    c(Status::Moved, "src/b.txt", "lib/b.txt"),
+                ]
+            ),
+            e(
+                "edit b",
+                "src",
+                vec![c(Status::Modified, "src/b.txt", "src/b.txt")]
+            ),
+            e(
+                "add src",
+                "src",
+                vec![
+                    c(Status::OnlyRight, "", "src/a.txt"),
+                    c(Status::OnlyRight, "", "src/b.txt"),
+                ]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn folder_history_without_follow() {
+    let repo = TestRepo::new();
+    repo.write("src/a.txt", "a\n");
+    repo.commit("add src");
+    repo.rename("src", "lib");
+    repo.commit("rename");
+    let options = HistoryOptions {
+        follow: false,
+        ..HistoryOptions::default()
+    };
+    let entries = history(&open(&repo, "lib", Some("HEAD")), &options).unwrap();
+    assert_eq!(
+        summary(&entries),
+        [e(
+            "rename",
+            "lib",
+            vec![c(Status::OnlyRight, "", "lib/a.txt")]
+        )]
+    );
+}
+
+#[test]
+fn root_folder_history() {
+    let repo = file_repo();
+    let entries = history(&open(&repo, "", Some("HEAD")), &HistoryOptions::default()).unwrap();
+    assert_eq!(entries.len(), 5);
+    assert_eq!(entries[1].changes[0].status, Status::MovedModified);
+}
+
+#[test]
+fn index_is_not_supported() {
+    let repo = file_repo();
+    let source = open(&repo, "other.txt", Some("index"));
+    assert!(matches!(
+        history(&source, &HistoryOptions::default()),
+        Err(Error::Unsupported(_))
+    ));
+}

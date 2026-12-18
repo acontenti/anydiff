@@ -56,6 +56,18 @@ A locator is `PATH` for a file or folder on disk, or `PATH@REV` for the same pat
 - `PATH` can be in any repository. With `REV` it does not need to exist on disk.
 - Text that names an existing path is always a disk path, also when it contains `@`.
 
+```
+anydiff history lib/parser/lexer.cpp
+anydiff history -n 20 --json src@feature/x
+```
+
+`history` lists the commits that changed a file or folder, newest first, with the changes of each commit. A path on disk starts at `HEAD`. Paths in the output are relative to the repository root, so each change gives the locator of both versions, for example `src/lexer.cpp@a1b2c3d4e5`.
+
+- A file follows its renames, with the same rules as `compare`. The list of commits is the same as `git log --follow`.
+- A folder lists the changed files of each commit. When the folder was renamed, it follows the old folder that most of its moved files come from.
+- A commit with the same content as one of its parents is skipped, and only that parent is followed, as in `git log`.
+- `-n N` stops after N commits. `--no-follow` stops at a rename. `--json` prints JSON.
+
 ## Build and test
 
 ```

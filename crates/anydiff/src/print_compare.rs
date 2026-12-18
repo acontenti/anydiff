@@ -44,26 +44,39 @@ pub fn print_text(out: &mut impl Write, comparison: &Comparison, all: bool) -> i
         }
     }
     for pair in shown(comparison, all) {
-        let (code, color) = match pair.status {
-            Status::Equal => ("=".to_string(), ""),
-            Status::Modified => ("M".to_string(), YELLOW),
-            Status::Moved => ("R100".to_string(), CYAN),
-            Status::MovedModified => (format!("R{:03}", pair.similarity.unwrap_or(0)), CYAN),
-            Status::OnlyLeft => ("D".to_string(), RED),
-            Status::OnlyRight => ("A".to_string(), GREEN),
-        };
-        let reset = if color.is_empty() { "" } else { RESET };
-        let line = match (path(&pair.left), path(&pair.right)) {
-            (Some(l), Some(r)) if l != r => format!("{color}{code:<6}{l} -> {r}{reset}"),
-            _ => format!("{color}{code:<6}{}{reset}", pair.path()),
-        };
-        lines.push((pair.path(), line));
+        lines.push((pair.path(), pair_line(pair)));
     }
     lines.sort_by(|a, b| a.0.cmp(b.0));
     for (_, line) in lines {
         writeln!(out, "{line}")?;
     }
     Ok(())
+}
+
+/// A status letter and the path, or `left -> right` for a moved file, with ANSI colors.
+pub fn pair_line(pair: &Pair) -> String {
+    let (code, color) = match pair.status {
+        Status::Equal => ("=".to_string(), ""),
+        Status::Modified => ("M".to_string(), YELLOW),
+        Status::Moved => ("R100".to_string(), CYAN),
+        Status::MovedModified => (format!("R{:03}", pair.similarity.unwrap_or(0)), CYAN),
+        Status::OnlyLeft => ("D".to_string(), RED),
+        Status::OnlyRight => ("A".to_string(), GREEN),
+    };
+    let reset = if color.is_empty() { "" } else { RESET };
+    match (path(&pair.left), path(&pair.right)) {
+        (Some(l), Some(r)) if l != r => format!("{color}{code:<6}{l} -> {r}{reset}"),
+        _ => format!("{color}{code:<6}{}{reset}", pair.path()),
+    }
+}
+
+pub fn pair_json(pair: &Pair) -> Value {
+    json!({
+        "status": status_name(pair.status),
+        "left": path(&pair.left),
+        "right": path(&pair.right),
+        "similarity": pair.similarity,
+    })
 }
 
 /// Counts per status on stderr, and a note if similar content was not searched.
@@ -91,16 +104,7 @@ pub fn print_json(comparison: &Comparison, left: &str, right: &str, all: bool) -
         .iter()
         .map(|&(status, name)| (name.to_string(), json!(comparison.count(status))))
         .collect();
-    let pairs: Vec<Value> = shown(comparison, all)
-        .map(|pair| {
-            json!({
-                "status": status_name(pair.status),
-                "left": path(&pair.left),
-                "right": path(&pair.right),
-                "similarity": pair.similarity,
-            })
-        })
-        .collect();
+    let pairs: Vec<Value> = shown(comparison, all).map(pair_json).collect();
     let mut value = json!({
         "left": left,
         "right": right,

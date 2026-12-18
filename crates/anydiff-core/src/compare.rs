@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use gix::ObjectId;
+use gix::{ObjectId, ThreadSafeRepository};
 use rayon::prelude::*;
 
 use crate::similarity::{Fingerprint, normalize};
@@ -147,6 +147,58 @@ pub fn compare(left: &Source, right: &Source, options: &CompareOptions) -> Resul
         }
         _ => collect_lists(left, right)?,
     };
+    pair_files(
+        ReaderOf::Source(left),
+        ReaderOf::Source(right),
+        collected,
+        options,
+    )
+}
+
+/// Compares two Git trees, which can be in different repositories.
+pub(crate) fn compare_trees(
+    left_repo: &ThreadSafeRepository,
+    left_tree: ObjectId,
+    right_repo: &ThreadSafeRepository,
+    right_tree: ObjectId,
+    options: &CompareOptions,
+) -> Result<Comparison> {
+    let collected = collect_trees(
+        &left_repo.to_thread_local(),
+        left_tree,
+        &right_repo.to_thread_local(),
+        right_tree,
+    )?;
+    pair_files(
+        ReaderOf::Repo(left_repo),
+        ReaderOf::Repo(right_repo),
+        collected,
+        options,
+    )
+}
+
+/// Where the files of one side are read from.
+#[derive(Clone, Copy)]
+enum ReaderOf<'a> {
+    Source(&'a Source),
+    Repo(&'a ThreadSafeRepository),
+}
+
+impl<'a> ReaderOf<'a> {
+    fn reader(self) -> EntryReader<'a> {
+        match self {
+            ReaderOf::Source(source) => source.reader(),
+            ReaderOf::Repo(repo) => EntryReader::for_repo(repo),
+        }
+    }
+}
+
+fn pair_files(
+    left: ReaderOf<'_>,
+    right: ReaderOf<'_>,
+    collected: Collected,
+    options: &CompareOptions,
+) -> Result<Comparison> {
     let Collected {
         left: left_entries,
         right: right_entries,
@@ -420,9 +472,9 @@ fn blob_id(kind: gix::hash::Kind, data: &[u8]) -> Result<ObjectId> {
 
 /// For each pair, true if both files have the same content after replacing CRLF with LF.
 fn equal_after_normalizing(
-    left: &Source,
+    left: ReaderOf<'_>,
     left_entries: &[Entry],
-    right: &Source,
+    right: ReaderOf<'_>,
     right_entries: &[Entry],
     pairs: &[(usize, usize)],
 ) -> Result<Vec<bool>> {
@@ -444,7 +496,7 @@ fn equal_after_normalizing(
 
 /// Fingerprints of the given entries. None for files over `SIMILARITY_MAX_SIZE`.
 fn fingerprints(
-    source: &Source,
+    source: ReaderOf<'_>,
     entries: &[Entry],
     indexes: &[usize],
 ) -> Result<Vec<Option<Fingerprint>>> {
