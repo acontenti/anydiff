@@ -73,6 +73,8 @@ enum Command {
         #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
         color: ColorWhen,
     },
+    /// Open a window that compares two files or two folders. Returns when the window is closed.
+    Open { left: String, right: String },
     /// List the commits that changed a file or folder, newest first, and follow renames.
     ///
     /// A path on disk starts at HEAD. Paths in the output are relative to the repository root.
@@ -180,6 +182,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 print_compare::print_summary(&comparison);
             }
             return Ok(ExitCode::from(u8::from(!comparison.is_equal())));
+        }
+        Command::Open { left, right } => {
+            anydiff_app::run(Locator::parse(&left), Locator::parse(&right))
+                .map_err(anyhow::Error::msg)?;
         }
         Command::History {
             locator,

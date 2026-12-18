@@ -1,0 +1,197 @@
+use std::time::Duration;
+
+use anydiff_app::{App, FileInput, Loaded};
+use anydiff_core::content::decode;
+use egui_kittest::Harness;
+
+const LEFT: &str = r#"use std::io;
+
+/// Reads a number from stdin.
+fn read_number() -> io::Result<i64> {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(line.trim().parse().unwrap_or(0))
+}
+
+fn main() {
+    let a = read_number().unwrap();
+    let b = read_number().unwrap();
+    println!("{}", a + b);
+}
+
+fn unused() {
+    println!("old");
+}
+"#;
+
+const RIGHT: &str = r#"use std::io;
+
+/// Reads a number from stdin, or zero.
+fn read_number() -> io::Result<i64> {
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    Ok(line.trim().parse().unwrap_or_default())
+}
+
+fn main() {
+    let a = read_number().unwrap();
+    let b = read_number().unwrap();
+    let c = read_number().unwrap();
+    println!("{}", a + b + c);
+}
+"#;
+
+fn input(label: &str, text: &str) -> FileInput {
+    FileInput {
+        label: label.to_string(),
+        path: "main.rs".into(),
+        content: Some(decode(text.as_bytes().to_vec())),
+    }
+}
+
+/// Runs frames until the syntax colors are ready, then renders.
+/// With `ANYDIFF_RENDER_DIR` set, the image is saved there as `<name>.png`.
+fn render(app: App, size: [f32; 2], name: &str, setup: impl Fn(&mut Harness<'_, App>)) {
+    let mut harness = Harness::builder()
+        .with_size(size)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    for _ in 0..20 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    setup(&mut harness);
+    harness.run();
+    let image = harness.render().expect("render the window");
+    if let Some(dir) = std::env::var_os("ANYDIFF_RENDER_DIR") {
+        image
+            .save(std::path::Path::new(&dir).join(format!("{name}.png")))
+            .expect("save the image");
+    }
+}
+
+#[test]
+fn file_view_side_by_side() {
+    let app = App::from_loaded(Loaded::Files(
+        input("main.rs@HEAD~1", LEFT),
+        input("main.rs", RIGHT),
+    ));
+    render(app, [1100.0, 420.0], "file_side_by_side", |_| {});
+}
+
+#[test]
+fn file_view_unified() {
+    let mut app = App::from_loaded(Loaded::Files(
+        input("main.rs@HEAD~1", LEFT),
+        input("main.rs", RIGHT),
+    ));
+    app.set_view_mode(anydiff_app::ViewMode::Unified);
+    render(app, [900.0, 520.0], "file_unified", |_| {});
+}
+
+#[test]
+fn file_view_next_change_with_f7() {
+    let long_left: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let long_right = long_left.replace("line 150\n", "line 150 changed\n");
+    let app = App::from_loaded(Loaded::Files(
+        input("a.txt", &long_left),
+        input("b.txt", &long_right),
+    ));
+    render(app, [900.0, 300.0], "file_after_f7", |harness| {
+        harness.key_press(egui::Key::F7);
+        harness.run();
+    });
+}
+
+fn folder_app() -> (anydiff_testutil::TestRepo, App) {
+    use anydiff_core::{CompareOptions, Locator, Source, compare::compare};
+    let repo = anydiff_testutil::TestRepo::new();
+    let body = |name: &str| {
+        (0..12)
+            .map(|i| format!("{name} line {i}\n"))
+            .collect::<String>()
+    };
+    repo.write("src/main.rs", LEFT)
+        .write("src/lexer.rs", &body("lexer"))
+        .write("src/old_name.rs", &body("renamed"))
+        .write("docs/guide.md", "# Guide\n")
+        .write("docs/api.md", "# API\n")
+        .write("build.rs", "fn main() {}\n")
+        .write("removed.txt", "gone\n");
+    repo.commit("first");
+    repo.write("src/main.rs", RIGHT);
+    repo.rename("src/old_name.rs", "src/parser/new_name.rs");
+    repo.remove("removed.txt");
+    repo.write("CHANGELOG.md", "## 0.2\n");
+    repo.commit("second");
+
+    let left = Source::open(&Locator::at_rev(repo.path(), "HEAD~1")).unwrap();
+    let right = Source::open(&Locator::at_rev(repo.path(), "HEAD")).unwrap();
+    let comparison = compare(&left, &right, &CompareOptions::default()).unwrap();
+    let app = App::from_loaded(Loaded::Folders(Box::new(anydiff_app::FolderInput {
+        left,
+        right,
+        comparison,
+    })));
+    (repo, app)
+}
+
+#[test]
+fn folder_view_and_open_file() {
+    let (_repo, mut app) = folder_app();
+    assert_eq!(
+        app.folder_view().unwrap().visible_paths(),
+        [
+            "src/",
+            "src/parser/",
+            "src/parser/new_name.rs",
+            "src/main.rs",
+            "CHANGELOG.md",
+            "removed.txt"
+        ]
+    );
+    let mut harness = Harness::builder()
+        .with_size([800.0, 300.0])
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    harness.run();
+    save(&mut harness, "folder");
+
+    // Select src/main.rs with the arrow keys and open it with Enter.
+    for _ in 0..4 {
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+    }
+    harness.key_press(egui::Key::Enter);
+    for _ in 0..10 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.run();
+    assert!(harness.state().shows_file());
+    save(&mut harness, "folder_open_file");
+
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().shows_file());
+}
+
+#[test]
+fn folder_view_with_equal_files() {
+    let (_repo, mut app) = folder_app();
+    let view = app.folder_view().unwrap();
+    view.set_filters(anydiff_app::Filters {
+        equal: true,
+        ..view.filters
+    });
+    render(app, [800.0, 340.0], "folder_with_equal", |_| {});
+}
+
+fn save(harness: &mut Harness<'_, App>, name: &str) {
+    let image = harness.render().expect("render the window");
+    if let Some(dir) = std::env::var_os("ANYDIFF_RENDER_DIR") {
+        image
+            .save(std::path::Path::new(&dir).join(format!("{name}.png")))
+            .expect("save the image");
+    }
+}

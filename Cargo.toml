@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
-members = ["crates/anydiff", "crates/anydiff-core", "crates/anydiff-testutil"]
+members = ["crates/anydiff", "crates/anydiff-app", "crates/anydiff-core", "crates/anydiff-testutil"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95"
 publish = false
 
 [profile.release]

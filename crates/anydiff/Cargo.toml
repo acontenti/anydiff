@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 anstream = "1.0.1"
+anydiff-app = { path = "../anydiff-app" }
 anydiff-core = { path = "../anydiff-core" }
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }

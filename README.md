@@ -68,6 +68,28 @@ anydiff history -n 20 --json src@feature/x
 - A commit with the same content as one of its parents is skipped, and only that parent is followed, as in `git log`.
 - `-n N` stops after N commits. `--no-follow` stops at a rename. `--json` prints JSON.
 
+## Window
+
+```
+anydiff open src/main.rs@HEAD~3 src/main.rs
+anydiff open src@main C:\work\other-repo\src@feature/x
+```
+
+`open` shows two files side by side, or the tree of two folders. The command returns when the window is closed.
+
+Files:
+
+- Changed blocks are colored and joined by bands. Changed words have a stronger color.
+- The two sides scroll together and keep the middle line aligned. The strip at the right edge marks every change. Click or drag it to jump.
+- F7 and Shift+F7 go to the next and previous change. Page Up, Page Down, Ctrl+Home and Ctrl+End scroll.
+- The toolbar sets whitespace comparison, line endings, and side by side or unified view.
+
+Folders:
+
+- Folders come first, then files. Each changed file has the status letter of `compare`.
+- Checkboxes filter by status. Equal files and folders are hidden by default.
+- Double-click a file, or select it with the arrow keys and press Enter, to compare it. Esc goes back to the tree.
+
 ## Build and test
 
 ```
@@ -75,12 +97,14 @@ cargo build --release
 cargo test --workspace
 ```
 
-Tests need `git` on the `PATH`.
+Tests need `git` on the `PATH`. The window tests render with wgpu and need a GPU adapter.
+With `ANYDIFF_RENDER_DIR` set, they save the rendered images there.
 
 ## Crates
 
 | Crate | Content |
 | --- | --- |
 | `anydiff` | Command-line tool |
+| `anydiff-app` | Window, with egui |
 | `anydiff-core` | Sources, diff, folder matching and history |
 | `anydiff-testutil` | Temporary Git repositories for tests |

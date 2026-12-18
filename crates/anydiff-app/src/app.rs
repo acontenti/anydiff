@@ -1,0 +1,257 @@
+use std::sync::mpsc::{Receiver, channel};
+
+use anydiff_core::compare::compare;
+use anydiff_core::content::decode;
+use anydiff_core::{CompareOptions, Entry, Locator, NodeKind, Source};
+use egui::{Key, Ui};
+
+use crate::file_view::{FileInput, FileView, ViewMode};
+use crate::folder_view::FolderView;
+
+/// What the background thread loaded.
+pub enum Loaded {
+    Files(FileInput, FileInput),
+    Folders(Box<FolderInput>),
+}
+
+/// Two folders and their comparison.
+pub struct FolderInput {
+    pub left: Source,
+    pub right: Source,
+    pub comparison: anydiff_core::Comparison,
+}
+
+struct Folders {
+    view: FolderView,
+    left: Source,
+    right: Source,
+}
+
+enum Screen {
+    Loading(Receiver<Result<Loaded, String>>),
+    Error(String),
+    Ready {
+        folders: Option<Box<Folders>>,
+        /// A file comparison shown over the folder view.
+        file: Option<Box<FileView>>,
+    },
+}
+
+pub struct App {
+    screen: Screen,
+    /// Error from opening a file of the folder view.
+    message: Option<String>,
+}
+
+impl App {
+    /// Starts loading both sides on a background thread.
+    pub fn new(left: Locator, right: Locator, ctx: &egui::Context) -> App {
+        let (sender, receiver) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(load(&left, &right));
+            ctx.request_repaint();
+        });
+        App {
+            screen: Screen::Loading(receiver),
+            message: None,
+        }
+    }
+
+    /// An app with both sides already loaded.
+    pub fn from_loaded(loaded: Loaded) -> App {
+        App {
+            screen: screen_for(loaded),
+            message: None,
+        }
+    }
+
+    /// Sets the view mode of the file view, if a file view is open.
+    pub fn set_view_mode(&mut self, mode: ViewMode) {
+        if let Screen::Ready {
+            file: Some(view), ..
+        } = &mut self.screen
+        {
+            view.mode = mode;
+        }
+    }
+
+    /// The folder view, if both sides are folders.
+    pub fn folder_view(&mut self) -> Option<&mut FolderView> {
+        match &mut self.screen {
+            Screen::Ready {
+                folders: Some(folders),
+                ..
+            } => Some(&mut folders.view),
+            _ => None,
+        }
+    }
+
+    /// True while a file comparison is shown.
+    pub fn shows_file(&self) -> bool {
+        matches!(self.screen, Screen::Ready { file: Some(_), .. })
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        if let Screen::Loading(receiver) = &self.screen
+            && let Ok(result) = receiver.try_recv()
+        {
+            self.screen = match result {
+                Ok(loaded) => screen_for(loaded),
+                Err(message) => Screen::Error(message),
+            };
+        }
+        let message = &mut self.message;
+        egui::CentralPanel::default().show(ui, |ui| match &mut self.screen {
+            Screen::Loading(_) => {
+                ui.centered_and_justified(|ui| ui.spinner());
+            }
+            Screen::Error(text) => {
+                ui.centered_and_justified(|ui| {
+                    ui.colored_label(ui.visuals().error_fg_color, text.as_str())
+                });
+            }
+            Screen::Ready { folders, file } => {
+                if let Some(view) = file {
+                    let mut back = false;
+                    if folders.is_some() {
+                        back = ui.button("Back to folder").on_hover_text("Esc").clicked()
+                            || ui.input(|i| i.key_pressed(Key::Escape));
+                    }
+                    if back {
+                        *file = None;
+                    } else {
+                        view.show(ui);
+                    }
+                    return;
+                }
+                if let Some(folders) = folders {
+                    if let Some(text) = message.as_ref() {
+                        ui.colored_label(ui.visuals().error_fg_color, text.as_str());
+                    }
+                    folders.view.show(ui);
+                    if let Some(index) = folders.view.open_request.take() {
+                        match open_pair(folders, index) {
+                            Ok(view) => {
+                                *file = Some(Box::new(view));
+                                *message = None;
+                            }
+                            Err(error) => *message = Some(error),
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+}
+
+fn screen_for(loaded: Loaded) -> Screen {
+    match loaded {
+        Loaded::Files(left, right) => Screen::Ready {
+            folders: None,
+            file: Some(Box::new(FileView::new(left, right))),
+        },
+        Loaded::Folders(input) => {
+            let FolderInput {
+                left,
+                right,
+                comparison,
+            } = *input;
+            Screen::Ready {
+                folders: Some(Box::new(Folders {
+                    view: FolderView::new(
+                        left.locator().to_string(),
+                        right.locator().to_string(),
+                        comparison,
+                    ),
+                    left,
+                    right,
+                })),
+                file: None,
+            }
+        }
+    }
+}
+
+fn load(left: &Locator, right: &Locator) -> Result<Loaded, String> {
+    let left = Source::open(left).map_err(|e| e.to_string())?;
+    let right = Source::open(right).map_err(|e| e.to_string())?;
+    match (left.kind(), right.kind()) {
+        (NodeKind::Dir, NodeKind::Dir) => {
+            let comparison =
+                compare(&left, &right, &CompareOptions::default()).map_err(|e| e.to_string())?;
+            Ok(Loaded::Folders(Box::new(FolderInput {
+                left,
+                right,
+                comparison,
+            })))
+        }
+        (NodeKind::Dir, _) | (_, NodeKind::Dir) => Err(format!(
+            "{} and {} are a folder and a file",
+            left.locator(),
+            right.locator()
+        )),
+        _ => Ok(Loaded::Files(file_input(&left)?, file_input(&right)?)),
+    }
+}
+
+fn file_input(source: &Source) -> Result<FileInput, String> {
+    Ok(FileInput {
+        label: source.locator().to_string(),
+        path: source.locator().path.clone(),
+        content: Some(source.read_content().map_err(|e| e.to_string())?),
+    })
+}
+
+/// Reads both files of a pair of the folder view.
+fn open_pair(folders: &Folders, index: usize) -> Result<FileView, String> {
+    let pair = &folders.view.comparison.pairs[index];
+    let input = |source: &Source, entry: &Option<Entry>, other: &Option<Entry>| {
+        let path = entry
+            .as_ref()
+            .or(other.as_ref())
+            .map_or("", |e| e.path.as_str());
+        let locator = Locator {
+            path: source.locator().path.join(path),
+            rev: source.locator().rev.clone(),
+        };
+        let content = match entry {
+            Some(entry) => Some(decode(
+                source.reader().read(entry).map_err(|e| e.to_string())?,
+            )),
+            None => None,
+        };
+        Ok::<_, String>(FileInput {
+            label: locator.to_string(),
+            path: locator.path,
+            content,
+        })
+    };
+    Ok(FileView::new(
+        input(&folders.left, &pair.left, &pair.right)?,
+        input(&folders.right, &pair.right, &pair.left)?,
+    ))
+}
+
+/// Opens the window and blocks until it is closed.
+pub fn run(left: Locator, right: Locator) -> Result<(), String> {
+    let title = format!("{left}  vs  {right}  - anydiff");
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(title)
+            .with_inner_size([1400.0, 900.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "anydiff",
+        options,
+        Box::new(move |cc| Ok(Box::new(App::new(left, right, &cc.egui_ctx)))),
+    )
+    .map_err(|e| e.to_string())
+}
