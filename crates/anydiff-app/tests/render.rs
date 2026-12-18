@@ -65,10 +65,8 @@ fn render(app: App, size: [f32; 2], name: &str, setup: impl Fn(&mut Harness<'_, 
     setup(&mut harness);
     harness.run();
     let image = harness.render().expect("render the window");
-    if let Some(dir) = std::env::var_os("ANYDIFF_RENDER_DIR") {
-        image
-            .save(std::path::Path::new(&dir).join(format!("{name}.png")))
-            .expect("save the image");
+    if let Some(path) = render_path(name) {
+        image.save(path).expect("save the image");
     }
 }
 
@@ -189,12 +187,18 @@ fn folder_view_with_equal_files() {
     render(app, [800.0, 340.0], "folder_with_equal", |_| {});
 }
 
+/// With `ANYDIFF_RENDER_DIR` set, the path of the image `<name>.png` in that folder.
+/// The folder is created if needed.
+fn render_path(name: &str) -> Option<std::path::PathBuf> {
+    let dir = std::path::PathBuf::from(std::env::var_os("ANYDIFF_RENDER_DIR")?);
+    std::fs::create_dir_all(&dir).expect("create the render folder");
+    Some(dir.join(format!("{name}.png")))
+}
+
 fn save(harness: &mut Harness<'_, App>, name: &str) {
     let image = harness.render().expect("render the window");
-    if let Some(dir) = std::env::var_os("ANYDIFF_RENDER_DIR") {
-        image
-            .save(std::path::Path::new(&dir).join(format!("{name}.png")))
-            .expect("save the image");
+    if let Some(path) = render_path(name) {
+        image.save(path).expect("save the image");
     }
 }
 
