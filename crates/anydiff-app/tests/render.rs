@@ -477,3 +477,26 @@ fn steep_bands() {
     harness.run();
     save(&mut harness, "steep_bands");
 }
+
+#[test]
+fn equal_folder_expands_to_its_files() {
+    let (_repo, mut app) = folder_app();
+    let view = app.folder_view().unwrap();
+    view.set_filters(anydiff_app::Filters {
+        equal: true,
+        ..view.filters
+    });
+    assert_eq!(view.visible_paths()[0], "docs/");
+    let mut harness = Harness::builder()
+        .with_size([800.0, 360.0])
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    harness.run();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run();
+    let paths = harness.state_mut().folder_view().unwrap().visible_paths();
+    assert_eq!(&paths[..3], ["docs/", "docs/api.md", "docs/guide.md"]);
+    save(&mut harness, "folder_equal_expanded");
+}

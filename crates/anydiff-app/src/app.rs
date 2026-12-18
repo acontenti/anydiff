@@ -192,6 +192,12 @@ impl App {
                         ui.colored_label(ui.visuals().error_fg_color, text.as_str());
                     }
                     folders.view.show(ui);
+                    if let Some(index) = folders.view.expand_request.take() {
+                        match equal_folder_files(folders, index) {
+                            Ok(files) => folders.view.expand_equal_folder(index, files),
+                            Err(error) => *message = Some(error),
+                        }
+                    }
                     if let Some(index) = folders.view.open_request.take() {
                         match open_pair(folders, index, options) {
                             Ok(view) => {
@@ -395,6 +401,24 @@ fn file_input(source: &Source) -> Result<FileInput, String> {
             .filter(|_| source.is_writable())
             .map(Path::to_path_buf),
     })
+}
+
+/// The files under an equal folder of the folder view, with paths relative to the compared folders.
+/// The folder has the same content on both sides, so the left side gives them.
+fn equal_folder_files(folders: &Folders, index: usize) -> Result<Vec<Entry>, String> {
+    let path = folders.view.equal_folder_path(index).to_string();
+    let locator = Locator {
+        path: folders.left.locator().path.join(&path),
+        rev: folders.left.locator().rev.clone(),
+    };
+    let source = Source::open(&locator).map_err(|e| e.to_string())?;
+    let mut files = source.list().map_err(|e| e.to_string())?;
+    for file in &mut files {
+        if !path.is_empty() {
+            file.path = format!("{path}/{}", file.path);
+        }
+    }
+    Ok(files)
 }
 
 /// Reads both files of a pair of the folder view.

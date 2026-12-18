@@ -116,6 +116,7 @@ Folders:
 - The left and right folders are two columns of one tree, with the status of each file between them. Folders come first, then files.
 - File names have the color of their status. A moved file shows its old folder on the left.
 - The buttons with counts filter by status. Equal files and folders are hidden by default.
+- A folder with the same Git tree id on both sides is one row with its number of files. Click it, or select it and press Right or Enter, to list its files.
 - Double-click a file, or select it with the arrow keys and press Enter, to compare it. Esc goes back to the tree.
 
 ## Install

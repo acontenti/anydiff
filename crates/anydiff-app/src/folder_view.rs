@@ -71,10 +71,14 @@ pub struct FolderView {
     root: BTreeMap<String, Node>,
     pub filters: Filters,
     collapsed: HashSet<String>,
+    /// Equal folders that were replaced with their files.
+    expanded: HashSet<usize>,
     rows: Vec<Row>,
     selected: Option<usize>,
     /// A pair the user asked to open. The app takes it.
     pub open_request: Option<usize>,
+    /// An equal folder the user asked to expand. The app lists its files and calls `expand_equal_folder`.
+    pub expand_request: Option<usize>,
 }
 
 impl FolderView {
@@ -93,9 +97,11 @@ impl FolderView {
             root,
             filters: Filters::default(),
             collapsed: HashSet::new(),
+            expanded: HashSet::new(),
             rows: Vec::new(),
             selected: None,
             open_request: None,
+            expand_request: None,
         };
         view.rebuild_rows();
         view
@@ -132,6 +138,39 @@ impl FolderView {
             self.collapsed.remove(folder);
         }
         self.rebuild_rows();
+    }
+
+    /// Replaces an equal folder with its files, as equal pairs.
+    /// `files` are the files under the folder, with paths relative to the compared folders.
+    pub fn expand_equal_folder(&mut self, index: usize, files: Vec<anydiff_core::Entry>) {
+        if !self.expanded.insert(index) {
+            return;
+        }
+        let folder = &mut self.comparison.equal_folders[index];
+        // Its files are counted as pairs from now on.
+        folder.files = 0;
+        let path = folder.path.clone();
+        remove(&mut self.root, &path);
+        // An empty folder node, so the folder stays in the tree.
+        if !path.is_empty() {
+            insert(&mut self.root, &path, Node::Folder(BTreeMap::new()));
+        }
+        for file in files {
+            let index = self.comparison.pairs.len();
+            insert(&mut self.root, &file.path, Node::Pair(index));
+            self.comparison.pairs.push(anydiff_core::Pair {
+                left: Some(file.clone()),
+                right: Some(file),
+                status: Status::Equal,
+                similarity: None,
+            });
+        }
+        self.rebuild_rows();
+    }
+
+    /// Path of an equal folder, relative to the compared folders.
+    pub fn equal_folder_path(&self, index: usize) -> &str {
+        &self.comparison.equal_folders[index].path
     }
 
     fn rebuild_rows(&mut self) {
@@ -226,6 +265,7 @@ impl FolderView {
         let mut toggle = None;
         let mut select = None;
         let mut open = None;
+        let mut expand = None;
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(
             ui,
             row_height,
@@ -250,8 +290,10 @@ impl FolderView {
                     self.paint_row(ui, rect, row, row_index, &response, dark);
                     if response.clicked() {
                         select = Some(row_index);
-                        if let Row::Folder { path, .. } = row {
-                            toggle = Some(path.clone());
+                        match row {
+                            Row::Folder { path, .. } => toggle = Some(path.clone()),
+                            Row::EqualFolder { index, .. } => expand = Some(*index),
+                            Row::Pair { .. } => {}
                         }
                     }
                     if response.double_clicked()
@@ -284,6 +326,9 @@ impl FolderView {
         }
         if open.is_some() {
             self.open_request = open;
+        }
+        if expand.is_some() {
+            self.expand_request = expand;
         }
     }
 
@@ -484,8 +529,9 @@ impl FolderView {
                 } else {
                     folder.path.rsplit('/').next().unwrap_or(&folder.path)
                 };
-                let end_left = cell(left, *depth, None, icon::FOLDER_SIMPLE, name, weak);
-                let end_right = cell(right, *depth, None, icon::FOLDER_SIMPLE, name, weak);
+                let marker = Some(icon::CARET_RIGHT);
+                let end_left = cell(left, *depth, marker, icon::FOLDER_SIMPLE, name, weak);
+                let end_right = cell(right, *depth, marker, icon::FOLDER_SIMPLE, name, weak);
                 let note = format!("{} equal files", folder.files);
                 for (column, end) in [(left, end_left), (right, end_right)] {
                     painter.with_clip_rect(column).text(
@@ -622,6 +668,7 @@ impl FolderView {
         };
         match &self.rows[selected] {
             Row::Pair { index, .. } if enter => self.open_request = Some(*index),
+            Row::EqualFolder { index, .. } if right || enter => self.expand_request = Some(*index),
             Row::Folder { path, .. } if left || right || enter => {
                 let path = path.clone();
                 let collapse = if enter {
@@ -656,6 +703,32 @@ fn insert(root: &mut BTreeMap<String, Node>, path: &str, leaf: Node) {
         nodes = children;
     }
     nodes.insert(name.to_string(), leaf);
+}
+
+/// Removes the node at `path`, and the folders that it leaves empty.
+fn remove(root: &mut BTreeMap<String, Node>, path: &str) {
+    fn go(nodes: &mut BTreeMap<String, Node>, parts: &[&str]) {
+        match parts {
+            [] => {}
+            [name] => {
+                nodes.remove(*name);
+            }
+            [name, rest @ ..] => {
+                if let Some(Node::Folder(children)) = nodes.get_mut(*name) {
+                    go(children, rest);
+                    if children.is_empty() {
+                        nodes.remove(*name);
+                    }
+                }
+            }
+        }
+    }
+    let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        root.remove("");
+    } else {
+        go(root, &parts);
+    }
 }
 
 fn collect_folders(nodes: &BTreeMap<String, Node>, prefix: &str, out: &mut Vec<String>) {
@@ -834,6 +907,69 @@ mod tests {
             view.visible_paths(),
             ["src/", "tests/", "tests/t.rs", "README.md"]
         );
+    }
+
+    #[test]
+    fn expanding_an_equal_folder_lists_its_files() {
+        let mut view = view();
+        view.set_filters(Filters {
+            equal: true,
+            ..Filters::default()
+        });
+        let equal_before = view.comparison.count(Status::Equal);
+        let entry = |p: &str| Entry {
+            path: p.to_string(),
+            kind: NodeKind::File,
+            id: None,
+        };
+        view.expand_equal_folder(
+            0,
+            vec![
+                entry("docs/a.md"),
+                entry("docs/b.md"),
+                entry("docs/img/c.png"),
+            ],
+        );
+        assert_eq!(
+            &view.visible_paths()[..5],
+            [
+                "docs/",
+                "docs/img/",
+                "docs/img/c.png",
+                "docs/a.md",
+                "docs/b.md"
+            ]
+        );
+        assert!(matches!(view.rows[0], Row::Folder { .. }));
+        assert_eq!(view.comparison.count(Status::Equal), equal_before);
+        // Expanded again: nothing changes.
+        view.expand_equal_folder(0, vec![entry("docs/a.md")]);
+        assert_eq!(view.comparison.count(Status::Equal), equal_before);
+    }
+
+    #[test]
+    fn expanding_the_root_equal_folder() {
+        let comparison = Comparison {
+            pairs: Vec::new(),
+            equal_folders: vec![EqualFolder {
+                path: String::new(),
+                files: 2,
+            }],
+            similarity_skipped: false,
+        };
+        let mut view = FolderView::new("a".to_string(), "b".to_string(), comparison);
+        view.set_filters(Filters {
+            equal: true,
+            ..Filters::default()
+        });
+        assert_eq!(view.visible_paths(), ["/"]);
+        let entry = |p: &str| Entry {
+            path: p.to_string(),
+            kind: NodeKind::File,
+            id: None,
+        };
+        view.expand_equal_folder(0, vec![entry("x.txt"), entry("y/z.txt")]);
+        assert_eq!(view.visible_paths(), ["y/", "y/z.txt", "x.txt"]);
     }
 
     #[test]
