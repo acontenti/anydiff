@@ -3,7 +3,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use anydiff_core::compare::compare;
 use anydiff_core::content::decode;
-use anydiff_core::{CompareOptions, Entry, Locator, NodeKind, Source};
+use anydiff_core::{CompareOptions, DiffOptions, Entry, Locator, NodeKind, Source};
 use egui::{Key, Ui};
 
 use crate::file_view::{FileView, ViewMode};
@@ -55,11 +55,13 @@ pub struct App {
     pending: Option<Pending>,
     /// The user chose to close the window.
     closing: bool,
+    /// Options of every file comparison that opens.
+    options: DiffOptions,
 }
 
 impl App {
     /// Starts loading both sides on a background thread.
-    pub fn new(left: Locator, right: Locator, ctx: &egui::Context) -> App {
+    pub fn new(left: Locator, right: Locator, options: DiffOptions, ctx: &egui::Context) -> App {
         let (sender, receiver) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -71,16 +73,18 @@ impl App {
             message: None,
             pending: None,
             closing: false,
+            options,
         }
     }
 
     /// An app with both sides already loaded.
     pub fn from_loaded(loaded: Loaded) -> App {
         App {
-            screen: screen_for(loaded),
+            screen: screen_for(loaded, DiffOptions::default()),
             message: None,
             pending: None,
             closing: false,
+            options: DiffOptions::default(),
         }
     }
 
@@ -130,7 +134,7 @@ impl App {
             && let Ok(result) = receiver.try_recv()
         {
             self.screen = match result {
-                Ok(loaded) => screen_for(loaded),
+                Ok(loaded) => screen_for(loaded, self.options),
                 Err(message) => Screen::Error(message),
             };
         }
@@ -144,6 +148,7 @@ impl App {
         }
         let message = &mut self.message;
         let pending = &mut self.pending;
+        let options = self.options;
         egui::CentralPanel::default().show(ui, |ui| match &mut self.screen {
             Screen::Loading(_) => {
                 ui.centered_and_justified(|ui| ui.spinner());
@@ -175,7 +180,7 @@ impl App {
                     }
                     folders.view.show(ui);
                     if let Some(index) = folders.view.open_request.take() {
-                        match open_pair(folders, index) {
+                        match open_pair(folders, index, options) {
                             Ok(view) => {
                                 *file = Some(Box::new(view));
                                 *message = None;
@@ -236,11 +241,11 @@ impl eframe::App for App {
     }
 }
 
-fn screen_for(loaded: Loaded) -> Screen {
+fn screen_for(loaded: Loaded, options: DiffOptions) -> Screen {
     match loaded {
         Loaded::Files(left, right) => Screen::Ready {
             folders: None,
-            file: Some(Box::new(FileView::new(left, right))),
+            file: Some(Box::new(FileView::new(left, right).with_options(options))),
         },
         Loaded::Folders(input) => {
             let FolderInput {
@@ -299,7 +304,7 @@ fn file_input(source: &Source) -> Result<FileInput, String> {
 }
 
 /// Reads both files of a pair of the folder view.
-fn open_pair(folders: &Folders, index: usize) -> Result<FileView, String> {
+fn open_pair(folders: &Folders, index: usize, options: DiffOptions) -> Result<FileView, String> {
     let pair = &folders.view.comparison.pairs[index];
     let input = |source: &Source, entry: &Option<Entry>, other: &Option<Entry>| {
         let path = entry
@@ -330,13 +335,14 @@ fn open_pair(folders: &Folders, index: usize) -> Result<FileView, String> {
     Ok(FileView::new(
         input(&folders.left, &pair.left, &pair.right)?,
         input(&folders.right, &pair.right, &pair.left)?,
-    ))
+    )
+    .with_options(options))
 }
 
 /// Opens the window and blocks until it is closed.
-pub fn run(left: Locator, right: Locator) -> Result<(), String> {
+pub fn run(left: Locator, right: Locator, options: DiffOptions) -> Result<(), String> {
     let title = format!("{left}  vs  {right}  - anydiff");
-    let options = eframe::NativeOptions {
+    let native = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size([1400.0, 900.0]),
@@ -344,8 +350,8 @@ pub fn run(left: Locator, right: Locator) -> Result<(), String> {
     };
     eframe::run_native(
         "anydiff",
-        options,
-        Box::new(move |cc| Ok(Box::new(App::new(left, right, &cc.egui_ctx)))),
+        native,
+        Box::new(move |cc| Ok(Box::new(App::new(left, right, options, &cc.egui_ctx)))),
     )
     .map_err(|e| e.to_string())
 }

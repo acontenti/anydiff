@@ -9,95 +9,81 @@ use anydiff_core::{
     CompareOptions, Content, DiffOptions, HistoryOptions, LineEnding, Locator, NodeKind, Source,
     Whitespace,
 };
-use anyhow::Result;
-use clap::{Parser, Subcommand, ValueEnum};
+use anyhow::{Result, bail};
+use clap::{Parser, ValueEnum};
+use serde_json::json;
 
-const LOCATOR_HELP: &str = "\
+const AFTER_HELP: &str = "\
+Without --print, --json or --history, anydiff opens a window and returns at once.
+
 A LOCATOR is PATH for a file or folder on disk, or PATH@REV for the same path at a Git revision.
 REV is a branch, tag, commit hash, HEAD~2 or main@{1}. The word index is the staged version.
-PATH can be in any repository. It does not need to exist on disk when REV is given.";
+PATH can be in any repository. It does not need to exist on disk when REV is given.
+
+Exit codes with --print and --json: 0 if equal, 1 if different, 2 on error.";
 
 #[derive(Parser)]
-#[command(name = "anydiff", version, about, after_help = LOCATOR_HELP)]
+#[command(name = "anydiff", version, about, after_help = AFTER_HELP)]
 struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
+    /// Left file or folder, or the file or folder for --history
+    #[arg(value_name = "LEFT")]
+    left: String,
+    /// Right file or folder
+    #[arg(value_name = "RIGHT")]
+    right: Option<String>,
+    /// Common base for a three-way comparison
+    #[arg(value_name = "BASE")]
+    base: Option<String>,
 
-#[derive(Subcommand)]
-enum Command {
-    /// Print the kind, revision, encoding and line endings of a locator
-    Info { locator: String },
-    /// Print the bytes of a file
-    Cat { locator: String },
-    /// List the files under a folder
-    Ls { locator: String },
-    /// Compare two files and print a unified diff. Exit code 0 if equal, 1 if different, 2 on error.
-    Diff {
-        left: String,
-        right: String,
-        /// Number of unchanged lines around each change
-        #[arg(short = 'U', long, default_value_t = 3)]
-        context: u32,
-        /// Ignore whitespace at the start and end of lines
-        #[arg(long, conflicts_with = "ignore_whitespace")]
-        trim_whitespace: bool,
-        /// Ignore all whitespace inside lines
-        #[arg(short = 'w', long)]
-        ignore_whitespace: bool,
-        /// Treat CRLF, CR and LF as different
-        #[arg(long)]
-        strict_eol: bool,
-        #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
-        color: ColorWhen,
-    },
-    /// Compare two folders and list the files that differ. Exit code 0 if equal, 1 if different, 2 on error.
-    ///
-    /// Status letters: M modified, Rnnn moved with nnn percent of shared content,
-    /// D only in the left folder, A only in the right folder, = equal.
-    Compare {
-        left: String,
-        right: String,
-        /// Also list equal files
-        #[arg(long)]
-        all: bool,
-        /// Print JSON
-        #[arg(long)]
-        json: bool,
-        /// Minimum percent of shared content for a moved and modified file
-        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u8).range(1..=100))]
-        threshold: u8,
-        /// Pair files only by path
-        #[arg(long)]
-        no_moves: bool,
-        #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
-        color: ColorWhen,
-    },
-    /// Open a window that compares two files or two folders. Returns when the window is closed.
-    Open {
-        left: String,
-        right: String,
-        /// Start the window as a separate process and return at once
-        #[arg(long)]
-        detach: bool,
-    },
-    /// List the commits that changed a file or folder, newest first, and follow renames.
-    ///
-    /// A path on disk starts at HEAD. Paths in the output are relative to the repository root.
-    History {
-        locator: String,
-        /// Stop after this many commits
-        #[arg(short = 'n', long)]
-        max_count: Option<usize>,
-        /// Do not follow renames
-        #[arg(long)]
-        no_follow: bool,
-        /// Print JSON
-        #[arg(long)]
-        json: bool,
-        #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
-        color: ColorWhen,
-    },
+    /// Print the result instead of opening a window: a unified diff for files, a list for folders
+    #[arg(short, long)]
+    print: bool,
+    /// Print the result as JSON instead of opening a window
+    #[arg(long)]
+    json: bool,
+    /// Wait until the window is closed
+    #[arg(long, conflicts_with_all = ["print", "json", "history"])]
+    wait: bool,
+    /// Print the commits that changed LEFT, newest first, following renames
+    #[arg(long)]
+    history: bool,
+
+    /// Ignore whitespace at the start and end of lines
+    #[arg(
+        long,
+        conflicts_with = "ignore_whitespace",
+        help_heading = "Comparison"
+    )]
+    trim_whitespace: bool,
+    /// Ignore all whitespace inside lines
+    #[arg(short = 'w', long, help_heading = "Comparison")]
+    ignore_whitespace: bool,
+    /// Treat CRLF, CR and LF as different
+    #[arg(long, help_heading = "Comparison")]
+    strict_eol: bool,
+    /// Number of unchanged lines around each change in a printed diff
+    #[arg(short = 'U', long, default_value_t = 3, help_heading = "Comparison")]
+    context: u32,
+
+    /// Also list equal files of folders
+    #[arg(long, help_heading = "Folders")]
+    all: bool,
+    /// Minimum percent of shared content for a moved and modified file
+    #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u8).range(1..=100), help_heading = "Folders")]
+    threshold: u8,
+    /// Pair files only by path
+    #[arg(long, help_heading = "Folders")]
+    no_moves: bool,
+
+    /// Stop after this many commits
+    #[arg(short = 'n', long, help_heading = "History")]
+    max_count: Option<usize>,
+    /// Stop at a rename
+    #[arg(long, help_heading = "History")]
+    no_follow: bool,
+
+    #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
+    color: ColorWhen,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -105,6 +91,32 @@ enum ColorWhen {
     Auto,
     Always,
     Never,
+}
+
+impl ColorWhen {
+    fn choice(self) -> anstream::ColorChoice {
+        match self {
+            ColorWhen::Auto => anstream::ColorChoice::Auto,
+            ColorWhen::Always => anstream::ColorChoice::Always,
+            ColorWhen::Never => anstream::ColorChoice::Never,
+        }
+    }
+}
+
+impl Cli {
+    fn diff_options(&self) -> DiffOptions {
+        let whitespace = if self.ignore_whitespace {
+            Whitespace::Ignore
+        } else if self.trim_whitespace {
+            Whitespace::Trim
+        } else {
+            Whitespace::Exact
+        };
+        DiffOptions {
+            whitespace,
+            ignore_line_endings: !self.strict_eol,
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -118,138 +130,218 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
-    match cli.command {
-        Command::Info { locator } => info(&open(&locator)?)?,
-        Command::Cat { locator } => {
-            let bytes = open(&locator)?.read()?;
-            io::stdout().write_all(&bytes)?;
-        }
-        Command::Ls { locator } => {
-            let mut out = io::stdout().lock();
-            for entry in open(&locator)?.list()? {
-                match entry.kind {
-                    NodeKind::File | NodeKind::Dir => writeln!(out, "{}", entry.path)?,
-                    NodeKind::Symlink => writeln!(out, "{}  (symlink)", entry.path)?,
-                    NodeKind::Submodule => writeln!(out, "{}  (submodule)", entry.path)?,
-                }
-            }
-        }
-        Command::Diff {
-            left,
-            right,
-            context,
-            trim_whitespace,
-            ignore_whitespace,
-            strict_eol,
-            color,
-        } => {
-            let whitespace = if ignore_whitespace {
-                Whitespace::Ignore
-            } else if trim_whitespace {
-                Whitespace::Trim
-            } else {
-                Whitespace::Exact
-            };
-            let options = DiffOptions {
-                whitespace,
-                ignore_line_endings: !strict_eol,
-            };
-            let differ = diff(
-                &open(&left)?,
-                &open(&right)?,
-                &options,
-                context,
-                color.choice(),
-            )?;
-            return Ok(ExitCode::from(u8::from(differ)));
-        }
-        Command::Compare {
-            left,
-            right,
-            all,
-            json,
-            threshold,
-            no_moves,
-            color,
-        } => {
-            let (left, right) = (open(&left)?, open(&right)?);
-            let options = CompareOptions {
-                detect_moves: !no_moves,
-                threshold,
-                ..CompareOptions::default()
-            };
-            let comparison = anydiff_core::compare::compare(&left, &right, &options)?;
-            let labels = (left.locator().to_string(), right.locator().to_string());
-            if json {
-                print_compare::print_json(&comparison, &labels.0, &labels.1, all)?;
-            } else {
-                let mut out = anstream::AutoStream::new(io::stdout().lock(), color.choice());
-                print_compare::print_text(&mut out, &comparison, all)?;
-                print_compare::print_summary(&comparison);
-            }
-            return Ok(ExitCode::from(u8::from(!comparison.is_equal())));
-        }
-        Command::Open {
-            left,
-            right,
-            detach,
-        } => {
-            if detach {
-                // Open both sides here, so that errors reach the caller.
-                open(&left)?;
-                open(&right)?;
-                let child = detached_open(&left, &right)?;
-                println!("Opened the window in process {}", child.id());
-            } else {
-                anydiff_app::run(Locator::parse(&left), Locator::parse(&right))
-                    .map_err(anyhow::Error::msg)?;
-            }
-        }
-        Command::History {
-            locator,
-            max_count,
-            no_follow,
-            json,
-            color,
-        } => {
-            let source = open(&locator)?;
-            let options = HistoryOptions {
-                max_entries: max_count,
-                follow: !no_follow,
-                ..HistoryOptions::default()
-            };
-            let entries = anydiff_core::history::history(&source, &options)?;
-            if json {
-                print_history::print_json(
-                    &entries,
-                    &source.locator().to_string(),
-                    source.repository_root().as_deref(),
-                )?;
-            } else {
-                let mut out = anstream::AutoStream::new(io::stdout().lock(), color.choice());
-                print_history::print_text(&mut out, &entries)?;
-            }
-        }
+    if cli.base.is_some() {
+        bail!("three-way comparison is not available yet");
     }
-    Ok(ExitCode::SUCCESS)
+    if cli.history {
+        if cli.right.is_some() {
+            bail!("--history takes one file or folder");
+        }
+        history(&cli)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let Some(right) = cli.right.as_deref() else {
+        bail!("give two files or folders to compare, or one with --history");
+    };
+    let (left, right) = (open(&cli.left)?, open(right)?);
+    let is_dir = |s: &Source| s.kind() == NodeKind::Dir;
+    if is_dir(&left) != is_dir(&right) {
+        bail!(
+            "{} and {} are a folder and a file",
+            left.locator(),
+            right.locator()
+        );
+    }
+
+    if !cli.print && !cli.json {
+        if cli.wait {
+            anydiff_app::run(
+                left.locator().clone(),
+                right.locator().clone(),
+                cli.diff_options(),
+            )
+            .map_err(anyhow::Error::msg)?;
+        } else {
+            open_window()?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let differ = if is_dir(&left) {
+        compare(&cli, &left, &right)?
+    } else {
+        diff(&cli, &left, &right)?
+    };
+    Ok(ExitCode::from(u8::from(differ)))
 }
 
-impl ColorWhen {
-    fn choice(self) -> anstream::ColorChoice {
-        match self {
-            ColorWhen::Auto => anstream::ColorChoice::Auto,
-            ColorWhen::Always => anstream::ColorChoice::Always,
-            ColorWhen::Never => anstream::ColorChoice::Never,
+fn open(text: &str) -> Result<Source> {
+    Ok(Source::open(&Locator::parse(text))?)
+}
+
+/// Prints the history of the left locator.
+fn history(cli: &Cli) -> Result<()> {
+    let source = open(&cli.left)?;
+    let options = HistoryOptions {
+        max_entries: cli.max_count,
+        follow: !cli.no_follow,
+        ..HistoryOptions::default()
+    };
+    let entries = anydiff_core::history::history(&source, &options)?;
+    if cli.json {
+        print_history::print_json(
+            &entries,
+            &source.locator().to_string(),
+            source.repository_root().as_deref(),
+        )?;
+    } else {
+        let mut out = anstream::AutoStream::new(io::stdout().lock(), cli.color.choice());
+        print_history::print_text(&mut out, &entries)?;
+    }
+    Ok(())
+}
+
+/// Prints the comparison of two folders. Returns true if they differ.
+fn compare(cli: &Cli, left: &Source, right: &Source) -> Result<bool> {
+    let options = CompareOptions {
+        detect_moves: !cli.no_moves,
+        threshold: cli.threshold,
+        ..CompareOptions::default()
+    };
+    let comparison = anydiff_core::compare::compare(left, right, &options)?;
+    let labels = (left.locator().to_string(), right.locator().to_string());
+    if cli.json {
+        print_compare::print_json(&comparison, &labels.0, &labels.1, cli.all)?;
+    } else {
+        let mut out = anstream::AutoStream::new(io::stdout().lock(), cli.color.choice());
+        print_compare::print_text(&mut out, &comparison, cli.all)?;
+        print_compare::print_summary(&comparison);
+    }
+    Ok(!comparison.is_equal())
+}
+
+/// Prints the diff of two files. Returns true if they differ.
+fn diff(cli: &Cli, left: &Source, right: &Source) -> Result<bool> {
+    let options = cli.diff_options();
+    let left_label = left.locator().to_string();
+    let right_label = right.locator().to_string();
+    let (left_content, right_content) = (left.read_content()?, right.read_content()?);
+    let (left_text, left_format, right_text, right_format) = match (left_content, right_content) {
+        (
+            Content::Text {
+                text: lt,
+                format: lf,
+                ..
+            },
+            Content::Text {
+                text: rt,
+                format: rf,
+                ..
+            },
+        ) => (lt, lf, rt, rf),
+        (l, r) => {
+            let differ = l != r;
+            if cli.json {
+                print_json(&json!({
+                    "left": left_label,
+                    "right": right_label,
+                    "binary": true,
+                    "equal": !differ,
+                }))?;
+            } else if differ {
+                println!("Binary files {left_label} and {right_label} differ");
+            }
+            return Ok(differ);
         }
+    };
+
+    let encodings_differ =
+        (left_format.encoding, left_format.bom) != (right_format.encoding, right_format.bom);
+    let result = anydiff_core::diff::diff(&left_text, &right_text, &options);
+    let line_endings_ignored = result.line_endings_differ && options.ignore_line_endings;
+    if cli.json {
+        let unified = anydiff_core::unified::unified(
+            &left_text,
+            &right_text,
+            &result,
+            cli.context,
+            &left_label,
+            &right_label,
+        );
+        print_json(&json!({
+            "left": left_label,
+            "right": right_label,
+            "binary": false,
+            "equal": result.is_empty(),
+            "left_encoding": describe_encoding(left_format.encoding.name(), left_format.bom),
+            "right_encoding": describe_encoding(right_format.encoding.name(), right_format.bom),
+            "left_line_endings": eol_name(left_format.line_ending),
+            "right_line_endings": eol_name(right_format.line_ending),
+            "line_endings_ignored": line_endings_ignored,
+            "diff": unified,
+        }))?;
+        return Ok(!result.is_empty());
+    }
+
+    if encodings_differ {
+        eprintln!(
+            "note: encodings differ: {} and {}",
+            describe_encoding(left_format.encoding.name(), left_format.bom),
+            describe_encoding(right_format.encoding.name(), right_format.bom)
+        );
+    }
+    if line_endings_ignored {
+        eprintln!(
+            "note: line endings differ ({} and {}) and are ignored. Use --strict-eol to compare them.",
+            eol_name(left_format.line_ending),
+            eol_name(right_format.line_ending)
+        );
+    }
+    let mut out = anstream::AutoStream::new(io::stdout().lock(), cli.color.choice());
+    print_diff::print(
+        &mut out,
+        &left_text,
+        &right_text,
+        &result,
+        cli.context,
+        &left_label,
+        &right_label,
+    )?;
+    Ok(!result.is_empty())
+}
+
+fn print_json(value: &serde_json::Value) -> Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut out, value)?;
+    writeln!(out)?;
+    Ok(())
+}
+
+fn describe_encoding(name: &str, bom: bool) -> String {
+    if bom {
+        format!("{name} with BOM")
+    } else {
+        name.to_string()
     }
 }
 
-/// Starts `anydiff open LEFT RIGHT` as a process that outlives this one and its terminal.
-fn detached_open(left: &str, right: &str) -> Result<std::process::Child> {
+fn eol_name(line_ending: LineEnding) -> &'static str {
+    match line_ending {
+        LineEnding::None => "none",
+        LineEnding::Lf => "LF",
+        LineEnding::CrLf => "CRLF",
+        LineEnding::Cr => "CR",
+        LineEnding::Mixed => "mixed",
+    }
+}
+
+/// Starts this command again with `--wait` as a process that outlives this one and its terminal.
+fn open_window() -> Result<()> {
     use std::process::{Command, Stdio};
     let mut command = Command::new(std::env::current_exe()?);
     command
-        .args(["open", left, right])
+        .args(std::env::args_os().skip(1))
+        .arg("--wait")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -266,7 +358,8 @@ fn detached_open(left: &str, right: &str) -> Result<std::process::Child> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    Ok(command.spawn()?)
+    command.spawn()?;
+    Ok(())
 }
 
 /// Marks the standard handles of this process as not inheritable.
@@ -294,126 +387,4 @@ fn stop_standard_handle_inheritance() {
             }
         }
     }
-}
-
-fn open(text: &str) -> Result<Source> {
-    Ok(Source::open(&Locator::parse(text))?)
-}
-
-/// Prints the diff of two files. Returns true if they differ.
-fn diff(
-    left: &Source,
-    right: &Source,
-    options: &DiffOptions,
-    context: u32,
-    color: anstream::ColorChoice,
-) -> Result<bool> {
-    let left_label = left.locator().to_string();
-    let right_label = right.locator().to_string();
-    let (left_content, right_content) = (left.read_content()?, right.read_content()?);
-    let (left_text, left_format, right_text, right_format) = match (left_content, right_content) {
-        (
-            Content::Text {
-                text: lt,
-                format: lf,
-                ..
-            },
-            Content::Text {
-                text: rt,
-                format: rf,
-                ..
-            },
-        ) => (lt, lf, rt, rf),
-        (l, r) => {
-            let differ = l != r;
-            if differ {
-                println!("Binary files {left_label} and {right_label} differ");
-            }
-            return Ok(differ);
-        }
-    };
-
-    if (left_format.encoding, left_format.bom) != (right_format.encoding, right_format.bom) {
-        eprintln!(
-            "note: encodings differ: {} and {}",
-            describe_encoding(left_format.encoding.name(), left_format.bom),
-            describe_encoding(right_format.encoding.name(), right_format.bom)
-        );
-    }
-    let result = anydiff_core::diff::diff(&left_text, &right_text, options);
-    if result.line_endings_differ && options.ignore_line_endings {
-        eprintln!(
-            "note: line endings differ ({} and {}) and are ignored. Use --strict-eol to compare them.",
-            eol_name(left_format.line_ending),
-            eol_name(right_format.line_ending)
-        );
-    }
-    let mut out = anstream::AutoStream::new(io::stdout().lock(), color);
-    print_diff::print(
-        &mut out,
-        &left_text,
-        &right_text,
-        &result,
-        context,
-        &left_label,
-        &right_label,
-    )?;
-    Ok(!result.is_empty())
-}
-
-fn describe_encoding(name: &str, bom: bool) -> String {
-    if bom {
-        format!("{name} with BOM")
-    } else {
-        name.to_string()
-    }
-}
-
-fn eol_name(line_ending: LineEnding) -> &'static str {
-    match line_ending {
-        LineEnding::None => "none",
-        LineEnding::Lf => "LF",
-        LineEnding::CrLf => "CRLF",
-        LineEnding::Cr => "CR",
-        LineEnding::Mixed => "mixed",
-    }
-}
-
-fn info(source: &Source) -> Result<()> {
-    let yes_no = |value: bool| if value { "yes" } else { "no" };
-    println!("locator   {}", source.locator());
-    if let Some(path) = source.disk_path() {
-        println!("path      {}", path.display());
-    }
-    if let Some(commit) = source.commit_id() {
-        println!("commit    {commit}");
-    }
-    let kind = match source.kind() {
-        NodeKind::File => "file",
-        NodeKind::Dir => "folder",
-        NodeKind::Symlink => "symlink",
-        NodeKind::Submodule => "submodule",
-    };
-    println!("kind      {kind}");
-    println!("writable  {}", yes_no(source.is_writable()));
-    match source.kind() {
-        NodeKind::Dir => println!("files     {}", source.list()?.len()),
-        _ => match source.read_content()? {
-            Content::Binary(bytes) => println!("content   binary, {} bytes", bytes.len()),
-            Content::Text {
-                text,
-                format,
-                lossless,
-            } => {
-                println!("encoding  {}", format.encoding.name());
-                println!("bom       {}", yes_no(format.bom));
-                println!("eol       {}", eol_name(format.line_ending));
-                println!("lines     {}", text.lines().count());
-                if !lossless {
-                    println!("warning   saving this text again would change its bytes");
-                }
-            }
-        },
-    }
-    Ok(())
 }

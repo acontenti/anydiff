@@ -5,29 +5,53 @@ Compare files and folders on disk and in Git revisions, across branches, commits
 ## Usage
 
 ```
-anydiff info src/main.rs@HEAD~2
-anydiff cat C:\work\other-repo\lib\a.cpp@feature/x
-anydiff ls src@index
-anydiff diff src/main.rs@main src/main.rs
-anydiff diff -w -U 1 lib/a.cpp@v1.0 C:\work\other-repo\src\a.cpp@feature/x
+anydiff [OPTIONS] LEFT [RIGHT]
 ```
 
-`diff` prints a unified diff with changed words marked. The exit code is 0 if the files are equal, 1 if they differ and 2 on error.
+| Command | Result |
+| --- | --- |
+| `anydiff A B` | Opens a window that compares two files or two folders, and returns at once |
+| `anydiff --wait A B` | Opens the window and returns when it is closed |
+| `anydiff --print A B` | Prints a unified diff of two files, or the list of files that differ between two folders |
+| `anydiff --json A B` | Prints the same result as JSON |
+| `anydiff --history L` | Prints the commits that changed a file or folder, following renames |
 
-- `-U N` sets the number of unchanged lines around each change. The default is 3.
+```
+anydiff src/main.rs@HEAD~3 src/main.rs
+anydiff --print src@main C:\work\other-repo\src@feature/x
+anydiff --history -n 20 lib/parser/lexer.cpp
+```
+
+With `--print` and `--json` the exit code is 0 if the sides are equal, 1 if they differ and 2 on error. A third argument is reserved for three-way comparison, which is not available yet.
+
+### Locators
+
+A locator is `PATH` for a file or folder on disk, or `PATH@REV` for the same path at a Git revision.
+
+- `REV` is a branch, tag, commit hash, `HEAD~2` or `main@{1}`.
+- `index` is the staged version. Use `refs/heads/index` for a branch named `index`.
+- `PATH` can be in any repository. With `REV` it does not need to exist on disk.
+- Text that names an existing path is always a disk path, also when it contains `@`.
+
+### Comparison options
+
+These apply to the window and to the printed result.
+
 - `--trim-whitespace` ignores whitespace at the start and end of lines.
 - `-w` or `--ignore-whitespace` ignores all whitespace inside lines.
 - `--strict-eol` treats CRLF, CR and LF as different. By default they are equal, and a note on stderr says when they differ.
+- `-U N` sets the number of unchanged lines around each change in a printed diff. The default is 3.
 - `--color auto|always|never` controls colors. `auto` uses colors only in a terminal.
 
 Text in different encodings is compared after decoding. A note on stderr says when the encodings differ.
 
-```
-anydiff compare src@main src
-anydiff compare --json C:\work\repo-a\lib@v1.0 C:\work\repo-b\src@feature/x
-```
+### Files
 
-`compare` lists the files that differ between two folders. The exit code is 0 if the folders are equal, 1 if they differ and 2 on error. Counts per status go to stderr.
+`--print` prints a unified diff with changed words marked in color. `--json` prints `equal`, `binary`, the encoding and line endings of each side, and the unified diff.
+
+### Folders
+
+`--print` lists the files that differ. Counts per status go to stderr.
 
 | Status | Meaning |
 | --- | --- |
@@ -49,33 +73,18 @@ Two folders in commits are compared tree by tree, like `git diff-tree`. Sub-fold
 
 A folder on disk inside a Git working tree takes the blob id of unchanged files from the Git index, as `git status` does. Other files on disk are read and hashed.
 
-A locator is `PATH` for a file or folder on disk, or `PATH@REV` for the same path at a Git revision.
+### History
 
-- `REV` is a branch, tag, commit hash, `HEAD~2` or `main@{1}`.
-- `index` is the staged version. Use `refs/heads/index` for a branch named `index`.
-- `PATH` can be in any repository. With `REV` it does not need to exist on disk.
-- Text that names an existing path is always a disk path, also when it contains `@`.
+`--history` lists the commits that changed a file or folder, newest first, with the changes of each commit. A path on disk starts at `HEAD`. Paths in the output are relative to the repository root, so each change gives the locator of both versions, for example `src/lexer.cpp@a1b2c3d4e5`.
 
-```
-anydiff history lib/parser/lexer.cpp
-anydiff history -n 20 --json src@feature/x
-```
-
-`history` lists the commits that changed a file or folder, newest first, with the changes of each commit. A path on disk starts at `HEAD`. Paths in the output are relative to the repository root, so each change gives the locator of both versions, for example `src/lexer.cpp@a1b2c3d4e5`.
-
-- A file follows its renames, with the same rules as `compare`. The list of commits is the same as `git log --follow`.
+- A file follows its renames, with the same rules as the folder comparison. The list of commits is the same as `git log --follow`.
 - A folder lists the changed files of each commit. When the folder was renamed, it follows the old folder that most of its moved files come from.
 - A commit with the same content as one of its parents is skipped, and only that parent is followed, as in `git log`.
 - `-n N` stops after N commits. `--no-follow` stops at a rename. `--json` prints JSON with `root`, the working tree that all paths are relative to.
 
 ## Window
 
-```
-anydiff open src/main.rs@HEAD~3 src/main.rs
-anydiff open src@main C:\work\other-repo\src@feature/x
-```
-
-`open` shows two files side by side, or the tree of two folders. The command returns when the window is closed.
+The window shows two files side by side, or the tree of two folders.
 
 Files:
 
@@ -109,7 +118,7 @@ Folders:
 cargo install --path crates/anydiff
 ```
 
-`anydiff open --detach A B` starts the window as a separate process and returns at once. It checks both locators first, so errors reach the caller.
+`anydiff A B` checks both locators before it starts the window process, so errors reach the caller.
 
 ## Build and test
 

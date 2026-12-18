@@ -148,6 +148,13 @@ impl FileView {
         view
     }
 
+    /// Sets the comparison options and compares again.
+    pub fn with_options(mut self, options: DiffOptions) -> FileView {
+        self.options = options;
+        self.recompute_now();
+        self
+    }
+
     /// Number of changed blocks.
     pub fn change_count(&self) -> usize {
         self.diff.hunks.len()

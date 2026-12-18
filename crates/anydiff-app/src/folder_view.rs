@@ -431,7 +431,7 @@ fn collect_folders(nodes: &BTreeMap<String, Node>, prefix: &str, out: &mut Vec<S
     }
 }
 
-/// The status letters of `anydiff compare` and a color for them.
+/// The status letters of the printed folder comparison and a color for them.
 pub fn status_code(status: Status, similarity: Option<u8>, dark: bool) -> (String, Color32) {
     let (green, red, yellow, cyan) = if dark {
         (
