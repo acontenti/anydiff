@@ -373,6 +373,18 @@ fn both_sides_editable() {
     assert!(view.is_writable(Side::Left));
     assert!(view.is_writable(Side::Right));
     render(app, [1100.0, 460.0], "both_editable", |_| {});
+
+    let app = App::from_loaded(Loaded::Files(disk("old/main.rs"), disk("new/main.rs")));
+    render(app, [1100.0, 460.0], "both_editable_light", |harness| {
+        harness.ctx.set_theme(egui::ThemePreference::Light);
+        for _ in 0..20 {
+            harness.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The first block of the left side, to show a button under the pointer.
+        harness.hover_at(egui::pos2(536.0, 155.0));
+        harness.run();
+    });
 }
 
 #[test]

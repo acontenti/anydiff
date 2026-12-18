@@ -10,6 +10,7 @@ use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
 use crate::pane::FileInput;
 use crate::theme;
+use crate::window;
 
 /// What the background thread loaded.
 /// A value moves once from the loading thread, so its size does not matter.
@@ -58,6 +59,7 @@ pub struct App {
     closing: bool,
     /// Fonts and style are set.
     styled: bool,
+    logo: Option<egui::TextureHandle>,
     /// Options of every file comparison that opens.
     options: DiffOptions,
 }
@@ -77,6 +79,7 @@ impl App {
             pending: None,
             closing: false,
             styled: false,
+            logo: None,
             options,
         }
     }
@@ -89,6 +92,7 @@ impl App {
             pending: None,
             closing: false,
             styled: false,
+            logo: None,
             options: DiffOptions::default(),
         }
     }
@@ -155,7 +159,8 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Close);
         }
-        let back = self.top_bar(ui);
+        let window = ui.max_rect();
+        let back = self.title_bar(ui);
         let message = &mut self.message;
         let pending = &mut self.pending;
         let options = self.options;
@@ -200,51 +205,71 @@ impl App {
             }
         });
         self.ask_about_unsaved_edits(&ctx);
+        window::resize_edges(ui, window);
     }
 
-    /// Draws the bar at the top: the way back to the folders and the theme button.
+    /// Draws the title bar, which replaces the bar of the system: the logo, the way back to
+    /// the folders, the title, the theme button and the window buttons.
     /// Returns true if the back button was clicked.
-    fn top_bar(&mut self, ui: &mut Ui) -> bool {
+    fn title_bar(&mut self, ui: &mut Ui) -> bool {
         use egui_phosphor::regular as icon;
         let mut back = false;
-        egui::Panel::top("anydiff top bar").show(ui, |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let preference = ui.ctx().options(|o| o.theme_preference);
-                if ui
-                    .button(theme::icon(preference))
-                    .on_hover_text(theme::name(preference))
-                    .clicked()
-                {
-                    ui.ctx().set_theme(theme::next(preference));
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let Screen::Ready {
-                        folders: Some(folders),
-                        file,
-                    } = &self.screen
-                    else {
-                        ui.strong("anydiff");
-                        return;
-                    };
-                    let folder_title = format!("{}  {}", icon::FOLDER_SIMPLE, folders.view.title());
-                    match file {
-                        Some(view) => {
-                            back = ui
-                                .button(format!("{}  Folders", icon::ARROW_LEFT))
-                                .on_hover_text("Back to the folder comparison (Esc)")
-                                .clicked();
+        let logo = window::logo(ui.ctx(), &mut self.logo);
+        egui::Panel::top("anydiff title bar")
+            .exact_size(window::TITLE_BAR_HEIGHT)
+            .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
+            .show(ui, |ui| {
+                ui.style_mut().interaction.selectable_labels = false;
+                let bar = ui.max_rect();
+                window::drag_area(ui, bar);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    window::window_buttons(ui);
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.add_space(4.0);
+                    let preference = ui.ctx().options(|o| o.theme_preference);
+                    if ui
+                        .button(theme::icon(preference))
+                        .on_hover_text(theme::name(preference))
+                        .clicked()
+                    {
+                        ui.ctx().set_theme(theme::next(preference));
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add_space(10.0);
+                        if let Some(logo) = &logo {
                             ui.add(
-                                egui::Label::new(egui::RichText::new(view.title()).strong())
-                                    .truncate(),
+                                egui::Image::new(logo).fit_to_exact_size(egui::vec2(18.0, 18.0)),
                             );
                         }
-                        None => {
-                            ui.add(egui::Label::new(folder_title).truncate());
-                        }
-                    }
+                        let title = match &self.screen {
+                            Screen::Ready {
+                                folders: Some(folders),
+                                file: Some(view),
+                            } => {
+                                back = ui
+                                    .button(format!("{}  Folders", icon::ARROW_LEFT))
+                                    .on_hover_text(format!(
+                                        "Back to the folder comparison (Esc)\n{}",
+                                        folders.view.title()
+                                    ))
+                                    .clicked();
+                                egui::RichText::new(view.title()).strong()
+                            }
+                            Screen::Ready {
+                                folders: Some(folders),
+                                file: None,
+                            } => egui::RichText::new(folders.view.title()),
+                            Screen::Ready {
+                                folders: None,
+                                file: Some(view),
+                            } => egui::RichText::new(view.labels()),
+                            _ => egui::RichText::new("anydiff"),
+                        };
+                        ui.add(egui::Label::new(title).truncate());
+                    });
                 });
             });
-        });
         back
     }
 
@@ -413,9 +438,17 @@ fn open_pair(folders: &Folders, index: usize, options: DiffOptions) -> Result<Fi
 pub fn run(left: Locator, right: Locator, options: DiffOptions) -> Result<(), String> {
     let title = format!("{left}  vs  {right}  - anydiff");
     let native = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size([1400.0, 900.0]),
+        viewport: {
+            let builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size([1400.0, 900.0])
+                .with_min_inner_size([640.0, 360.0])
+                .with_decorations(false);
+            match window::icon() {
+                Some(icon) => builder.with_icon(icon),
+                None => builder,
+            }
+        },
         ..Default::default()
     };
     eframe::run_native(

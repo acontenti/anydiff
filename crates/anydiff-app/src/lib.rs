@@ -8,6 +8,7 @@ pub mod layout;
 mod pane;
 mod text;
 mod theme;
+mod window;
 
 pub use app::{App, FolderInput, Loaded, run};
 pub use file_view::{FileView, ViewMode};

@@ -177,6 +177,11 @@ impl FileView {
         pane.label.clone()
     }
 
+    /// The labels of the two sides, for a title.
+    pub fn labels(&self) -> String {
+        format!("{}  vs  {}", self.panes[0].label, self.panes[1].label)
+    }
+
     /// Index of the current change, the one that F7 moved to or that contains the cursor.
     pub fn current_change(&self) -> Option<usize> {
         self.current
@@ -486,9 +491,10 @@ impl FileView {
                     self.toggle_find();
                 }
                 ui.separator();
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    self.toolbar_left(ui);
-                });
+                ui.with_layout(
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                    |ui| self.toolbar_left(ui),
+                );
             });
         });
         if let Some(find) = &mut self.find {
@@ -575,16 +581,10 @@ impl FileView {
         }
         ui.separator();
         segmented(ui, |ui| {
-            ui.selectable_value(
-                &mut self.mode,
-                ViewMode::SideBySide,
-                format!("{}  Side by side", icon::COLUMNS),
-            );
-            ui.selectable_value(
-                &mut self.mode,
-                ViewMode::Unified,
-                format!("{}  Unified", icon::ROWS),
-            );
+            ui.selectable_value(&mut self.mode, ViewMode::SideBySide, icon::COLUMNS)
+                .on_hover_text("Side by side");
+            ui.selectable_value(&mut self.mode, ViewMode::Unified, icon::ROWS)
+                .on_hover_text("Unified");
         });
         if self.diff.line_endings_differ && self.options.ignore_line_endings {
             ui.separator();
@@ -1313,18 +1313,18 @@ impl FileView {
             text_painter.galley(origin, galley, palette.text);
         }
 
-        // A hunk with no lines on this side is a line between two lines.
+        // Each block has a line above and below it, which continue the edges of the band.
+        // A hunk with no lines on this side is one thicker line between two lines.
         for h in 0..self.blocks.hunks.len() {
             let (left, right) = &self.blocks.hunks[h];
             let range = if side == Side::Left { left } else { right };
-            if range.is_empty() {
-                let y = rect.top() + (range.start as f32 - offset) * line_height;
+            let color = palette.word(self.blocks.kind(h));
+            let top = rect.top() + (range.start as f32 - offset) * line_height;
+            let bottom = rect.top() + (range.end as f32 - offset) * line_height;
+            let width = if range.is_empty() { 2.0 } else { 1.0 };
+            for y in [top, bottom] {
                 if rect.y_range().contains(y) {
-                    painter.hline(
-                        rect.x_range(),
-                        y,
-                        Stroke::new(2.0, palette.word(self.blocks.kind(h))),
-                    );
+                    painter.hline(rect.x_range(), y, Stroke::new(width, color));
                 }
             }
         }
@@ -1351,17 +1351,25 @@ impl FileView {
         let y = |side: Side, line: u32| {
             rect.top() + (line as f32 - self.offsets[index(side)]) * geometry.line_height
         };
-        const STEPS: usize = 12;
+        const STEPS: usize = 32;
         for h in 0..self.blocks.hunks.len() {
             let (left, right) = &self.blocks.hunks[h];
-            let (lt, lb) = (y(Side::Left, left.start), y(Side::Left, left.end));
-            let (rt, rb) = (y(Side::Right, right.start), y(Side::Right, right.end));
+            let ppp = painter.pixels_per_point();
+            let snap = |y: f32| snap_line(y, 1.0, ppp);
+            let (lt, lb) = (
+                snap(y(Side::Left, left.start)),
+                snap(y(Side::Left, left.end)),
+            );
+            let (rt, rb) = (
+                snap(y(Side::Right, right.start)),
+                snap(y(Side::Right, right.end)),
+            );
             if lb.max(rb) < rect.top() || lt.min(rt) > rect.bottom() {
                 continue;
             }
             let kind = self.blocks.kind(h);
             let fill = palette.block(kind);
-            let edge = palette.word(kind);
+            let edge = Stroke::new(1.0, palette.word(kind));
             let point = |t: f32, from: f32, to: f32| {
                 let s = t * t * (3.0 - 2.0 * t);
                 pos2(rect.left() + t * rect.width(), from + s * (to - from))
@@ -1384,8 +1392,8 @@ impl FileView {
                 mesh.add_triangle(i + 1, i + 3, i + 2);
             }
             painter.add(Shape::mesh(mesh));
-            painter.add(Shape::line(top_edge, Stroke::new(1.0, edge)));
-            painter.add(Shape::line(bottom_edge, Stroke::new(1.0, edge)));
+            painter.add(Shape::line(top_edge, edge));
+            painter.add(Shape::line(bottom_edge, edge));
         }
     }
 
@@ -1407,9 +1415,17 @@ impl FileView {
         let y = |side: Side, line: u32| {
             body.top() + (line as f32 - self.offsets[index(side)]) * geometry.line_height
         };
-        let (left_top, left_bottom) = (y(Side::Left, left.start), y(Side::Left, left.end));
-        let (right_top, right_bottom) = (y(Side::Right, right.start), y(Side::Right, right.end));
-        const STEPS: usize = 12;
+        let ppp = painter.pixels_per_point();
+        let snap = |y: f32| snap_line(y, 2.0, ppp);
+        let (left_top, left_bottom) = (
+            snap(y(Side::Left, left.start)),
+            snap(y(Side::Left, left.end)),
+        );
+        let (right_top, right_bottom) = (
+            snap(y(Side::Right, right.start)),
+            snap(y(Side::Right, right.end)),
+        );
+        const STEPS: usize = 32;
         let curve = |from: f32, to: f32| {
             (0..=STEPS).map(move |step| {
                 let t = step as f32 / STEPS as f32;
@@ -1417,15 +1433,15 @@ impl FileView {
                 pos2(middle.left() + t * middle.width(), from + s * (to - from))
             })
         };
-        let inset = 1.0;
-        let mut points = vec![pos2(left_pane.left() + inset, left_top)];
+        let (x_left, x_right) = (snap(left_pane.left() + 1.0), snap(right_pane.right() - 1.0));
+        let mut points = vec![pos2(x_left, left_top)];
         points.extend(curve(left_top, right_top));
-        points.push(pos2(right_pane.right() - inset, right_top));
-        points.push(pos2(right_pane.right() - inset, right_bottom));
+        points.push(pos2(x_right, right_top));
+        points.push(pos2(x_right, right_bottom));
         let mut back: Vec<_> = curve(left_bottom, right_bottom).collect();
         back.reverse();
         points.extend(back);
-        points.push(pos2(left_pane.left() + inset, left_bottom));
+        points.push(pos2(x_left, left_bottom));
         painter.add(Shape::closed_line(
             points,
             Stroke::new(2.0, palette.current),
@@ -1472,14 +1488,18 @@ impl FileView {
                         Sense::click(),
                     )
                     .on_hover_text(tip);
-                let visuals = ui.style().interact(&response);
-                ui.painter().rect_filled(button, 3.0, visuals.bg_fill);
+                let strong = ui.visuals().strong_text_color();
+                let color = if response.hovered() {
+                    strong
+                } else {
+                    ui.visuals().text_color().lerp_to_gamma(strong, 0.5)
+                };
                 ui.painter().text(
                     button.center(),
                     Align2::CENTER_CENTER,
                     label,
-                    FontId::proportional(12.0),
-                    visuals.text_color(),
+                    FontId::proportional(14.0),
+                    color,
                 );
                 if response.clicked() {
                     let append = ui.input(|i| i.modifiers.command);
@@ -1719,6 +1739,18 @@ impl FileView {
     }
 }
 
+/// Moves a horizontal line to where egui draws line segments: on the pixel grid,
+/// so that a line of `width` points covers whole pixels and stays sharp.
+fn snap_line(y: f32, width: f32, pixels_per_point: f32) -> f32 {
+    use egui::emath::GuiRounding;
+    let pixels = (width * pixels_per_point).round() as i64;
+    if pixels % 2 == 1 {
+        y.round_to_pixel_center(pixels_per_point)
+    } else {
+        y.round_to_pixels(pixels_per_point)
+    }
+}
+
 /// Draws buttons that belong together as one group.
 fn segmented(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
@@ -1726,8 +1758,10 @@ fn segmented(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         .corner_radius(6)
         .inner_margin(egui::Margin::same(2))
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            add(ui);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                add(ui);
+            });
         });
 }
 
