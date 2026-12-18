@@ -1,0 +1,408 @@
+use std::fs;
+
+use anydiff_core::compare::compare;
+use anydiff_core::{CompareOptions, Comparison, EqualFolder, Locator, Source, Status};
+use anydiff_testutil::TestRepo;
+
+fn open(repo: &TestRepo, rel: &str, rev: Option<&str>) -> Source {
+    let path = repo.path().join(rel);
+    let locator = match rev {
+        Some(rev) => Locator::at_rev(path, rev),
+        None => Locator::disk(path),
+    };
+    Source::open(&locator).unwrap()
+}
+
+/// Status, left path and right path of each pair.
+fn summary(comparison: &Comparison) -> Vec<(Status, String, String)> {
+    comparison
+        .pairs
+        .iter()
+        .map(|p| {
+            let path = |e: &Option<anydiff_core::Entry>| {
+                e.as_ref().map_or(String::new(), |e| e.path.clone())
+            };
+            (p.status, path(&p.left), path(&p.right))
+        })
+        .collect()
+}
+
+fn lines(prefix: &str, count: usize) -> String {
+    (0..count).map(|i| format!("{prefix} line {i}\n")).collect()
+}
+
+fn s(status: Status, left: &str, right: &str) -> (Status, String, String) {
+    (status, left.to_string(), right.to_string())
+}
+
+#[test]
+fn every_status_between_revisions() {
+    let repo = TestRepo::new();
+    repo.write("same.txt", &lines("same", 10))
+        .write("changed.txt", &lines("changed", 10))
+        .write("src/moved.txt", &lines("moved", 10))
+        .write("src/edited.txt", &lines("edited", 20))
+        .write("deleted.txt", &lines("deleted", 10));
+    repo.commit("first");
+
+    repo.write("changed.txt", &lines("other", 10));
+    repo.rename("src/moved.txt", "lib/moved.txt");
+    repo.rename("src/edited.txt", "lib/edited.txt");
+    repo.write("lib/edited.txt", &(lines("edited", 18) + "new line\n"));
+    repo.remove("deleted.txt");
+    repo.write("added.txt", &lines("added", 10));
+    repo.commit("second");
+
+    let result = compare(
+        &open(&repo, "", Some("HEAD~1")),
+        &open(&repo, "", Some("HEAD")),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&result),
+        [
+            s(Status::OnlyRight, "", "added.txt"),
+            s(Status::Modified, "changed.txt", "changed.txt"),
+            s(Status::OnlyLeft, "deleted.txt", ""),
+            s(Status::MovedModified, "src/edited.txt", "lib/edited.txt"),
+            s(Status::Moved, "src/moved.txt", "lib/moved.txt"),
+            s(Status::Equal, "same.txt", "same.txt"),
+        ]
+    );
+    let edited = &result.pairs[3];
+    assert!(edited.similarity.unwrap() >= 85, "{:?}", edited.similarity);
+    assert!(!result.is_equal());
+    assert!(!result.similarity_skipped);
+}
+
+#[test]
+fn folders_at_different_paths_and_branches() {
+    let repo = TestRepo::new();
+    repo.write("src/a.txt", &lines("a", 5))
+        .write("src/deep/b.txt", &lines("b", 5));
+    repo.commit("src");
+    repo.branch("feature");
+    repo.rename("src", "lib");
+    repo.commit("rename folder");
+
+    let result = compare(
+        &open(&repo, "src", Some("main")),
+        &open(&repo, "lib", Some("feature")),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert!(result.is_equal());
+    assert!(result.pairs.is_empty());
+    assert_eq!(
+        result.equal_folders,
+        [EqualFolder {
+            path: String::new(),
+            files: 2
+        }]
+    );
+    assert_eq!(result.count(Status::Equal), 2);
+}
+
+#[test]
+fn equal_sub_folders_are_not_opened() {
+    let repo = TestRepo::new();
+    repo.write("src/a/x.txt", "x\n")
+        .write("src/a/y.txt", "y\n")
+        .write("src/b.txt", "b\n")
+        .write("lib/c.txt", "c\n");
+    repo.commit("first");
+    repo.write("src/b.txt", "changed\n");
+    repo.commit("second");
+
+    let result = compare(
+        &open(&repo, "", Some("HEAD~1")),
+        &open(&repo, "", Some("HEAD")),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&result),
+        [s(Status::Modified, "src/b.txt", "src/b.txt")]
+    );
+    let folder = |path: &str, files| EqualFolder {
+        path: path.to_string(),
+        files,
+    };
+    assert_eq!(result.equal_folders, [folder("lib", 1), folder("src/a", 2)]);
+    assert_eq!(result.count(Status::Equal), 3);
+}
+
+#[test]
+fn file_replaced_by_folder() {
+    let repo = TestRepo::new();
+    repo.write("x", "file\n");
+    repo.commit("file");
+    repo.remove("x");
+    repo.write("x/y.txt", "inside\n");
+    repo.commit("folder");
+    let result = compare(
+        &open(&repo, "", Some("HEAD~1")),
+        &open(&repo, "", Some("HEAD")),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&result),
+        [
+            s(Status::OnlyLeft, "x", ""),
+            s(Status::OnlyRight, "", "x/y.txt"),
+        ]
+    );
+}
+
+#[test]
+fn equal_folder_across_repositories() {
+    let one = TestRepo::new();
+    one.write("shared/a.txt", "a\n").write("own.txt", "one\n");
+    one.commit("one");
+    let two = TestRepo::new();
+    two.write("shared/a.txt", "a\n").write("own.txt", "two\n");
+    two.commit("two");
+    let result = compare(
+        &open(&one, "", Some("HEAD")),
+        &open(&two, "", Some("HEAD")),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&result),
+        [s(Status::Modified, "own.txt", "own.txt")]
+    );
+    assert_eq!(result.equal_folders.len(), 1);
+    assert_eq!(result.equal_folders[0].path, "shared");
+}
+
+#[test]
+fn tree_diff_matches_full_listing() {
+    let repo = TestRepo::new();
+    for i in 0..30 {
+        repo.write(&format!("d{}/f{i}.txt", i % 4), &lines(&format!("f{i}"), 8));
+    }
+    repo.commit("first");
+    repo.rename("d1/f1.txt", "d3/moved.txt");
+    repo.remove("d2/f2.txt");
+    repo.write("d0/f0.txt", &lines("other", 8));
+    repo.write("d5/new.txt", "new\n");
+    repo.commit("second");
+    repo.checkout("HEAD~1");
+    let base = repo.path().join("base");
+    repo.git(&["worktree", "add", "-q", base.to_str().unwrap(), "HEAD"]);
+    repo.checkout("main");
+
+    let options = CompareOptions::default();
+    let trees = compare(
+        &open(&repo, "", Some("HEAD~1")),
+        &open(&repo, "", Some("HEAD")),
+        &options,
+    )
+    .unwrap();
+    let lists = compare(
+        &Source::open(&Locator::disk(&base)).unwrap(),
+        &open(&repo, "", Some("HEAD")),
+        &options,
+    )
+    .unwrap();
+    let changed = |c: &Comparison| -> Vec<(Status, String, String)> {
+        summary(c)
+            .into_iter()
+            .filter(|p| p.0 != Status::Equal)
+            .collect()
+    };
+    assert_eq!(changed(&trees), changed(&lists));
+    assert_eq!(trees.count(Status::Equal), lists.count(Status::Equal));
+}
+
+#[test]
+fn folders_in_two_repositories() {
+    let one = TestRepo::new();
+    one.write("x/a.txt", &lines("a", 5))
+        .write("x/b.txt", &lines("b", 5));
+    one.commit("one");
+    let two = TestRepo::new();
+    two.write("y/sub/a.txt", &lines("a", 5))
+        .write("y/b.txt", &lines("B", 5));
+    two.commit("two");
+
+    let result = compare(
+        &open(&one, "x", Some("HEAD")),
+        &open(&two, "y", None),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&result),
+        [
+            s(Status::Modified, "b.txt", "b.txt"),
+            s(Status::Moved, "a.txt", "sub/a.txt"),
+        ]
+    );
+}
+
+#[test]
+fn crlf_on_disk_equals_lf_blob() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "one\ntwo\n").write("b.txt", "x\ny\n");
+    repo.commit("lf");
+    fs::write(repo.path().join("a.txt"), "one\r\ntwo\r\n").unwrap();
+    repo.rename("b.txt", "c.txt");
+    fs::write(repo.path().join("c.txt"), "x\r\ny\r\n").unwrap();
+
+    let result = compare(
+        &open(&repo, "", Some("HEAD")),
+        &open(&repo, "", None),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&result),
+        [
+            s(Status::Equal, "a.txt", "a.txt"),
+            s(Status::Moved, "b.txt", "c.txt"),
+        ]
+    );
+}
+
+#[test]
+fn crlf_only_change_between_revisions_is_equal() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "one\ntwo\n");
+    repo.commit("lf");
+    repo.write("a.txt", "one\r\ntwo\r\n");
+    repo.commit("crlf");
+    let result = compare(
+        &open(&repo, "", Some("HEAD~1")),
+        &open(&repo, "", Some("HEAD")),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert!(result.is_equal());
+}
+
+#[test]
+fn exact_move_prefers_same_file_name() {
+    let repo = TestRepo::new();
+    repo.write("old/config.txt", "same content\n");
+    repo.commit("first");
+    repo.remove("old/config.txt");
+    repo.write("new/aaa.txt", "same content\n")
+        .write("new/config.txt", "same content\n");
+    repo.commit("second");
+
+    let result = compare(
+        &open(&repo, "", Some("HEAD~1")),
+        &open(&repo, "", Some("HEAD")),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&result),
+        [
+            s(Status::OnlyRight, "", "new/aaa.txt"),
+            s(Status::Moved, "old/config.txt", "new/config.txt"),
+        ]
+    );
+}
+
+#[test]
+fn empty_files_are_not_moves() {
+    let repo = TestRepo::new();
+    repo.write("a/__init__.py", "");
+    repo.commit("first");
+    repo.remove("a/__init__.py");
+    repo.write("b/__init__.py", "");
+    repo.commit("second");
+    let result = compare(
+        &open(&repo, "", Some("HEAD~1")),
+        &open(&repo, "", Some("HEAD")),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&result),
+        [
+            s(Status::OnlyLeft, "a/__init__.py", ""),
+            s(Status::OnlyRight, "", "b/__init__.py"),
+        ]
+    );
+}
+
+#[test]
+fn threshold_and_disabled_moves() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", &lines("a", 10));
+    repo.commit("first");
+    repo.remove("a.txt");
+    repo.write("b.txt", &(lines("a", 6) + &lines("b", 4)));
+    repo.commit("second");
+    let (left, right) = (
+        open(&repo, "", Some("HEAD~1")),
+        open(&repo, "", Some("HEAD")),
+    );
+
+    let default = compare(&left, &right, &CompareOptions::default()).unwrap();
+    assert_eq!(default.pairs[0].status, Status::MovedModified);
+
+    let strict = CompareOptions {
+        threshold: 90,
+        ..CompareOptions::default()
+    };
+    assert_eq!(compare(&left, &right, &strict).unwrap().pairs.len(), 2);
+
+    let no_moves = CompareOptions {
+        detect_moves: false,
+        ..CompareOptions::default()
+    };
+    assert_eq!(compare(&left, &right, &no_moves).unwrap().pairs.len(), 2);
+}
+
+#[test]
+fn too_many_candidates_skip_similarity() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", &lines("a", 10));
+    repo.commit("first");
+    repo.remove("a.txt");
+    repo.write("b.txt", &(lines("a", 9) + "x\n"));
+    repo.commit("second");
+    let options = CompareOptions {
+        max_similarity_checks: 0,
+        ..CompareOptions::default()
+    };
+    let result = compare(
+        &open(&repo, "", Some("HEAD~1")),
+        &open(&repo, "", Some("HEAD")),
+        &options,
+    )
+    .unwrap();
+    assert!(result.similarity_skipped);
+    assert_eq!(result.count(Status::OnlyLeft), 1);
+    assert_eq!(result.count(Status::OnlyRight), 1);
+}
+
+#[test]
+fn index_against_disk() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n").write("b.txt", "b\n");
+    repo.commit("first");
+    repo.write("a.txt", "staged\n");
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", "unstaged\n");
+    let result = compare(
+        &open(&repo, "", Some("index")),
+        &open(&repo, "", None),
+        &CompareOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&result),
+        [
+            s(Status::Modified, "a.txt", "a.txt"),
+            s(Status::Equal, "b.txt", "b.txt"),
+        ]
+    );
+}

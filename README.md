@@ -22,6 +22,33 @@ anydiff diff -w -U 1 lib/a.cpp@v1.0 C:\work\other-repo\src\a.cpp@feature/x
 
 Text in different encodings is compared after decoding. A note on stderr says when the encodings differ.
 
+```
+anydiff compare src@main src
+anydiff compare --json C:\work\repo-a\lib@v1.0 C:\work\repo-b\src@feature/x
+```
+
+`compare` lists the files that differ between two folders. The exit code is 0 if the folders are equal, 1 if they differ and 2 on error. Counts per status go to stderr.
+
+| Status | Meaning |
+| --- | --- |
+| `M` | Same path, different content |
+| `R100` | Same content at a different path |
+| `R` and a percent | Similar content at a different path |
+| `D` | Only in the left folder |
+| `A` | Only in the right folder |
+| `=` | Equal, listed only with `--all` |
+
+Files are paired by path first, then by identical content, then by similar content with the score Git uses for renames. Content that differs only in CRLF and LF is equal. Empty files are paired only by path.
+
+- `--json` prints JSON with a summary and one object per file.
+- `--threshold N` sets the minimum percent of shared content for a moved and modified file. The default is 50.
+- `--no-moves` pairs files only by path.
+- `--all` also lists equal files. Between two commits, a folder with the same tree id on both sides is one line, `=     path/ (N files)`.
+
+Two folders in commits are compared tree by tree, like `git diff-tree`. Sub-folders with the same tree id are not opened.
+
+A folder on disk inside a Git working tree takes the blob id of unchanged files from the Git index, as `git status` does. Other files on disk are read and hashed.
+
 A locator is `PATH` for a file or folder on disk, or `PATH@REV` for the same path at a Git revision.
 
 - `REV` is a branch, tag, commit hash, `HEAD~2` or `main@{1}`.

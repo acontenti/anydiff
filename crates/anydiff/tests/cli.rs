@@ -154,3 +154,99 @@ fn color_always_marks_changed_words() {
         "{text:?}"
     );
 }
+
+fn moved_repo() -> TestRepo {
+    let repo = TestRepo::new();
+    let body: String = (0..10).map(|i| format!("line {i}\n")).collect();
+    repo.write("src/a.txt", &body)
+        .write("src/b.txt", "b\n")
+        .write("same.txt", "same\n");
+    repo.commit("first");
+    repo.rename("src/a.txt", "lib/a.txt");
+    repo.write("src/b.txt", "changed\n");
+    repo.commit("second");
+    repo
+}
+
+#[test]
+fn compare_text() {
+    let repo = moved_repo();
+    let output = anydiff(&repo, &["compare", "--color", "never", "@HEAD~1", "@HEAD"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        stdout(&output),
+        "R100  src/a.txt -> lib/a.txt\nM     src/b.txt\n"
+    );
+    assert_eq!(stderr(&output), "1 modified, 1 moved, 1 equal\n");
+
+    let all = anydiff(
+        &repo,
+        &["compare", "--all", "--color", "never", "@HEAD~1", "@HEAD"],
+    );
+    assert!(stdout(&all).contains("=     same.txt\n"));
+}
+
+#[test]
+fn compare_json() {
+    let repo = moved_repo();
+    let output = anydiff(&repo, &["compare", "--json", "@HEAD~1", "@HEAD"]);
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["left"], ".@HEAD~1");
+    assert_eq!(value["summary"]["moved"], 1);
+    assert_eq!(value["summary"]["equal"], 1);
+    assert_eq!(value["pairs"][0]["status"], "moved");
+    assert_eq!(value["pairs"][0]["left"], "src/a.txt");
+    assert_eq!(value["pairs"][0]["right"], "lib/a.txt");
+    assert_eq!(value["pairs"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn compare_equal_folders_exits_zero() {
+    let repo = moved_repo();
+    let output = anydiff(&repo, &["compare", "@HEAD", "."]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout(&output), "");
+}
+
+#[test]
+fn compare_without_moves() {
+    let repo = moved_repo();
+    let output = anydiff(
+        &repo,
+        &[
+            "compare",
+            "--no-moves",
+            "--color",
+            "never",
+            "@HEAD~1",
+            "@HEAD",
+        ],
+    );
+    assert_eq!(
+        stdout(&output),
+        "A     lib/a.txt\nD     src/a.txt\nM     src/b.txt\n"
+    );
+}
+
+#[test]
+fn compare_all_lists_equal_folders() {
+    let repo = TestRepo::new();
+    repo.write("keep/a.txt", "a\n")
+        .write("keep/b.txt", "b\n")
+        .write("x.txt", "x\n");
+    repo.commit("first");
+    repo.write("x.txt", "changed\n");
+    repo.commit("second");
+    let output = anydiff(
+        &repo,
+        &["compare", "--all", "--color", "never", "@HEAD~1", "@HEAD"],
+    );
+    assert_eq!(stdout(&output), "=     keep/ (2 files)\nM     x.txt\n");
+    assert_eq!(stderr(&output), "1 modified, 2 equal\n");
+
+    let json = anydiff(&repo, &["compare", "--all", "--json", "@HEAD~1", "@HEAD"]);
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(value["equal_folders"][0]["path"], "keep");
+    assert_eq!(value["equal_folders"][0]["files"], 2);
+    assert_eq!(value["summary"]["equal"], 2);
+}

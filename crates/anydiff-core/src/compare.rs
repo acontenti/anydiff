@@ -1,0 +1,464 @@
+use std::collections::{HashMap, HashSet};
+
+use gix::ObjectId;
+use rayon::prelude::*;
+
+use crate::similarity::{Fingerprint, normalize};
+use crate::source::{Entry, EntryReader, Source};
+use crate::treediff::{EqualFolder, diff_trees};
+use crate::{Error, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Status {
+    Equal,
+    Modified,
+    /// Same content at a different path.
+    Moved,
+    /// Similar content at a different path.
+    MovedModified,
+    OnlyLeft,
+    OnlyRight,
+}
+
+/// A file of the left folder, the right folder or both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pair {
+    pub left: Option<Entry>,
+    pub right: Option<Entry>,
+    pub status: Status,
+    /// Percent of shared content of a `MovedModified` pair.
+    pub similarity: Option<u8>,
+}
+
+impl Pair {
+    /// The right path, or the left path if the file is only on the left.
+    pub fn path(&self) -> &str {
+        match (&self.right, &self.left) {
+            (Some(entry), _) | (None, Some(entry)) => &entry.path,
+            (None, None) => "",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompareOptions {
+    /// Pair files at different paths by content.
+    pub detect_moves: bool,
+    /// Minimum similarity in percent of a `MovedModified` pair.
+    pub threshold: u8,
+    /// Similar content is not searched if unpaired left files times unpaired right files is above this.
+    pub max_similarity_checks: u64,
+}
+
+impl Default for CompareOptions {
+    fn default() -> Self {
+        CompareOptions {
+            detect_moves: true,
+            threshold: 50,
+            max_similarity_checks: 4_000_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comparison {
+    /// Sorted by `Pair::path`. Files inside `equal_folders` are not listed.
+    pub pairs: Vec<Pair>,
+    /// Folders with the same Git tree id on both sides, sorted by path.
+    /// Only a comparison of two commits has them.
+    pub equal_folders: Vec<EqualFolder>,
+    /// True if there were too many unpaired files to search for similar content.
+    pub similarity_skipped: bool,
+}
+
+impl Comparison {
+    /// Number of pairs with this status. `Status::Equal` also counts the files in `equal_folders`.
+    pub fn count(&self, status: Status) -> usize {
+        let pairs = self.pairs.iter().filter(|p| p.status == status).count();
+        if status == Status::Equal {
+            pairs + self.equal_folders.iter().map(|f| f.files).sum::<usize>()
+        } else {
+            pairs
+        }
+    }
+
+    pub fn is_equal(&self) -> bool {
+        self.pairs.iter().all(|p| p.status == Status::Equal)
+    }
+}
+
+/// Files larger than this are not read to search for similar content.
+const SIMILARITY_MAX_SIZE: usize = 8 * 1024 * 1024;
+
+/// Blob ids of an entry. A file on disk also has the id of its content with CRLF replaced by LF,
+/// so a file checked out with `core.autocrlf` matches its blob.
+#[derive(Debug, Clone, Copy)]
+struct Ids {
+    raw: ObjectId,
+    normalized: Option<ObjectId>,
+}
+
+impl Ids {
+    fn matches(&self, other: &Ids) -> bool {
+        let mine = [Some(self.raw), self.normalized];
+        let theirs = [Some(other.raw), other.normalized];
+        mine.iter()
+            .flatten()
+            .any(|id| theirs.iter().flatten().any(|other| other == id))
+    }
+
+    fn all(&self) -> impl Iterator<Item = ObjectId> {
+        [Some(self.raw), self.normalized].into_iter().flatten()
+    }
+
+    fn is_empty_blob(&self) -> bool {
+        self.raw.is_empty_blob()
+    }
+}
+
+/// Files to pair, with their ids and the files that have the same path on both sides.
+struct Collected {
+    left: Vec<Entry>,
+    right: Vec<Entry>,
+    left_ids: Vec<Ids>,
+    right_ids: Vec<Ids>,
+    same_path: Vec<(usize, usize)>,
+    equal_folders: Vec<EqualFolder>,
+}
+
+/// Compares two folders.
+///
+/// Two folders in commits are compared tree by tree, and sub-folders with the same tree id are not opened.
+/// Other folders are listed in full.
+///
+/// Files are paired in three steps:
+/// 1. Same path. The pair is `Equal` if the content is the same after replacing CRLF with LF.
+/// 2. Same content at different paths. A pair with the same file name wins.
+/// 3. Similar content at different paths, with the similarity score that Git uses for renames.
+///    The pairs with the highest score win.
+///
+/// Empty files are paired only by path.
+pub fn compare(left: &Source, right: &Source, options: &CompareOptions) -> Result<Comparison> {
+    let collected = match (left.tree(), right.tree()) {
+        (Some((left_repo, left_tree)), Some((right_repo, right_tree)))
+            if left_tree.kind() == right_tree.kind() =>
+        {
+            collect_trees(&left_repo, left_tree, &right_repo, right_tree)?
+        }
+        _ => collect_lists(left, right)?,
+    };
+    let Collected {
+        left: left_entries,
+        right: right_entries,
+        left_ids,
+        right_ids,
+        same_path,
+        equal_folders,
+    } = collected;
+
+    let mut left_used = vec![false; left_entries.len()];
+    let mut right_used = vec![false; right_entries.len()];
+    let mut pairs = Vec::new();
+
+    // Same path
+    let mut modified = Vec::new();
+    for &(i, j) in &same_path {
+        left_used[i] = true;
+        right_used[j] = true;
+        let same =
+            left_entries[i].kind == right_entries[j].kind && left_ids[i].matches(&right_ids[j]);
+        if !same {
+            modified.push((i, j));
+        }
+        pairs.push((i, j, Status::Equal, None));
+    }
+    let modified_equal =
+        equal_after_normalizing(left, &left_entries, right, &right_entries, &modified)?;
+    let modified: HashSet<(usize, usize)> = modified
+        .into_iter()
+        .zip(modified_equal)
+        .filter(|(_, equal)| !equal)
+        .map(|(pair, _)| pair)
+        .collect();
+    for pair in &mut pairs {
+        if modified.contains(&(pair.0, pair.1)) {
+            pair.2 = Status::Modified;
+        }
+    }
+
+    let mut similarity_skipped = false;
+    if options.detect_moves {
+        // Same content
+        let mut right_by_id: HashMap<ObjectId, Vec<usize>> = HashMap::new();
+        for (j, ids) in right_ids.iter().enumerate() {
+            if !right_used[j] && !ids.is_empty_blob() {
+                for id in ids.all() {
+                    right_by_id.entry(id).or_default().push(j);
+                }
+            }
+        }
+        for (i, ids) in left_ids.iter().enumerate() {
+            if left_used[i] || ids.is_empty_blob() {
+                continue;
+            }
+            let mut candidates: Vec<usize> = ids
+                .all()
+                .flat_map(|id| right_by_id.get(&id).into_iter().flatten().copied())
+                .filter(|&j| !right_used[j])
+                .collect();
+            candidates.sort_unstable();
+            candidates.dedup();
+            let name = file_name(&left_entries[i].path);
+            let best = candidates
+                .iter()
+                .copied()
+                .find(|&j| file_name(&right_entries[j].path) == name)
+                .or(candidates.first().copied());
+            if let Some(j) = best {
+                left_used[i] = true;
+                right_used[j] = true;
+                pairs.push((i, j, Status::Moved, None));
+            }
+        }
+
+        // Similar content
+        let unpaired = |used: &[bool], ids: &[Ids]| -> Vec<usize> {
+            (0..used.len())
+                .filter(|&k| !used[k] && !ids[k].is_empty_blob())
+                .collect()
+        };
+        let left_rest = unpaired(&left_used, &left_ids);
+        let right_rest = unpaired(&right_used, &right_ids);
+        let checks = left_rest.len() as u64 * right_rest.len() as u64;
+        if checks > options.max_similarity_checks {
+            similarity_skipped = true;
+        } else if checks > 0 {
+            let left_prints = fingerprints(left, &left_entries, &left_rest)?;
+            let right_prints = fingerprints(right, &right_entries, &right_rest)?;
+            let (right_entries, right_rest, right_prints) =
+                (&right_entries, &right_rest, &right_prints);
+            let mut candidates: Vec<(u8, bool, usize, usize)> = left_rest
+                .par_iter()
+                .zip(&left_prints)
+                .flat_map_iter(|(&i, left_print)| {
+                    let left_name = file_name(&left_entries[i].path);
+                    right_rest
+                        .iter()
+                        .zip(right_prints)
+                        .filter_map(move |(&j, right_print)| {
+                            let (lp, rp) = (left_print.as_ref()?, right_print.as_ref()?);
+                            if lp.max_similarity(rp) < options.threshold {
+                                return None;
+                            }
+                            let score = lp.similarity(rp);
+                            let same_name = file_name(&right_entries[j].path) == left_name;
+                            (score >= options.threshold).then_some((score, same_name, i, j))
+                        })
+                })
+                .collect();
+            candidates.sort_unstable_by(|a, b| {
+                (b.0, b.1)
+                    .cmp(&(a.0, a.1))
+                    .then((a.2, a.3).cmp(&(b.2, b.3)))
+            });
+            for (score, _, i, j) in candidates {
+                if left_used[i] || right_used[j] {
+                    continue;
+                }
+                left_used[i] = true;
+                right_used[j] = true;
+                pairs.push((i, j, Status::MovedModified, Some(score)));
+            }
+        }
+    }
+
+    let mut left_entries: Vec<Option<Entry>> = left_entries.into_iter().map(Some).collect();
+    let mut right_entries: Vec<Option<Entry>> = right_entries.into_iter().map(Some).collect();
+    let mut result: Vec<Pair> = pairs
+        .into_iter()
+        .map(|(i, j, status, similarity)| Pair {
+            left: left_entries[i].take(),
+            right: right_entries[j].take(),
+            status,
+            similarity,
+        })
+        .collect();
+    result.extend(left_entries.into_iter().flatten().map(|entry| Pair {
+        left: Some(entry),
+        right: None,
+        status: Status::OnlyLeft,
+        similarity: None,
+    }));
+    result.extend(right_entries.into_iter().flatten().map(|entry| Pair {
+        left: None,
+        right: Some(entry),
+        status: Status::OnlyRight,
+        similarity: None,
+    }));
+    result.sort_by(|a, b| a.path().cmp(b.path()));
+    Ok(Comparison {
+        pairs: result,
+        equal_folders,
+        similarity_skipped,
+    })
+}
+
+fn collect_trees(
+    left_repo: &gix::Repository,
+    left_tree: ObjectId,
+    right_repo: &gix::Repository,
+    right_tree: ObjectId,
+) -> Result<Collected> {
+    let diff = diff_trees(left_repo, left_tree, right_repo, right_tree)?;
+    let ids = |entries: &[Entry]| -> Vec<Ids> {
+        entries
+            .iter()
+            .map(|e| Ids {
+                raw: e.id.expect("tree entries have ids"),
+                normalized: None,
+            })
+            .collect()
+    };
+    let mut equal_folders = diff.equal_folders;
+    equal_folders.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(Collected {
+        left_ids: ids(&diff.left),
+        right_ids: ids(&diff.right),
+        left: diff.left,
+        right: diff.right,
+        same_path: diff.same_path,
+        equal_folders,
+    })
+}
+
+fn collect_lists(left: &Source, right: &Source) -> Result<Collected> {
+    let (left_entries, left_metadata) = left.list_with_metadata()?;
+    let (right_entries, right_metadata) = right.list_with_metadata()?;
+    let hash_kind = if left.disk_path().is_none() {
+        left.hash_kind()
+    } else {
+        right.hash_kind()
+    };
+    let left_ids = content_ids(left, &left_entries, &left_metadata, hash_kind)?;
+    let right_ids = content_ids(right, &right_entries, &right_metadata, hash_kind)?;
+    let right_by_path: HashMap<&str, usize> = right_entries
+        .iter()
+        .enumerate()
+        .map(|(j, e)| (e.path.as_str(), j))
+        .collect();
+    let same_path = left_entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| right_by_path.get(e.path.as_str()).map(|&j| (i, j)))
+        .collect();
+    drop(right_by_path);
+    Ok(Collected {
+        left: left_entries,
+        right: right_entries,
+        left_ids,
+        right_ids,
+        same_path,
+        equal_folders: Vec::new(),
+    })
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Blob ids of all entries. Entries from Git have them already.
+/// A file on disk that did not change since Git last wrote the index takes its id from the index.
+/// Other files on disk are read and hashed in parallel.
+fn content_ids(
+    source: &Source,
+    entries: &[Entry],
+    metadata: &[Option<std::fs::Metadata>],
+    hash_kind: gix::hash::Kind,
+) -> Result<Vec<Ids>> {
+    if entries.iter().all(|entry| entry.id.is_some()) {
+        return Ok(entries
+            .iter()
+            .map(|entry| Ids {
+                raw: entry.id.expect("checked above"),
+                normalized: None,
+            })
+            .collect());
+    }
+    let index = source.index_stat_cache();
+    entries
+        .par_iter()
+        .zip(metadata)
+        .map_init(
+            || None::<EntryReader>,
+            |reader, (entry, metadata)| {
+                if let Some(id) = entry.id.or_else(|| {
+                    index
+                        .as_ref()
+                        .and_then(|index| index.blob_id(entry, metadata.as_ref()))
+                }) {
+                    return Ok(Ids {
+                        raw: id,
+                        normalized: None,
+                    });
+                }
+                let data = reader.get_or_insert_with(|| source.reader()).read(entry)?;
+                let raw = blob_id(hash_kind, &data)?;
+                let normalized = match normalize(&data) {
+                    std::borrow::Cow::Owned(text) => Some(blob_id(hash_kind, &text)?),
+                    std::borrow::Cow::Borrowed(_) => None,
+                };
+                Ok(Ids { raw, normalized })
+            },
+        )
+        .collect()
+}
+
+fn blob_id(kind: gix::hash::Kind, data: &[u8]) -> Result<ObjectId> {
+    gix::objs::compute_hash(kind, gix::objs::Kind::Blob, data)
+        .map_err(|e| Error::Git(e.to_string()))
+}
+
+/// For each pair, true if both files have the same content after replacing CRLF with LF.
+fn equal_after_normalizing(
+    left: &Source,
+    left_entries: &[Entry],
+    right: &Source,
+    right_entries: &[Entry],
+    pairs: &[(usize, usize)],
+) -> Result<Vec<bool>> {
+    pairs
+        .par_iter()
+        .map_init(
+            || (left.reader(), right.reader()),
+            |(left_reader, right_reader), &(i, j)| {
+                if left_entries[i].kind != right_entries[j].kind {
+                    return Ok(false);
+                }
+                let a = left_reader.read(&left_entries[i])?;
+                let b = right_reader.read(&right_entries[j])?;
+                Ok(normalize(&a) == normalize(&b))
+            },
+        )
+        .collect()
+}
+
+/// Fingerprints of the given entries. None for files over `SIMILARITY_MAX_SIZE`.
+fn fingerprints(
+    source: &Source,
+    entries: &[Entry],
+    indexes: &[usize],
+) -> Result<Vec<Option<Fingerprint>>> {
+    indexes
+        .par_iter()
+        .map_init(
+            || source.reader(),
+            |reader, &k| {
+                let data = reader.read(&entries[k])?;
+                if data.len() > SIMILARITY_MAX_SIZE {
+                    return Ok(None);
+                }
+                Ok(Some(Fingerprint::new(&normalize(&data))))
+            },
+        )
+        .collect()
+}

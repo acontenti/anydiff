@@ -1,14 +1,19 @@
+pub mod compare;
 pub mod content;
 pub mod diff;
 pub mod locator;
+pub mod similarity;
 pub mod source;
+mod treediff;
 pub mod unified;
 
+pub use compare::{CompareOptions, Comparison, Pair, Status};
 pub use content::{Content, LineEnding, TextFormat};
 pub use diff::{DiffOptions, Hunk, Span, TextDiff, Whitespace};
 pub use gix::ObjectId;
 pub use locator::{Locator, Rev};
 pub use source::{Entry, NodeKind, Source};
+pub use treediff::EqualFolder;
 
 use std::path::PathBuf;
 

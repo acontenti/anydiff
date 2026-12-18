@@ -1,9 +1,12 @@
+mod print_compare;
 mod print_diff;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-use anydiff_core::{Content, DiffOptions, LineEnding, Locator, NodeKind, Source, Whitespace};
+use anydiff_core::{
+    CompareOptions, Content, DiffOptions, LineEnding, Locator, NodeKind, Source, Whitespace,
+};
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -43,6 +46,28 @@ enum Command {
         /// Treat CRLF, CR and LF as different
         #[arg(long)]
         strict_eol: bool,
+        #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
+        color: ColorWhen,
+    },
+    /// Compare two folders and list the files that differ. Exit code 0 if equal, 1 if different, 2 on error.
+    ///
+    /// Status letters: M modified, Rnnn moved with nnn percent of shared content,
+    /// D only in the left folder, A only in the right folder, = equal.
+    Compare {
+        left: String,
+        right: String,
+        /// Also list equal files
+        #[arg(long)]
+        all: bool,
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+        /// Minimum percent of shared content for a moved and modified file
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u8).range(1..=100))]
+        threshold: u8,
+        /// Pair files only by path
+        #[arg(long)]
+        no_moves: bool,
         #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
         color: ColorWhen,
     },
@@ -102,16 +127,53 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 whitespace,
                 ignore_line_endings: !strict_eol,
             };
-            let color = match color {
-                ColorWhen::Auto => anstream::ColorChoice::Auto,
-                ColorWhen::Always => anstream::ColorChoice::Always,
-                ColorWhen::Never => anstream::ColorChoice::Never,
-            };
-            let differ = diff(&open(&left)?, &open(&right)?, &options, context, color)?;
+            let differ = diff(
+                &open(&left)?,
+                &open(&right)?,
+                &options,
+                context,
+                color.choice(),
+            )?;
             return Ok(ExitCode::from(u8::from(differ)));
+        }
+        Command::Compare {
+            left,
+            right,
+            all,
+            json,
+            threshold,
+            no_moves,
+            color,
+        } => {
+            let (left, right) = (open(&left)?, open(&right)?);
+            let options = CompareOptions {
+                detect_moves: !no_moves,
+                threshold,
+                ..CompareOptions::default()
+            };
+            let comparison = anydiff_core::compare::compare(&left, &right, &options)?;
+            let labels = (left.locator().to_string(), right.locator().to_string());
+            if json {
+                print_compare::print_json(&comparison, &labels.0, &labels.1, all)?;
+            } else {
+                let mut out = anstream::AutoStream::new(io::stdout().lock(), color.choice());
+                print_compare::print_text(&mut out, &comparison, all)?;
+                print_compare::print_summary(&comparison);
+            }
+            return Ok(ExitCode::from(u8::from(!comparison.is_equal())));
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+impl ColorWhen {
+    fn choice(self) -> anstream::ColorChoice {
+        match self {
+            ColorWhen::Auto => anstream::ColorChoice::Auto,
+            ColorWhen::Always => anstream::ColorChoice::Always,
+            ColorWhen::Never => anstream::ColorChoice::Never,
+        }
+    }
 }
 
 fn open(text: &str) -> Result<Source> {

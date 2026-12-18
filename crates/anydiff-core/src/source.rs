@@ -125,16 +125,183 @@ impl Source {
     /// A folder on disk skips `.git` and the files that `.gitignore` and `.ignore` exclude.
     /// The index lists only unconflicted entries.
     pub fn list(&self) -> Result<Vec<Entry>> {
+        Ok(self.list_with_metadata()?.0)
+    }
+
+    /// Like `list`, with the file system metadata of each entry on disk from the folder scan.
+    pub(crate) fn list_with_metadata(&self) -> Result<(Vec<Entry>, Vec<Option<fs::Metadata>>)> {
         if self.kind != NodeKind::Dir {
             return Err(Error::NotDir(self.locator.to_string()));
         }
-        let mut entries = match &self.origin {
+        let mut entries: Vec<(Entry, Option<fs::Metadata>)> = match &self.origin {
             Origin::Disk { path, .. } => list_disk(path)?,
-            Origin::Commit { repo, id, .. } => list_tree(repo, *id)?,
-            Origin::Index { repo, rel, .. } => list_index(repo, rel)?,
+            Origin::Commit { repo, id, .. } => without_metadata(list_tree(repo, *id)?),
+            Origin::Index { repo, rel, .. } => without_metadata(list_index(repo, rel)?),
         };
-        entries.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(entries)
+        entries.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+        Ok(entries.into_iter().unzip())
+    }
+
+    /// Returns a reader for the entries of this folder.
+    /// Create one reader per thread to read entries in parallel.
+    pub fn reader(&self) -> EntryReader<'_> {
+        let repo = match &self.origin {
+            Origin::Disk { .. } => None,
+            Origin::Commit { repo, .. } | Origin::Index { repo, .. } => {
+                Some(repo.to_thread_local())
+            }
+        };
+        EntryReader { source: self, repo }
+    }
+
+    /// The repository and tree id of a folder in a commit.
+    pub(crate) fn tree(&self) -> Option<(gix::Repository, ObjectId)> {
+        match &self.origin {
+            Origin::Commit { repo, id, .. } if self.kind == NodeKind::Dir => {
+                Some((repo.to_thread_local(), *id))
+            }
+            _ => None,
+        }
+    }
+
+    /// Hash kind of the repository. SHA-1 for sources on disk.
+    pub fn hash_kind(&self) -> gix::hash::Kind {
+        match &self.origin {
+            Origin::Disk { .. } => gix::hash::Kind::Sha1,
+            Origin::Commit { commit, .. } => commit.kind(),
+            Origin::Index { repo, .. } => repo.to_thread_local().object_hash(),
+        }
+    }
+}
+
+/// Blob ids from the Git index for files on disk that did not change since Git last wrote the index.
+/// This uses the same size, time and inode checks as `git status`.
+pub(crate) struct IndexStatCache {
+    index: gix::worktree::Index,
+    workdir: PathBuf,
+    /// Path of the source folder relative to the working tree, with a trailing `/`. Empty for the root.
+    prefix: String,
+}
+
+impl Source {
+    /// None if the source is not a folder on disk inside a Git working tree with an index.
+    pub(crate) fn index_stat_cache(&self) -> Option<IndexStatCache> {
+        let Origin::Disk { path, .. } = &self.origin else {
+            return None;
+        };
+        if self.kind != NodeKind::Dir {
+            return None;
+        }
+        let (repo, rel) = discover(path).ok()?;
+        let workdir = dunce::canonicalize(repo.workdir()?).ok()?;
+        let index = repo.index().ok()?;
+        let prefix = if rel.is_empty() { rel } else { rel + "/" };
+        Some(IndexStatCache {
+            index,
+            workdir,
+            prefix,
+        })
+    }
+}
+
+impl IndexStatCache {
+    /// `metadata` is the metadata from the folder scan. On Windows it saves one file system call per file.
+    pub(crate) fn blob_id(
+        &self,
+        entry: &Entry,
+        metadata: Option<&fs::Metadata>,
+    ) -> Option<ObjectId> {
+        use gix::index::entry::stat;
+
+        if entry.kind != NodeKind::File {
+            return None;
+        }
+        let full = format!("{}{}", self.prefix, entry.path);
+        let index_entry = self.index.entry_by_path(full.as_bytes().as_bstr())?;
+        let is_file = index_entry
+            .mode
+            .to_tree_entry_mode()
+            .is_some_and(|mode| matches!(mode.kind(), EntryKind::Blob | EntryKind::BlobExecutable));
+        if index_entry.stage_raw() != 0 || !is_file {
+            return None;
+        }
+        let options = stat::Options::default();
+        if index_entry.stat.is_racy(self.index.timestamp(), options) {
+            return None;
+        }
+        let disk = disk_stat(&self.workdir.join(&full), metadata)?;
+        index_entry
+            .stat
+            .matches(&disk, options)
+            .then_some(index_entry.id)
+    }
+}
+
+/// The index stat of a file on disk. On Windows it has only times and size, as in gix, so the scan metadata is enough.
+#[cfg(windows)]
+fn disk_stat(path: &Path, metadata: Option<&fs::Metadata>) -> Option<gix::index::entry::Stat> {
+    use std::time::UNIX_EPOCH;
+    let Some(meta) = metadata else {
+        let meta = gix::index::fs::Metadata::from_path_no_follow(path).ok()?;
+        return gix::index::entry::Stat::from_fs(&meta).ok();
+    };
+    Some(gix::index::entry::Stat {
+        mtime: meta.modified().unwrap_or(UNIX_EPOCH).try_into().ok()?,
+        ctime: meta.created().unwrap_or(UNIX_EPOCH).try_into().ok()?,
+        dev: 0,
+        ino: 0,
+        uid: 0,
+        gid: 0,
+        size: meta.len() as u32,
+    })
+}
+
+#[cfg(not(windows))]
+fn disk_stat(path: &Path, _metadata: Option<&fs::Metadata>) -> Option<gix::index::entry::Stat> {
+    let meta = gix::index::fs::Metadata::from_path_no_follow(path).ok()?;
+    gix::index::entry::Stat::from_fs(&meta).ok()
+}
+
+fn without_metadata(entries: Vec<Entry>) -> Vec<(Entry, Option<fs::Metadata>)> {
+    entries.into_iter().map(|entry| (entry, None)).collect()
+}
+
+/// Reads entries that `Source::list` returned.
+pub struct EntryReader<'a> {
+    source: &'a Source,
+    repo: Option<gix::Repository>,
+}
+
+impl EntryReader<'_> {
+    /// Reads the bytes of an entry, with the same rules as `Source::read`.
+    /// A symlink on disk gives its target path.
+    pub fn read(&self, entry: &Entry) -> Result<Vec<u8>> {
+        match (&self.source.origin, &self.repo) {
+            (Origin::Disk { path: root, .. }, _) => {
+                let path = root.join(&entry.path);
+                let io_err = |source| Error::Io {
+                    path: path.clone(),
+                    source,
+                };
+                if entry.kind == NodeKind::Symlink {
+                    let target = fs::read_link(&path).map_err(io_err)?;
+                    Ok(target.to_string_lossy().replace('\\', "/").into_bytes())
+                } else {
+                    fs::read(&path).map_err(io_err)
+                }
+            }
+            (_, Some(repo)) => {
+                let id = entry
+                    .id
+                    .ok_or_else(|| Error::Git(format!("{} has no blob id", entry.path)))?;
+                if entry.kind == NodeKind::Submodule {
+                    return Ok(format!("Subproject commit {id}\n").into_bytes());
+                }
+                let mut blob = repo.find_blob(id).map_err(git_err)?;
+                Ok(blob.take_data())
+            }
+            (_, None) => unreachable!("Git sources have a repository"),
+        }
     }
 }
 
@@ -269,7 +436,7 @@ fn discover(path: &Path) -> Result<(gix::Repository, String)> {
         full.push(name);
     }
 
-    let repo = gix::discover(&start).map_err(|_| Error::NoRepository(path.to_path_buf()))?;
+    let repo = open_repository(&start).ok_or_else(|| Error::NoRepository(path.to_path_buf()))?;
     let workdir = repo
         .workdir()
         .ok_or_else(|| Error::NoRepository(path.to_path_buf()))?;
@@ -292,7 +459,51 @@ fn discover(path: &Path) -> Result<(gix::Repository, String)> {
     Ok((repo, parts.join("/")))
 }
 
-fn node_kind(kind: EntryKind) -> NodeKind {
+/// Repositories opened in this process, by canonical working tree.
+static REPOSITORIES: std::sync::Mutex<Vec<(PathBuf, ThreadSafeRepository)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Opens the repository that contains the canonical folder `start`.
+/// A repository opened before is reused, unless a nested repository is between it and `start`.
+fn open_repository(start: &Path) -> Option<gix::Repository> {
+    let mut cache = REPOSITORIES.lock().unwrap_or_else(|e| e.into_inner());
+    for (workdir, repo) in cache.iter() {
+        if start.starts_with(workdir) && !has_nested_repository(start, workdir) {
+            return Some(repo.to_thread_local());
+        }
+    }
+    let trust = gix::sec::trust::Mapping {
+        full: open_options(gix::sec::Trust::Full),
+        reduced: open_options(gix::sec::Trust::Reduced),
+    };
+    let repo = ThreadSafeRepository::discover_opts(start, Default::default(), trust)
+        .ok()?
+        .to_thread_local();
+    if let Some(workdir) = repo.workdir().and_then(|w| dunce::canonicalize(w).ok()) {
+        cache.push((workdir, repo.clone().into_sync()));
+    }
+    Some(repo)
+}
+
+/// The default gix options without Git's system configuration.
+/// On Windows gix starts `git --exec-path` to find that file, which takes about 25 ms.
+/// anydiff reads objects, trees and the index, and needs no setting from that file.
+fn open_options(level: gix::sec::Trust) -> gix::open::Options {
+    use gix::sec::trust::DefaultForLevel;
+    let mut options = gix::open::Options::default_for_level(level);
+    options.permissions.config.system = false;
+    options
+}
+
+/// True if a folder from `start` up to `workdir`, `workdir` excluded, has a `.git` entry.
+fn has_nested_repository(start: &Path, workdir: &Path) -> bool {
+    start
+        .ancestors()
+        .take_while(|dir| *dir != workdir)
+        .any(|dir| dir.join(".git").exists())
+}
+
+pub(crate) fn node_kind(kind: EntryKind) -> NodeKind {
     match kind {
         EntryKind::Tree => NodeKind::Dir,
         EntryKind::Blob | EntryKind::BlobExecutable => NodeKind::File,
@@ -307,58 +518,83 @@ fn read_blob(repo: &ThreadSafeRepository, id: ObjectId) -> Result<Vec<u8>> {
     Ok(blob.take_data())
 }
 
-fn list_disk(root: &Path) -> Result<Vec<Entry>> {
-    let walker = ignore::WalkBuilder::new(root)
+/// Scans a folder with one thread per CPU. The result is not sorted.
+fn list_disk(root: &Path) -> Result<Vec<(Entry, Option<fs::Metadata>)>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    ignore::WalkBuilder::new(root)
         .hidden(false)
         .filter_entry(|entry| entry.file_name() != ".git")
-        .build();
-    let mut entries = Vec::new();
-    for item in walker {
-        let item = item.map_err(|e| Error::Io {
-            path: root.to_path_buf(),
-            source: io::Error::other(e),
-        })?;
-        let Some(file_type) = item.file_type() else {
-            continue;
-        };
-        let kind = if file_type.is_symlink() {
-            NodeKind::Symlink
-        } else if file_type.is_file() {
-            NodeKind::File
-        } else {
-            continue;
-        };
-        let rel = item
-            .path()
-            .strip_prefix(root)
-            .expect("walked path is under root");
-        let mut parts = Vec::new();
-        for component in rel.components() {
-            parts.push(
-                component
-                    .as_os_str()
-                    .to_str()
-                    .ok_or_else(|| Error::NonUtf8Path(item.path().to_path_buf()))?,
-            );
-        }
-        entries.push(Entry {
-            path: parts.join("/"),
-            kind,
-            id: None,
+        .build_parallel()
+        .run(|| {
+            let sender = sender.clone();
+            Box::new(move |item| {
+                if let Some(result) = disk_entry(root, item) {
+                    let _ = sender.send(result);
+                }
+                ignore::WalkState::Continue
+            })
         });
+    drop(sender);
+    receiver.into_iter().collect()
+}
+
+fn disk_entry(
+    root: &Path,
+    item: std::result::Result<ignore::DirEntry, ignore::Error>,
+) -> Option<Result<(Entry, Option<fs::Metadata>)>> {
+    let item = match item {
+        Ok(item) => item,
+        Err(err) => {
+            return Some(Err(Error::Io {
+                path: root.to_path_buf(),
+                source: io::Error::other(err),
+            }));
+        }
+    };
+    let file_type = item.file_type()?;
+    let kind = if file_type.is_symlink() {
+        NodeKind::Symlink
+    } else if file_type.is_file() {
+        NodeKind::File
+    } else {
+        return None;
+    };
+    let rel = item
+        .path()
+        .strip_prefix(root)
+        .expect("walked path is under root");
+    let mut parts = Vec::new();
+    for component in rel.components() {
+        match component.as_os_str().to_str() {
+            Some(part) => parts.push(part),
+            None => return Some(Err(Error::NonUtf8Path(item.path().to_path_buf()))),
+        }
     }
-    Ok(entries)
+    let entry = Entry {
+        path: parts.join("/"),
+        kind,
+        id: None,
+    };
+    Some(Ok((entry, item.metadata().ok())))
 }
 
 fn list_tree(repo: &ThreadSafeRepository, tree_id: ObjectId) -> Result<Vec<Entry>> {
-    let repo = repo.to_thread_local();
+    tree_files(&repo.to_thread_local(), tree_id, "")
+}
+
+/// Every file under a tree, with `prefix` before each path.
+pub(crate) fn tree_files(
+    repo: &gix::Repository,
+    tree_id: ObjectId,
+    prefix: &str,
+) -> Result<Vec<Entry>> {
     let tree = repo.find_tree(tree_id).map_err(git_err)?;
     let records = tree.traverse().breadthfirst.files().map_err(git_err)?;
     Ok(records
         .into_iter()
         .filter(|record| !record.mode.is_tree())
         .map(|record| Entry {
-            path: record.filepath.to_str_lossy().into_owned(),
+            path: format!("{prefix}{}", record.filepath.to_str_lossy()),
             kind: node_kind(record.mode.kind()),
             id: Some(record.oid),
         })
@@ -394,6 +630,61 @@ fn list_index(repo: &ThreadSafeRepository, rel: &str) -> Result<Vec<Entry>> {
         .collect())
 }
 
-fn git_err(err: impl std::fmt::Display) -> Error {
+pub(crate) fn git_err(err: impl std::fmt::Display) -> Error {
     Error::Git(err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use anydiff_testutil::TestRepo;
+
+    use super::*;
+
+    fn set_old_mtime(path: &Path) {
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+    }
+
+    #[test]
+    fn index_stat_cache_gives_blob_id_of_unchanged_file() {
+        let repo = TestRepo::new();
+        repo.write("sub/a.txt", "a\n");
+        set_old_mtime(&repo.path().join("sub/a.txt"));
+        repo.commit("a");
+
+        let source = Source::open(&Locator::disk(repo.path().join("sub"))).unwrap();
+        let cache = source.index_stat_cache().unwrap();
+        let entry = &source.list().unwrap()[0];
+        let blob = repo.git(&["rev-parse", "HEAD:sub/a.txt"]);
+        assert_eq!(cache.blob_id(entry, None).unwrap().to_string(), blob);
+        let (entries, metadata) = source.list_with_metadata().unwrap();
+        assert!(metadata[0].is_some());
+        assert_eq!(
+            cache
+                .blob_id(&entries[0], metadata[0].as_ref())
+                .unwrap()
+                .to_string(),
+            blob
+        );
+
+        repo.write("sub/a.txt", "changed\n");
+        set_old_mtime(&repo.path().join("sub/a.txt"));
+        assert_eq!(cache.blob_id(entry, None), None);
+    }
+
+    #[test]
+    fn no_index_stat_cache_outside_a_repository() {
+        let dir = std::env::temp_dir().join(format!("anydiff-nocache-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = Source::open(&Locator::disk(&dir)).unwrap();
+        assert!(source.index_stat_cache().is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

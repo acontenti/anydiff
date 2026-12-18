@@ -1,0 +1,128 @@
+use std::io::{self, Write};
+
+use anydiff_core::{Comparison, Pair, Status};
+use serde_json::{Value, json};
+
+const RESET: &str = "\x1b[0m";
+const RED: &str = "\x1b[31m";
+const GREEN: &str = "\x1b[32m";
+const YELLOW: &str = "\x1b[33m";
+const CYAN: &str = "\x1b[36m";
+
+const STATUSES: [(Status, &str); 6] = [
+    (Status::Modified, "modified"),
+    (Status::Moved, "moved"),
+    (Status::MovedModified, "moved_modified"),
+    (Status::OnlyLeft, "only_left"),
+    (Status::OnlyRight, "only_right"),
+    (Status::Equal, "equal"),
+];
+
+fn status_name(status: Status) -> &'static str {
+    STATUSES.iter().find(|(s, _)| *s == status).unwrap().1
+}
+
+fn path(entry: &Option<anydiff_core::Entry>) -> Option<&str> {
+    entry.as_ref().map(|e| e.path.as_str())
+}
+
+/// One line per pair: a status letter, then the path, or `left -> right` for a moved file.
+/// With `all`, equal folders are listed as `=     path/ (N files)`.
+pub fn print_text(out: &mut impl Write, comparison: &Comparison, all: bool) -> io::Result<()> {
+    let mut lines: Vec<(&str, String)> = Vec::new();
+    if all {
+        for folder in &comparison.equal_folders {
+            let shown = if folder.path.is_empty() {
+                "."
+            } else {
+                &folder.path
+            };
+            lines.push((
+                &folder.path,
+                format!("=     {shown}/ ({} files)", folder.files),
+            ));
+        }
+    }
+    for pair in shown(comparison, all) {
+        let (code, color) = match pair.status {
+            Status::Equal => ("=".to_string(), ""),
+            Status::Modified => ("M".to_string(), YELLOW),
+            Status::Moved => ("R100".to_string(), CYAN),
+            Status::MovedModified => (format!("R{:03}", pair.similarity.unwrap_or(0)), CYAN),
+            Status::OnlyLeft => ("D".to_string(), RED),
+            Status::OnlyRight => ("A".to_string(), GREEN),
+        };
+        let reset = if color.is_empty() { "" } else { RESET };
+        let line = match (path(&pair.left), path(&pair.right)) {
+            (Some(l), Some(r)) if l != r => format!("{color}{code:<6}{l} -> {r}{reset}"),
+            _ => format!("{color}{code:<6}{}{reset}", pair.path()),
+        };
+        lines.push((pair.path(), line));
+    }
+    lines.sort_by(|a, b| a.0.cmp(b.0));
+    for (_, line) in lines {
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+/// Counts per status on stderr, and a note if similar content was not searched.
+pub fn print_summary(comparison: &Comparison) {
+    let counts: Vec<String> = STATUSES
+        .iter()
+        .map(|&(status, name)| (comparison.count(status), name))
+        .filter(|&(count, _)| count > 0)
+        .map(|(count, name)| format!("{count} {}", name.replace('_', " ")))
+        .collect();
+    if counts.is_empty() {
+        eprintln!("both folders are empty");
+    } else {
+        eprintln!("{}", counts.join(", "));
+    }
+    if comparison.similarity_skipped {
+        eprintln!(
+            "note: too many unpaired files to search for similar content. Moved files with changes are listed as D and A."
+        );
+    }
+}
+
+pub fn print_json(comparison: &Comparison, left: &str, right: &str, all: bool) -> io::Result<()> {
+    let summary: serde_json::Map<String, Value> = STATUSES
+        .iter()
+        .map(|&(status, name)| (name.to_string(), json!(comparison.count(status))))
+        .collect();
+    let pairs: Vec<Value> = shown(comparison, all)
+        .map(|pair| {
+            json!({
+                "status": status_name(pair.status),
+                "left": path(&pair.left),
+                "right": path(&pair.right),
+                "similarity": pair.similarity,
+            })
+        })
+        .collect();
+    let mut value = json!({
+        "left": left,
+        "right": right,
+        "summary": summary,
+        "similarity_skipped": comparison.similarity_skipped,
+        "pairs": pairs,
+    });
+    if all {
+        value["equal_folders"] = comparison
+            .equal_folders
+            .iter()
+            .map(|folder| json!({ "path": folder.path, "files": folder.files }))
+            .collect();
+    }
+    let mut out = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut out, &value)?;
+    writeln!(out)
+}
+
+fn shown(comparison: &Comparison, all: bool) -> impl Iterator<Item = &Pair> {
+    comparison
+        .pairs
+        .iter()
+        .filter(move |pair| all || pair.status != Status::Equal)
+}
