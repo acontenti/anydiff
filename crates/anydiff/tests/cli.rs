@@ -281,4 +281,19 @@ fn history_text_and_json() {
     assert_eq!(commit["changes"][0]["status"], "moved");
     assert_eq!(commit["changes"][0]["left"], "src/a.txt");
     assert_eq!(value["commits"].as_array().unwrap().len(), 1);
+    let root = std::path::PathBuf::from(value["root"].as_str().unwrap());
+    assert_eq!(
+        dunce::canonicalize(root).unwrap(),
+        dunce::canonicalize(repo.path()).unwrap()
+    );
+}
+
+#[test]
+fn open_detach_reports_a_missing_side_without_opening() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    let output = anydiff(&repo, &["open", "--detach", "a.txt", "missing.txt"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("missing.txt does not exist"));
+    assert_eq!(stdout(&output), "");
 }

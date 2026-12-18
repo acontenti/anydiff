@@ -74,7 +74,13 @@ enum Command {
         color: ColorWhen,
     },
     /// Open a window that compares two files or two folders. Returns when the window is closed.
-    Open { left: String, right: String },
+    Open {
+        left: String,
+        right: String,
+        /// Start the window as a separate process and return at once
+        #[arg(long)]
+        detach: bool,
+    },
     /// List the commits that changed a file or folder, newest first, and follow renames.
     ///
     /// A path on disk starts at HEAD. Paths in the output are relative to the repository root.
@@ -183,9 +189,21 @@ fn run(cli: Cli) -> Result<ExitCode> {
             }
             return Ok(ExitCode::from(u8::from(!comparison.is_equal())));
         }
-        Command::Open { left, right } => {
-            anydiff_app::run(Locator::parse(&left), Locator::parse(&right))
-                .map_err(anyhow::Error::msg)?;
+        Command::Open {
+            left,
+            right,
+            detach,
+        } => {
+            if detach {
+                // Open both sides here, so that errors reach the caller.
+                open(&left)?;
+                open(&right)?;
+                let child = detached_open(&left, &right)?;
+                println!("Opened the window in process {}", child.id());
+            } else {
+                anydiff_app::run(Locator::parse(&left), Locator::parse(&right))
+                    .map_err(anyhow::Error::msg)?;
+            }
         }
         Command::History {
             locator,
@@ -202,7 +220,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             };
             let entries = anydiff_core::history::history(&source, &options)?;
             if json {
-                print_history::print_json(&entries, &source.locator().to_string())?;
+                print_history::print_json(
+                    &entries,
+                    &source.locator().to_string(),
+                    source.repository_root().as_deref(),
+                )?;
             } else {
                 let mut out = anstream::AutoStream::new(io::stdout().lock(), color.choice());
                 print_history::print_text(&mut out, &entries)?;
@@ -218,6 +240,58 @@ impl ColorWhen {
             ColorWhen::Auto => anstream::ColorChoice::Auto,
             ColorWhen::Always => anstream::ColorChoice::Always,
             ColorWhen::Never => anstream::ColorChoice::Never,
+        }
+    }
+}
+
+/// Starts `anydiff open LEFT RIGHT` as a process that outlives this one and its terminal.
+fn detached_open(left: &str, right: &str) -> Result<std::process::Child> {
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(["open", left, right])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        stop_standard_handle_inheritance();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    Ok(command.spawn()?)
+}
+
+/// Marks the standard handles of this process as not inheritable.
+/// Without this the window process inherits the stdout pipe of a caller that captures the output,
+/// and the caller waits until the window closes.
+#[cfg(windows)]
+fn stop_standard_handle_inheritance() {
+    use std::ffi::c_void;
+    unsafe extern "system" {
+        fn GetStdHandle(std_handle: u32) -> *mut c_void;
+        fn SetHandleInformation(handle: *mut c_void, mask: u32, flags: u32) -> i32;
+    }
+    const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    const HANDLE_FLAG_INHERIT: u32 = 1;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: GetStdHandle has no preconditions. SetHandleInformation gets a handle that
+        // GetStdHandle returned and that is neither null nor INVALID_HANDLE_VALUE.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() && handle as isize != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
         }
     }
 }

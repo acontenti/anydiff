@@ -156,6 +156,20 @@ impl Source {
         }
     }
 
+    /// The working tree of the repository that contains the source. None outside a repository.
+    pub fn repository_root(&self) -> Option<PathBuf> {
+        match &self.origin {
+            Origin::Commit { repo, .. } | Origin::Index { repo, .. } => repo
+                .work_dir()
+                .map(|dir| dunce::canonicalize(dir).unwrap_or(dir.to_path_buf())),
+            Origin::Disk { path, .. } => {
+                let (repo, _) = discover(path).ok()?;
+                let dir = repo.workdir()?;
+                Some(dunce::canonicalize(dir).unwrap_or(dir.to_path_buf()))
+            }
+        }
+    }
+
     /// The repository, commit and path relative to the working tree of a source in a commit.
     pub(crate) fn commit_path(&self) -> Option<(&ThreadSafeRepository, ObjectId, &str)> {
         match &self.origin {

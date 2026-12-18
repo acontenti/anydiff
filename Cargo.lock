@@ -233,6 +233,7 @@ dependencies = [
  "anydiff-testutil",
  "anyhow",
  "clap",
+ "dunce",
  "serde_json",
 ]
 

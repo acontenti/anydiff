@@ -66,7 +66,7 @@ anydiff history -n 20 --json src@feature/x
 - A file follows its renames, with the same rules as `compare`. The list of commits is the same as `git log --follow`.
 - A folder lists the changed files of each commit. When the folder was renamed, it follows the old folder that most of its moved files come from.
 - A commit with the same content as one of its parents is skipped, and only that parent is followed, as in `git log`.
-- `-n N` stops after N commits. `--no-follow` stops at a rename. `--json` prints JSON.
+- `-n N` stops after N commits. `--no-follow` stops at a rename. `--json` prints JSON with `root`, the working tree that all paths are relative to.
 
 ## Window
 
@@ -102,6 +102,14 @@ Folders:
 - Folders come first, then files. Each changed file has the status letter of `compare`.
 - Checkboxes filter by status. Equal files and folders are hidden by default.
 - Double-click a file, or select it with the arrow keys and press Enter, to compare it. Esc goes back to the tree.
+
+## Install
+
+```
+cargo install --path crates/anydiff
+```
+
+`anydiff open --detach A B` starts the window as a separate process and returns at once. It checks both locators first, so errors reach the caller.
 
 ## Build and test
 

@@ -29,7 +29,12 @@ pub fn print_text(out: &mut impl Write, entries: &[HistoryEntry]) -> io::Result<
     Ok(())
 }
 
-pub fn print_json(entries: &[HistoryEntry], locator: &str) -> io::Result<()> {
+/// `root` is the working tree that all paths are relative to.
+pub fn print_json(
+    entries: &[HistoryEntry],
+    locator: &str,
+    root: Option<&std::path::Path>,
+) -> io::Result<()> {
     let commits: Vec<Value> = entries
         .iter()
         .map(|entry| {
@@ -46,7 +51,11 @@ pub fn print_json(entries: &[HistoryEntry], locator: &str) -> io::Result<()> {
             })
         })
         .collect();
-    let value = json!({ "locator": locator, "commits": commits });
+    let value = json!({
+        "locator": locator,
+        "root": root.map(|r| r.display().to_string()),
+        "commits": commits,
+    });
     let mut out = io::stdout().lock();
     serde_json::to_writer_pretty(&mut out, &value)?;
     writeln!(out)

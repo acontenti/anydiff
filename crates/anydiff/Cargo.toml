@@ -16,3 +16,4 @@ serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
 [dev-dependencies]
 anydiff-testutil = { path = "../anydiff-testutil" }
+dunce = "1.0.5"
