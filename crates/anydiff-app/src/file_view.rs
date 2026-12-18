@@ -51,7 +51,10 @@ const OVERVIEW_WIDTH: f32 = 14.0;
 /// Height of the horizontal scroll bars.
 const SCROLL_BAR_HEIGHT: f32 = 10.0;
 /// Width of the band between the two panes.
-const MIDDLE_WIDTH: f32 = 48.0;
+const MIDDLE_WIDTH: f32 = 64.0;
+/// Width of the straight part of each band next to each pane, which holds the copy buttons.
+/// Blocks of one side never overlap, so no other band crosses a button there.
+const BAND_FLAT: f32 = 20.0;
 /// Space between the line numbers and the text.
 const GUTTER_PADDING: f32 = 8.0;
 const FONT_SIZE: f32 = 13.0;
@@ -1351,7 +1354,6 @@ impl FileView {
         let y = |side: Side, line: u32| {
             rect.top() + (line as f32 - self.offsets[index(side)]) * geometry.line_height
         };
-        const STEPS: usize = 32;
         for h in 0..self.blocks.hunks.len() {
             let (left, right) = &self.blocks.hunks[h];
             let ppp = painter.pixels_per_point();
@@ -1370,23 +1372,14 @@ impl FileView {
             let kind = self.blocks.kind(h);
             let fill = palette.block(kind);
             let edge = Stroke::new(1.0, palette.word(kind));
-            let point = |t: f32, from: f32, to: f32| {
-                let s = t * t * (3.0 - 2.0 * t);
-                pos2(rect.left() + t * rect.width(), from + s * (to - from))
-            };
-            let mut top_edge = Vec::with_capacity(STEPS + 1);
-            let mut bottom_edge = Vec::with_capacity(STEPS + 1);
-            for step in 0..=STEPS {
-                let t = step as f32 / STEPS as f32;
-                top_edge.push(point(t, lt, rt));
-                bottom_edge.push(point(t, lb, rb));
-            }
+            let top_edge: Vec<_> = band_curve(rect, lt, rt).collect();
+            let bottom_edge: Vec<_> = band_curve(rect, lb, rb).collect();
             let mut mesh = egui::Mesh::default();
             for (top, bottom) in top_edge.iter().zip(&bottom_edge) {
                 mesh.colored_vertex(*top, fill);
                 mesh.colored_vertex(*bottom, fill);
             }
-            for step in 0..STEPS as u32 {
+            for step in 0..top_edge.len() as u32 - 1 {
                 let i = step * 2;
                 mesh.add_triangle(i, i + 1, i + 2);
                 mesh.add_triangle(i + 1, i + 3, i + 2);
@@ -1425,14 +1418,7 @@ impl FileView {
             snap(y(Side::Right, right.start)),
             snap(y(Side::Right, right.end)),
         );
-        const STEPS: usize = 32;
-        let curve = |from: f32, to: f32| {
-            (0..=STEPS).map(move |step| {
-                let t = step as f32 / STEPS as f32;
-                let s = t * t * (3.0 - 2.0 * t);
-                pos2(middle.left() + t * middle.width(), from + s * (to - from))
-            })
-        };
+        let curve = |from: f32, to: f32| band_curve(middle, from, to);
         let (x_left, x_right) = (snap(left_pane.left() + 1.0), snap(right_pane.right() - 1.0));
         let mut points = vec![pos2(x_left, left_top)];
         points.extend(curve(left_top, right_top));
@@ -1741,6 +1727,21 @@ impl FileView {
 
 /// Moves a horizontal line to where egui draws line segments: on the pixel grid,
 /// so that a line of `width` points covers whole pixels and stays sharp.
+/// Points of one edge of a band from `from` on the left to `to` on the right of `rect`:
+/// straight next to each pane, and an S curve in between.
+fn band_curve(rect: Rect, from: f32, to: f32) -> impl Iterator<Item = egui::Pos2> {
+    const STEPS: usize = 32;
+    let (start, end) = (rect.left() + BAND_FLAT, rect.right() - BAND_FLAT);
+    let curve = (0..=STEPS).map(move |step| {
+        let t = step as f32 / STEPS as f32;
+        let s = t * t * (3.0 - 2.0 * t);
+        pos2(start + t * (end - start), from + s * (to - from))
+    });
+    std::iter::once(pos2(rect.left(), from))
+        .chain(curve)
+        .chain(std::iter::once(pos2(rect.right(), to)))
+}
+
 fn snap_line(y: f32, width: f32, pixels_per_point: f32) -> f32 {
     use egui::emath::GuiRounding;
     let pixels = (width * pixels_per_point).round() as i64;

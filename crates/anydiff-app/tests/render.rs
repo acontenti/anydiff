@@ -425,3 +425,51 @@ fn current_change_is_outlined() {
     );
     save(&mut harness, "current_change_curve");
 }
+
+/// Many small changes next to a long removed block, so the two sides are far apart and the bands are steep.
+#[test]
+fn steep_bands() {
+    let left: String = (0..120)
+        .map(|i| match i {
+            3 | 6 | 9 | 12 | 50 | 53 | 56 | 60 | 61 | 66 => format!("old line {i}\n"),
+            _ => format!("line {i}\n"),
+        })
+        .collect();
+    let right: String = (0..120)
+        .filter(|i| !(16..44).contains(i))
+        .map(|i| match i {
+            3 | 6 | 9 | 12 | 50 | 53 | 56 | 60 | 61 | 66 => format!("new line {i}\n"),
+            _ => format!("line {i}\n"),
+        })
+        .collect();
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("old.txt", &left).write("new.txt", &right);
+    let disk = |rel: &str| {
+        let path = repo.path().join(rel);
+        FileInput {
+            label: rel.to_string(),
+            path: rel.into(),
+            revision: None,
+            content: Some(decode(std::fs::read(&path).unwrap())),
+            disk_path: Some(path),
+        }
+    };
+    let app = App::from_loaded(Loaded::Files(disk("old.txt"), disk("new.txt")));
+    let mut harness = Harness::builder()
+        .with_size([900.0, 560.0])
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    harness.run();
+    for _ in 0..4 {
+        harness.key_press(egui::Key::F7);
+        harness.run();
+    }
+    harness.key_press(egui::Key::F7);
+    harness.run();
+    for _ in 0..10 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.run();
+    save(&mut harness, "steep_bands");
+}
