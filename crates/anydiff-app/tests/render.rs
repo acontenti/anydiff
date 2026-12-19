@@ -554,6 +554,11 @@ fn merge_window() {
     assert_eq!(view.result_text(), base);
     assert_eq!(view.apply_non_conflicting(), 2);
     assert!(!view.result_text().contains("a + 1"));
+    // The syntax colors of the result follow its new lines.
+    for _ in 0..10 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
     harness.run();
     save(&mut harness, "merge_applied");
     let view = harness.state_mut().file_view().unwrap();

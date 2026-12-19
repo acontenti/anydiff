@@ -208,7 +208,17 @@ impl Pane {
         let current = self.highlight.as_ref().map(|(v, d, _)| (*v, *d));
         if current != Some((version, dark)) {
             let theme_changed = current.is_some_and(|(_, d)| d != dark);
-            if current.is_none() || theme_changed || self.changed_at.elapsed() >= HIGHLIGHT_DELAY {
+            // Colors of another count of lines would land on the wrong lines: no waiting then,
+            // as after the buttons that copy blocks, or after undo.
+            let lines_moved = self
+                .styles
+                .as_ref()
+                .is_some_and(|styles| styles.len() != self.editor.lines().len());
+            if current.is_none()
+                || theme_changed
+                || lines_moved
+                || self.changed_at.elapsed() >= HIGHLIGHT_DELAY
+            {
                 let highlight = Highlight::start(
                     self.editor.text().to_string(),
                     &self.path,
