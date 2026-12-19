@@ -167,6 +167,8 @@ pub struct FolderView {
     pub writable: [bool; 2],
     /// Which sides are folders on disk, whose files can be opened.
     pub on_disk: [bool; 2],
+    /// The folders on disk of the sides, for the full paths of their files.
+    roots: [Option<std::path::PathBuf>; 2],
     /// A copy or delete that the user asked for. The app asks to confirm it and does it.
     pub action_request: Option<FolderAction>,
     /// Scroll the panel of files to the selected row in the next frame.
@@ -201,6 +203,7 @@ impl FolderView {
             refresh_request: false,
             writable: [false; 2],
             on_disk: [false; 2],
+            roots: [None, None],
             action_request: None,
             scroll_to_selected: false,
         };
@@ -290,6 +293,12 @@ impl FolderView {
             Some(Row::Pair { index, .. }) => Some(*index),
             _ => None,
         }
+    }
+
+    /// The folders on disk of the left and right side, where they are on disk.
+    pub fn set_roots(&mut self, roots: [Option<&std::path::Path>; 2]) {
+        self.on_disk = roots.map(|root| root.is_some());
+        self.roots = roots.map(|root| root.map(std::path::Path::to_path_buf));
     }
 
     /// Selects the row of a pair, opening the folders above it. With `reveal`, the panel of
@@ -635,6 +644,33 @@ impl FolderView {
                     .filter(|_| has(side) || matches!(row, Row::EqualFolder { .. })),
             }
         };
+        // Copying a path: relative to the compared folders, or the full path on a side on disk.
+        let relative = path_on(1).or_else(|| path_on(0));
+        if let Some(relative) = relative.filter(|path| !path.is_empty()) {
+            if ui
+                .button(format!("{}  Copy the relative path", icon::COPY))
+                .clicked()
+            {
+                ui.ctx().copy_text(relative.clone());
+                ui.close();
+            }
+            for (side, name) in SIDE_NAMES.into_iter().enumerate() {
+                let full = self.roots[side]
+                    .as_ref()
+                    .zip(path_on(side))
+                    .map(|(root, path)| root.join(path).display().to_string());
+                if let Some(full) = full
+                    && ui
+                        .button(format!("{}  Copy the {name} path", icon::COPY))
+                        .on_hover_text(&full)
+                        .clicked()
+                {
+                    ui.ctx().copy_text(full);
+                    ui.close();
+                }
+            }
+            ui.separator();
+        }
         for (side, name) in SIDE_NAMES.into_iter().enumerate() {
             let path = path_on(side).filter(|_| self.on_disk[side]);
             if matches!(row, Row::Pair { .. })

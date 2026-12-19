@@ -434,6 +434,8 @@ pub struct FileView {
     /// A side whose file the user asked to replace: 0 for the left, 1 for the right.
     /// The app takes it.
     pub change_request: Option<usize>,
+    /// The change under the right click that opened the menu of the text, if any.
+    menu_change: Option<usize>,
     /// Pane and position of the cursor in the last frame, and when it got there.
     /// The cursor is shown without blinking for a moment after it moves.
     cursor_seen: (usize, usize, f64),
@@ -533,6 +535,7 @@ impl FileView {
             collapse: true,
             display: Display::default(),
             align_sides: false,
+            menu_change: None,
             auto_wrap,
             unfolded: std::collections::HashSet::new(),
             hunk_rows: Vec::new(),
@@ -2139,6 +2142,7 @@ impl FileView {
             .map(|pane| pane.styles(ui.ctx(), dark))
             .collect();
         self.handle_mouse(ui, &response, &geometry, &font);
+        self.text_menu(ui, &response, &geometry, &font);
         self.handle_scroll(ui, &response, &geometry);
         let edited = if response.has_focus() {
             self.handle_keys(ui, &geometry)
@@ -2280,8 +2284,23 @@ impl FileView {
             let name = ui
                 .add(egui::Label::new(RichText::new(name).strong()).sense(egui::Sense::click()))
                 .on_hover_text(&pane.label);
-            if let Some(path) = &on_disk {
-                name.context_menu(|ui| {
+            // The path of the side: the file on disk, or where it is in the folder of the repository.
+            let full_path = on_disk
+                .clone()
+                .unwrap_or_else(|| pane.path.clone())
+                .display()
+                .to_string();
+            name.context_menu(|ui| {
+                if ui
+                    .button(format!("{}  Copy path", icon::COPY))
+                    .on_hover_text(&full_path)
+                    .clicked()
+                {
+                    ui.ctx().copy_text(full_path.clone());
+                    ui.close();
+                }
+                if let Some(path) = &on_disk {
+                    ui.separator();
                     if ui
                         .button(format!(
                             "{}  Open with the default app",
@@ -2299,8 +2318,8 @@ impl FileView {
                         external = Some((path.clone(), true));
                         ui.close();
                     }
-                });
-            }
+                }
+            });
             change = self.merge.is_none()
                 && ui
                     .add(egui::Button::new(icon::FOLDER_OPEN).frame(false))
@@ -2464,6 +2483,71 @@ impl FileView {
         } else if response.dragged() && self.active == side {
             let pos = self.hit(ui, side, geometry, font, point);
             self.panes[side].editor.click(pos, true);
+        }
+    }
+
+    /// The menu of a right click on the text: copy the selection, or the lines of the change
+    /// under the click on each side.
+    fn text_menu(
+        &mut self,
+        ui: &Ui,
+        response: &egui::Response,
+        geometry: &Geometry,
+        font: &FontId,
+    ) {
+        use egui_phosphor::regular as icon;
+        if response.secondary_clicked()
+            && let Some(point) = response.interact_pointer_pos()
+        {
+            self.menu_change = (0..self.panes.len())
+                .find(|&s| geometry.panes[s].contains(point))
+                .and_then(|side| {
+                    let pos = self.hit(ui, side, geometry, font, point);
+                    let line = self.panes[side].editor.line_of(pos);
+                    self.block_at(side, line as u32).map(|(hunk, _)| hunk)
+                });
+        }
+        let names: &[&str] = if self.merge.is_some() {
+            &["left", "result", "right"]
+        } else {
+            &["left", "right"]
+        };
+        let mut copied = None;
+        response.context_menu(|ui| {
+            let selected = self.panes[self.active].editor.selected_text();
+            if ui
+                .add_enabled(
+                    !selected.is_empty(),
+                    egui::Button::new(format!("{}  Copy", icon::COPY)),
+                )
+                .clicked()
+            {
+                copied = Some(selected.to_string());
+                ui.close();
+            }
+            if let Some(hunk) = self.menu_change.filter(|&h| h < self.changes()) {
+                ui.separator();
+                for (pane, name) in names.iter().enumerate() {
+                    let lines = self.range_in(pane, hunk);
+                    let text = self.panes[pane].editor.lines_text(lines.clone());
+                    let count = lines.len();
+                    let label = match count {
+                        0 => format!("{}  No {name} lines here", icon::COPY),
+                        1 => format!("{}  Copy the {name} line", icon::COPY),
+                        n => format!("{}  Copy the {n} {name} lines", icon::COPY),
+                    };
+                    if ui
+                        .add_enabled(count > 0, egui::Button::new(label))
+                        .clicked()
+                    {
+                        copied = Some(text.to_string());
+                        ui.close();
+                    }
+                }
+            }
+        });
+        if let Some(text) = copied {
+            ui.ctx().copy_text(text);
         }
     }
 

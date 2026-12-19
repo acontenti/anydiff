@@ -160,6 +160,7 @@ Editing:
 - A side that is a file on disk can be edited. A side from Git is read-only. A file that exists only on the other side can be written, and saving creates it.
 - Arrows, Home, End, Page Up and Page Down move the cursor. Ctrl moves by word or to the start and end of the file, and Shift selects.
 - Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes, and Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A work as usual. Double-click selects a word, triple-click a line.
+- A right click on the text opens a menu that copies the selection, or the lines of the change under the click on each side: left, right, and in a merge the result.
 - Enter inserts the line break that the file uses most.
 - The `>>` and `<<` buttons between the sides replace a block of the side that can be edited with the block of the other side. Ctrl+click inserts the block after it instead.
 - The comparison is updated while you type. Texts larger than 256 KB are compared on a background thread.
@@ -183,6 +184,7 @@ Folders:
 - F5, or the button with a round arrow, compares the folders again, with the same filters, collapsed folders and selection.
 - The menu of a row, with a right click, copies its file, or the changed files of its folder, to the other side, or deletes them on one side. It works on sides that are folders on disk. A copy replaces the file it is paired with, also when it was moved. Each action asks first, the files are deleted for good, not moved to the trash, and the folders are compared again after it.
 - The same menu opens the file of a side with the default app of the system, or shows the file or folder in the file manager. A right click on the file name above a file comparison does the same. Both work for files on disk.
+- The menu of a row also copies its path relative to the compared folders, or its full path on a side on disk. The menu of the file name above a file comparison copies its path, also for a file from Git.
 
 ## Install
 

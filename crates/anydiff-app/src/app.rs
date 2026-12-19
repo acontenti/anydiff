@@ -442,7 +442,7 @@ impl Session {
                 );
                 view.adopt_state(&folders.view);
                 view.writable = [on_disk(&left), on_disk(&right)];
-                view.on_disk = [left.disk_path().is_some(), right.disk_path().is_some()];
+                view.set_roots([left.disk_path(), right.disk_path()]);
                 **folders = Folders { view, left, right };
             }
             return;
@@ -1738,7 +1738,7 @@ fn screen_for(
                             comparison,
                         );
                         view.writable = [on_disk(&left), on_disk(&right)];
-                        view.on_disk = [left.disk_path().is_some(), right.disk_path().is_some()];
+                        view.set_roots([left.disk_path(), right.disk_path()]);
                         view
                     },
                     left,

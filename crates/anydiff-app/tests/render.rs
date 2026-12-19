@@ -1844,3 +1844,112 @@ fn a_very_long_line_wraps_by_itself() {
         (1, column)
     );
 }
+
+/// Clicks a button and returns the text that the frame copied to the clipboard.
+fn copied_by(harness: &mut Harness<'_, App>, label: &str) -> Option<String> {
+    harness.get_by_label(label).click();
+    harness.step();
+    let copied =
+        harness
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            });
+    harness.run();
+    copied
+}
+
+#[test]
+fn paths_are_copied_from_the_menus() {
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/src/one.rs", "1\n")
+        .write("b/src/one.rs", "2\n");
+    let dir = |name: &str| repo.path().join(name);
+    let mut harness = start_harness(App::start(), [900.0, 420.0]);
+    open_from_start(
+        &mut harness,
+        &dir("a").display().to_string(),
+        &dir("b").display().to_string(),
+    );
+    row_menu(&mut harness, "src/one.rs");
+    let relative = format!("{}  Copy the relative path", icon::COPY);
+    assert_eq!(
+        copied_by(&mut harness, &relative).as_deref(),
+        Some("src/one.rs")
+    );
+    row_menu(&mut harness, "src/one.rs");
+    let right = format!("{}  Copy the right path", icon::COPY);
+    let expected = dir("b").join("src/one.rs").display().to_string();
+    assert_eq!(copied_by(&mut harness, &right), Some(expected.clone()));
+
+    // The name of an open file has the same in its menu.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().shows_file());
+    let names: Vec<_> = harness.query_all_by_label("one.rs").collect();
+    let center = names[names.len() - 1].rect().center();
+    harness.hover_at(center);
+    harness.run();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.run();
+    let copy = format!("{}  Copy path", icon::COPY);
+    assert_eq!(copied_by(&mut harness, &copy), Some(expected));
+}
+
+/// Right clicks at a point of the window.
+fn right_click(harness: &mut Harness<'_, App>, pos: egui::Pos2) {
+    harness.hover_at(pos);
+    harness.run();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.run();
+}
+
+#[test]
+fn the_lines_of_a_change_are_copied_from_its_menu() {
+    use egui_phosphor::regular as icon;
+    let left = "same\nold one\nold two\nsame again\n";
+    let right = "same\nnew one\nsame again\n";
+    let app = App::from_loaded(Loaded::Files(input("a.txt", left), input("b.txt", right)));
+    let mut harness = start_harness(app, [1000.0, 400.0]);
+    harness.run();
+    save(&mut harness, "block_menu_before");
+    right_click(&mut harness, egui::pos2(200.0, 130.0));
+    save(&mut harness, "block_menu");
+    let copy_left = format!("{}  Copy the 2 left lines", icon::COPY);
+    assert_eq!(
+        copied_by(&mut harness, &copy_left).as_deref(),
+        Some("old one\nold two\n")
+    );
+    right_click(&mut harness, egui::pos2(700.0, 130.0));
+    let copy_right = format!("{}  Copy the right line", icon::COPY);
+    assert_eq!(
+        copied_by(&mut harness, &copy_right).as_deref(),
+        Some("new one\n")
+    );
+    // Outside a change, the menu has only Copy, off without a selection.
+    right_click(&mut harness, egui::pos2(200.0, 112.0));
+    assert!(harness.query_by_label(&copy_left).is_none());
+}
