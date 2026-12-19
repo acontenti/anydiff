@@ -57,6 +57,7 @@ fn input(label: &str, text: &str) -> FileInput {
 fn render(app: App, size: [f32; 2], name: &str, setup: impl Fn(&mut Harness<'_, App>)) {
     let mut harness = Harness::builder()
         .with_size(size)
+        .with_max_steps(64)
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     for _ in 0..20 {
@@ -153,6 +154,7 @@ fn folder_view_and_open_file() {
     );
     let mut harness = Harness::builder()
         .with_size([800.0, 300.0])
+        .with_max_steps(64)
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     harness.run();
@@ -235,6 +237,7 @@ fn edit_save_undo_and_find() {
     let app = App::from_loaded(Loaded::Files(input(&left, false), input(&right, true)));
     let mut harness = Harness::builder()
         .with_size([1000.0, 420.0])
+        .with_max_steps(64)
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     harness.run();
@@ -305,6 +308,7 @@ fn unsaved_edits_ask_before_going_back() {
     })));
     let mut harness = Harness::builder()
         .with_size([900.0, 400.0])
+        .with_max_steps(64)
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     harness.run();
@@ -399,6 +403,7 @@ fn current_change_is_outlined() {
     ));
     let mut harness = Harness::builder()
         .with_size([1100.0, 460.0])
+        .with_max_steps(64)
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     harness.run();
@@ -461,6 +466,7 @@ fn steep_bands() {
     let app = App::from_loaded(Loaded::Files(disk("old.txt"), disk("new.txt")));
     let mut harness = Harness::builder()
         .with_size([900.0, 560.0])
+        .with_max_steps(64)
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     harness.run();
@@ -489,6 +495,7 @@ fn equal_folder_expands_to_its_files() {
     assert_eq!(view.visible_paths()[0], "docs/");
     let mut harness = Harness::builder()
         .with_size([800.0, 360.0])
+        .with_max_steps(64)
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     harness.run();
@@ -523,6 +530,7 @@ fn merge_window() {
     })));
     let mut harness = Harness::builder()
         .with_size([1300.0, 420.0])
+        .with_max_steps(64)
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     for _ in 0..20 {
@@ -571,6 +579,7 @@ fn wait_until_loaded(harness: &mut Harness<'_, App>) {
 fn start_harness(app: App, size: [f32; 2]) -> Harness<'static, App> {
     let mut harness = Harness::builder()
         .with_size(size)
+        .with_max_steps(64)
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     harness.run();
@@ -702,7 +711,8 @@ fn drop_files(harness: &mut Harness<'_, App>, paths: &[std::path::PathBuf]) {
         .collect();
     harness.step();
     harness.input_mut().dropped_files.clear();
-    harness.run();
+    // A drop can start loading a comparison, whose spinner keeps repainting: no `run` here.
+    harness.step();
 }
 
 #[test]
@@ -854,4 +864,81 @@ fn go_to_line() {
     harness.key_press(egui::Key::Enter);
     harness.run();
     assert_eq!(harness.state_mut().file_view().unwrap().cursor_line(), 299);
+}
+
+/// Opens a comparison through the start screen.
+fn open_from_start(harness: &mut Harness<'_, App>, left: &str, right: &str) {
+    let start = harness
+        .state_mut()
+        .start_screen()
+        .expect("the start screen");
+    start.left = left.to_string();
+    start.right = right.to_string();
+    harness.run();
+    harness
+        .get_by_label(&format!(
+            "{}  Compare",
+            egui_phosphor::regular::ARROWS_LEFT_RIGHT
+        ))
+        .click();
+    wait_until_loaded(harness);
+}
+
+#[test]
+fn history_panel_compares_each_commit_with_its_parent() {
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    let lines: String = (1..=12).map(|i| format!("line {i}\n")).collect();
+    repo.write("a.txt", &lines);
+    let added = repo.commit("Add a");
+    repo.write("a.txt", &lines.replace("line 3\n", "line three\n"));
+    let modified = repo.commit("Spell out three");
+    repo.rename("a.txt", "b.txt");
+    repo.write(
+        "b.txt",
+        &(lines.replace("line 3\n", "line three\n") + "line 13\n"),
+    );
+    let renamed = repo.commit("Rename to b");
+    repo.write("b.txt", "local\n");
+    let b = repo.path().join("b.txt").display().to_string();
+
+    let mut harness = start_harness(App::start(), [1300.0, 460.0]);
+    open_from_start(&mut harness, &format!("{b}@HEAD"), &b);
+    harness.get_by_label(icon::CLOCK_COUNTER_CLOCKWISE).click();
+    for _ in 0..250 {
+        harness.step();
+        if !harness.state_mut().history().unwrap().is_loading() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.run();
+    let panel = harness.state_mut().history().unwrap();
+    assert!(panel.error.is_none(), "{:?}", panel.error);
+    assert_eq!(panel.entries.len(), 3);
+
+    harness.get_by_label_contains("Rename to b").click();
+    wait_until_loaded(&mut harness);
+    let a = repo.path().join("a.txt").display().to_string();
+    assert_eq!(
+        labels(&mut harness),
+        format!("{a}@{}  vs  {b}@{}", &modified[..12], &renamed[..12])
+    );
+    save(&mut harness, "history");
+    // The comparisons of the history are not recent comparisons.
+    assert_eq!(harness.state().recents().len(), 1);
+
+    // The commit that added the file is compared with no file.
+    harness.get_by_label_contains("Add a").click();
+    wait_until_loaded(&mut harness);
+    assert!(harness.state().message().is_none());
+    assert_eq!(
+        labels(&mut harness),
+        format!("{a}@{}^  vs  {a}@{}", &added[..12], &added[..12])
+    );
+    save(&mut harness, "history_added");
+
+    harness.get_by_label(icon::CLOCK_COUNTER_CLOCKWISE).click();
+    harness.run();
+    assert!(harness.state_mut().history().is_none());
 }

@@ -10,6 +10,7 @@ use egui::{Key, Ui};
 
 use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
+use crate::history_panel::{HistoryPanel, PanelAction};
 use crate::pane::FileInput;
 use crate::settings::{STORAGE_KEY, Settings};
 use crate::start::{Recents, StartScreen};
@@ -66,6 +67,10 @@ struct Request {
     output: Option<PathBuf>,
     /// Two files to show over the folder comparison, which stays.
     over_folders: bool,
+    /// A file that does not exist is an empty side, as before a commit that added it.
+    missing_ok: bool,
+    /// Add the comparison to the recent list.
+    remember: bool,
 }
 
 /// A comparison that loads on a background thread.
@@ -116,6 +121,8 @@ pub struct App {
     change: Option<ChangeSide>,
     /// A file dropped on a comparison, waiting for the side it replaces.
     dropped: Option<PathBuf>,
+    /// The commits of a file, at the right of the window.
+    history: Option<HistoryPanel>,
     /// Theme and zoom of the last frame, for the preferences.
     theme: egui::ThemePreference,
     zoom: f32,
@@ -140,6 +147,7 @@ impl App {
             file_sides: None,
             change: None,
             dropped: None,
+            history: None,
             theme: egui::ThemePreference::System,
             zoom: 1.0,
         }
@@ -153,6 +161,8 @@ impl App {
                 sides: vec![left, right],
                 output: None,
                 over_folders: false,
+                missing_ok: false,
+                remember: true,
             },
             ctx,
         );
@@ -173,6 +183,8 @@ impl App {
                 sides: sides.to_vec(),
                 output: Some(output),
                 over_folders: false,
+                missing_ok: false,
+                remember: true,
             },
             ctx,
         );
@@ -303,7 +315,7 @@ impl App {
         let job = request.clone();
         std::thread::spawn(move || {
             let result = match job.sides.as_slice() {
-                [left, right] => load(left, right),
+                [left, right] => load(left, right, job.missing_ok),
                 [left, base, right] => load_merge(
                     &[left.clone(), base.clone(), right.clone()],
                     job.output,
@@ -359,7 +371,9 @@ impl App {
             }
         } else {
             self.screen = screen_for(loaded, self.options, self.mode);
-            self.recents.add(&request.sides);
+            if request.remember {
+                self.recents.add(&request.sides);
+            }
             self.sides = request.sides;
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(&self.sides)));
         }
@@ -378,6 +392,7 @@ impl App {
         self.screen = Screen::Start(StartScreen::with_sides(&sides));
         self.sides.clear();
         self.file_sides = None;
+        self.history = None;
         self.message = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Title("anydiff".into()));
     }
@@ -413,6 +428,8 @@ impl App {
                     sides: vec![right, left],
                     output: None,
                     over_folders,
+                    missing_ok: false,
+                    remember: true,
                 },
                 ctx,
             );
@@ -428,6 +445,8 @@ impl App {
                     sides: sides.to_vec(),
                     output: None,
                     over_folders,
+                    missing_ok: false,
+                    remember: true,
                 },
                 ctx,
             );
@@ -474,6 +493,12 @@ impl App {
             TitleAction::None => {}
             TitleAction::Back => self.back(),
             TitleAction::Swap => self.swap(&ctx),
+            TitleAction::History => {
+                self.history = match (&self.history, &self.file_sides) {
+                    (None, Some([_, right])) => Some(HistoryPanel::load(right.clone(), &ctx)),
+                    _ => None,
+                };
+            }
             TitleAction::Start => {
                 if self.has_unsaved_edits() {
                     self.pending = Some(Pending::Start);
@@ -482,6 +507,7 @@ impl App {
                 }
             }
         }
+        self.history_panel(ui, &ctx);
         let mut open = None;
         let mut change = None;
         let mut go_back = false;
@@ -555,6 +581,50 @@ impl App {
         window::resize_edges(ui, window);
     }
 
+    /// Draws the history panel, and opens the commit that the user clicked.
+    fn history_panel(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let Some(panel) = &mut self.history else {
+            return;
+        };
+        panel.poll();
+        let action = egui::Panel::right("anydiff history")
+            .resizable(true)
+            .default_size(340.0)
+            .size_range(220.0..=800.0)
+            .show(ui, |ui| panel.show(ui))
+            .inner;
+        match action {
+            PanelAction::None => {}
+            PanelAction::Close => self.history = None,
+            PanelAction::Open(index) => {
+                if let Some(sides) = panel.sides(index) {
+                    let over_folders = matches!(
+                        self.screen,
+                        Screen::Ready {
+                            folders: Some(_),
+                            ..
+                        }
+                    );
+                    self.request(
+                        Request {
+                            sides: sides.to_vec(),
+                            output: None,
+                            over_folders,
+                            missing_ok: true,
+                            remember: false,
+                        },
+                        ctx,
+                    );
+                }
+            }
+        }
+    }
+
+    /// The history panel, if it is open.
+    pub fn history(&mut self) -> Option<&mut HistoryPanel> {
+        self.history.as_mut()
+    }
+
     /// Ctrl+Plus and Ctrl+Minus make the text larger and smaller, Ctrl+0 sets the normal size.
     fn zoom_keys(&mut self, ctx: &egui::Context) {
         use egui::Modifiers;
@@ -612,6 +682,8 @@ impl App {
                 sides,
                 output: None,
                 over_folders: false,
+                missing_ok: false,
+                remember: true,
             },
             ctx,
         );
@@ -648,6 +720,8 @@ impl App {
                             sides,
                             output: None,
                             over_folders: false,
+                            missing_ok: false,
+                            remember: true,
                         },
                         ctx,
                     );
@@ -753,6 +827,8 @@ impl App {
         // A window that a merge tool waits for stays on its merge.
         let free = self.merge_outcome.is_none();
         let can_swap = free && self.loading.is_none() && self.shown_sides().is_some();
+        let can_list = free && (self.file_sides.is_some() || self.history.is_some());
+        let listing = self.history.is_some();
         let on_start = !free || matches!(self.screen, Screen::Start(_));
         egui::Panel::top("anydiff title bar")
             .exact_size(window::TITLE_BAR_HEIGHT)
@@ -781,6 +857,14 @@ impl App {
                             .clicked()
                     {
                         action = TitleAction::Start;
+                    }
+                    if can_list
+                        && ui
+                            .selectable_label(listing, icon::CLOCK_COUNTER_CLOCKWISE)
+                            .on_hover_text("History of the right file")
+                            .clicked()
+                    {
+                        action = TitleAction::History;
                     }
                     if can_swap
                         && ui
@@ -904,6 +988,7 @@ enum TitleAction {
     Back,
     Swap,
     Start,
+    History,
 }
 
 /// The title of the window for the sides of a comparison.
@@ -976,7 +1061,34 @@ fn screen_for(loaded: Loaded, options: DiffOptions, mode: ViewMode) -> Screen {
     }
 }
 
-fn load(left: &Locator, right: &Locator) -> Result<Loaded, String> {
+/// Reads two files or compares two folders.
+/// With `missing_ok` a file that does not exist is a side without content.
+fn load(left: &Locator, right: &Locator, missing_ok: bool) -> Result<Loaded, String> {
+    if missing_ok {
+        let (left_source, right_source) = (Source::open(left), Source::open(right));
+        if left_source.is_err() || right_source.is_err() {
+            let input = |locator: &Locator, source: anydiff_core::Result<Source>| match source {
+                Ok(source) if source.kind() == NodeKind::Dir => {
+                    Err(format!("{locator} is a folder"))
+                }
+                Ok(source) => file_input(&source),
+                Err(_) => Ok(FileInput {
+                    label: locator.to_string(),
+                    path: locator.path.clone(),
+                    revision: locator.rev.as_ref().map(ToString::to_string),
+                    content: None,
+                    disk_path: None,
+                }),
+            };
+            if let (Err(error), Err(_)) = (&left_source, &right_source) {
+                return Err(error.to_string());
+            }
+            return Ok(Loaded::Files(
+                input(left, left_source)?,
+                input(right, right_source)?,
+            ));
+        }
+    }
     let left = Source::open(left).map_err(|e| e.to_string())?;
     let right = Source::open(right).map_err(|e| e.to_string())?;
     match (left.kind(), right.kind()) {

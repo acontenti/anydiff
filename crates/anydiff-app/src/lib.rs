@@ -4,6 +4,7 @@ mod editor;
 mod file_view;
 mod folder_view;
 mod highlight;
+pub mod history_panel;
 pub mod layout;
 mod pane;
 mod settings;
