@@ -171,6 +171,8 @@ struct Geometry {
     texts: Vec<Rect>,
     /// Line number columns: at the right edge of the first pane and at the left edge of the others.
     gutters: Vec<Rect>,
+    /// A second line number column at the right edge of a pane between two others.
+    right_gutters: Vec<Option<Rect>>,
     /// The band between pane `k` and pane `k + 1`.
     middles: Vec<Rect>,
     /// Vertical scroll bars with change markers: left of the first pane, right of the last pane.
@@ -1111,6 +1113,17 @@ impl FileView {
                 }
             })
             .collect();
+        // A pane between two others also has its line numbers on the right, next to the other band.
+        let right_gutters: Vec<Option<Rect>> = panes
+            .iter()
+            .zip(&gutters)
+            .enumerate()
+            .map(|(i, (rect, gutter))| {
+                (i > 0 && i + 1 < count).then(|| {
+                    Rect::from_min_max(pos2(rect.right() - gutter.width(), rect.top()), rect.max)
+                })
+            })
+            .collect();
         let texts: Vec<Rect> = panes
             .iter()
             .zip(&gutters)
@@ -1122,10 +1135,9 @@ impl FileView {
                         pos2(gutter.left() - GUTTER_PADDING, rect.bottom()),
                     )
                 } else {
-                    let right = if i + 1 < count {
-                        rect.right() - GUTTER_PADDING
-                    } else {
-                        rect.right()
+                    let right = match right_gutters[i] {
+                        Some(right_gutter) => right_gutter.left() - GUTTER_PADDING,
+                        None => rect.right(),
                     };
                     Rect::from_min_max(
                         pos2(gutter.right() + GUTTER_PADDING, rect.top()),
@@ -1144,6 +1156,7 @@ impl FileView {
             horizontal_bars: texts.iter().map(bar).collect(),
             panes,
             gutters,
+            right_gutters,
             texts,
             middles,
             overviews: [left_overview, right_overview],
@@ -1206,6 +1219,14 @@ impl FileView {
         let painter = ui.painter_at(rect);
         let header_height = geometry.panes[0].top() - rect.top();
         let regex = self.find_regex();
+        // The bands have the color of the gutters also next to the headers.
+        for middle in &geometry.middles {
+            let above = Rect::from_min_max(
+                pos2(middle.left(), rect.top()),
+                pos2(middle.right(), middle.top()),
+            );
+            ui.painter().rect_filled(above, 0.0, palette.gutter);
+        }
         for side in 0..self.panes.len() {
             let i = side;
             let pane_rect = geometry.panes[i];
@@ -1679,6 +1700,10 @@ impl FileView {
         }
         let gutter = geometry.gutters[i];
         painter.rect_filled(gutter, 0.0, palette.gutter);
+        let right_gutter = geometry.right_gutters[i];
+        if let Some(right_gutter) = right_gutter {
+            painter.rect_filled(right_gutter, 0.0, palette.gutter);
+        }
         let text_painter = ui.painter_at(text_rect);
         let editor = &pane.editor;
         let selection = editor.selection.range();
@@ -1701,13 +1726,15 @@ impl FileView {
             if focused && line == cursor_line && selection.is_empty() {
                 painter.rect_filled(line_rect, 0.0, current_line_color);
             }
-            painter.text(
-                pos2(gutter.right() - GUTTER_PADDING, y),
-                Align2::RIGHT_TOP,
-                (line + 1).to_string(),
-                font.clone(),
-                palette.line_number,
-            );
+            for column in std::iter::once(gutter).chain(right_gutter) {
+                painter.text(
+                    pos2(column.right() - GUTTER_PADDING, y),
+                    Align2::RIGHT_TOP,
+                    (line + 1).to_string(),
+                    font.clone(),
+                    palette.line_number,
+                );
+            }
             let text = editor.line(line);
             let word_color = hunk.map_or(Color32::TRANSPARENT, |(_, kind)| palette.word(kind));
             let words = pane
@@ -1784,6 +1811,19 @@ impl FileView {
             for y in [top, bottom] {
                 if rect.y_range().contains(y) {
                     painter.hline(rect.x_range(), y, Stroke::new(width, color));
+                }
+            }
+            // In a pane between two others, a change without a band on one side
+            // ends with an edge on that side.
+            let shown = |link: usize| self.links[link].shown[h];
+            if side > 0 && side < self.links.len() && !range.is_empty() {
+                let x = match (shown(side - 1), shown(side)) {
+                    (true, false) => Some(rect.right() - 0.5),
+                    (false, true) => Some(rect.left() + 0.5),
+                    _ => None,
+                };
+                if let Some(x) = x {
+                    painter.vline(x, top..=bottom, Stroke::new(1.0, color));
                 }
             }
         }
