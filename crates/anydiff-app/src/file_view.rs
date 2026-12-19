@@ -75,43 +75,131 @@ impl Link {
     }
 }
 
+/// What the user chose for one side of a merge change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Choice {
+    /// Not chosen yet: the change of this side waits.
+    Open,
+    /// Its lines were copied into the result.
+    Taken,
+    /// Left out, or done by an edit of the result. Also a side without a change.
+    Closed,
+}
+
 /// A three-way merge: left, result and right panes.
 struct MergeState {
     /// The chunks that are not equal: the changes.
     changes: Vec<MergeChunk>,
     /// Byte range of each change in the result, kept up to date while the result changes.
     ranges: Vec<Range<usize>>,
-    /// True for a change that is not a conflict, and for a conflict that was resolved
-    /// by a button or by an edit inside it.
-    resolved: Vec<bool>,
-    /// Unresolved conflicts when the result was last saved. None before the first save.
-    saved_conflicts: Option<usize>,
+    /// The choice for the left and the right side of each change.
+    /// The result starts as the base, with every change open.
+    choices: Vec<[Choice; 2]>,
+    /// The base, whose lines a change gets back when its choices are undone.
+    base: String,
+    base_lines: Vec<Range<usize>>,
+    /// Changes left to do when the result was last saved. None before the first save.
+    saved_unresolved: Option<usize>,
+    /// `choices` at each depth of the undo history of the result, so that undo and redo
+    /// bring back what was chosen.
+    history: Vec<Vec<[Choice; 2]>>,
+    /// The count of undo and redo moves of the result that `history` follows.
+    seen_moves: u64,
 }
 
 impl MergeState {
-    fn new(merge: Merge) -> MergeState {
-        let (changes, ranges): (Vec<_>, Vec<_>) = merge
+    /// The changes of `merge`, with their ranges in `base`, the text that the result starts with.
+    fn new(merge: Merge, base: &str) -> MergeState {
+        let base_lines = crate::text::line_ranges(base);
+        let changes: Vec<MergeChunk> = merge
             .chunks
             .into_iter()
-            .zip(merge.ranges)
-            .filter(|(chunk, _)| chunk.kind != ChunkKind::Equal)
-            .unzip();
-        MergeState {
-            resolved: changes
-                .iter()
-                .map(|c| c.kind != ChunkKind::Conflict)
-                .collect(),
+            .filter(|chunk| chunk.kind != ChunkKind::Equal)
+            .collect();
+        let choices: Vec<[Choice; 2]> = changes.iter().map(|c| Self::open(c.kind)).collect();
+        let mut state = MergeState {
+            ranges: Vec::new(),
+            history: vec![choices.clone()],
+            choices,
             changes,
-            ranges,
-            saved_conflicts: None,
+            base: base.to_string(),
+            base_lines,
+            saved_unresolved: None,
+            seen_moves: 0,
+        };
+        state.ranges = state
+            .changes
+            .iter()
+            .map(|c| state.base_offset(c.base.start)..state.base_offset(c.base.end))
+            .collect();
+        state
+    }
+
+    /// The choices of a change that waits: open on the sides that changed.
+    fn open(kind: ChunkKind) -> [Choice; 2] {
+        match kind {
+            ChunkKind::Left => [Choice::Open, Choice::Closed],
+            ChunkKind::Right => [Choice::Closed, Choice::Open],
+            _ => [Choice::Open, Choice::Open],
         }
     }
 
-    fn conflicts(&self) -> usize {
-        self.resolved.iter().filter(|r| !**r).count()
+    /// Byte offset of the start of a line of the base, or its end.
+    fn base_offset(&self, line: u32) -> usize {
+        self.base_lines
+            .get(line as usize)
+            .map_or(self.base.len(), |r| r.start)
     }
 
-    /// Moves the ranges with a change of the result. A conflict that the change touches is resolved.
+    /// The lines of the base of a change.
+    fn base_text(&self, change: usize) -> &str {
+        let lines = &self.changes[change].base;
+        &self.base[self.base_offset(lines.start)..self.base_offset(lines.end)]
+    }
+
+    /// True if no side of a change waits for a choice.
+    fn resolved(&self, change: usize) -> bool {
+        !self.choices[change].contains(&Choice::Open)
+    }
+
+    /// Keeps `choices` as the state of the undo history at `depth`.
+    fn record(&mut self, depth: usize) {
+        self.history.truncate(depth);
+        while self.history.len() < depth {
+            let last = self.history.last().cloned().unwrap_or_default();
+            self.history.push(last);
+        }
+        self.history.push(self.choices.clone());
+    }
+
+    /// Follows the undo history of the result: after undo or redo, the choices are those
+    /// of that point of the history; after new edits, the state is kept for their point.
+    fn follow_history(&mut self, depth: usize, moves: u64, edited: bool) {
+        if moves != self.seen_moves {
+            self.seen_moves = moves;
+            if let Some(state) = self.history.get(depth) {
+                self.choices = state.clone();
+            }
+        } else if edited {
+            self.record(depth);
+        }
+    }
+
+    /// Changes that wait for a choice on a side.
+    fn unresolved(&self) -> usize {
+        (0..self.changes.len())
+            .filter(|&c| !self.resolved(c))
+            .count()
+    }
+
+    /// Conflicts that wait for a choice on a side.
+    fn conflicts(&self) -> usize {
+        (0..self.changes.len())
+            .filter(|&c| self.changes[c].kind == ChunkKind::Conflict && !self.resolved(c))
+            .count()
+    }
+
+    /// Moves the ranges with a change of the result. A change that the edit touches is done.
     fn apply(&mut self, change: TextChange, text_len: usize) {
         let TextChange::Replace {
             at,
@@ -126,7 +214,7 @@ impl MergeState {
         };
         let old_end = at + removed;
         let shift = |p: usize| p - removed + inserted;
-        for (range, resolved) in self.ranges.iter_mut().zip(&mut self.resolved) {
+        for (range, choices) in self.ranges.iter_mut().zip(&mut self.choices) {
             let touched = if removed == 0 {
                 range.start <= at && at <= range.end
             } else {
@@ -134,7 +222,7 @@ impl MergeState {
                     || (range.start == range.end && at <= range.start && range.start <= old_end)
             };
             if touched {
-                *resolved = true;
+                *choices = [Choice::Closed; 2];
             }
             let start = if range.start <= at {
                 range.start
@@ -155,6 +243,15 @@ impl MergeState {
     }
 }
 
+/// `1 change`, `2 changes`.
+fn count_text(count: usize, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{count} {many}")
+    }
+}
+
 /// Width of the strip with change markers at the right edge.
 const OVERVIEW_WIDTH: f32 = 14.0;
 /// Height of the horizontal scroll bars.
@@ -164,6 +261,18 @@ const MIDDLE_WIDTH: f32 = 64.0;
 /// Width of the straight part of each band next to each pane, which holds the copy buttons.
 /// Blocks of one side never overlap, so no other band crosses a button there.
 const BAND_FLAT: f32 = 20.0;
+/// Width of a button of a merge band.
+const MERGE_BUTTON_WIDTH: f32 = 16.0;
+/// Width of the straight part of a merge band next to its left or right side, which holds two
+/// buttons: a cross or an undo mark at the edge, and an arrow.
+const MERGE_BAND_FLAT: f32 = 2.0 * MERGE_BUTTON_WIDTH + 4.0;
+/// Width of the straight part of a merge band next to the result, which holds no button:
+/// the margin of the line numbers already keeps the band apart from them.
+const MERGE_RESULT_FLAT: f32 = 2.0;
+/// Width of the curve of a band: the same as between the two sides of a comparison.
+const BAND_CURVE: f32 = MIDDLE_WIDTH - 2.0 * BAND_FLAT;
+/// Width between the panes of a merge. Its buttons are all next to the left or right side.
+const MERGE_MIDDLE_WIDTH: f32 = MERGE_BAND_FLAT + BAND_CURVE + MERGE_RESULT_FLAT;
 /// Radius of the corners where a block ends.
 const BLOCK_RADIUS: f32 = 4.0;
 /// Space between the line numbers and the text.
@@ -304,7 +413,8 @@ impl FileView {
         view
     }
 
-    /// A merge of `left` and `right` into `result`, whose content is the merged text.
+    /// A merge of `left` and `right` into `result`, whose content is the base.
+    /// The result starts as the base, and each change of `merge` waits to be applied.
     /// Left and right are read-only. The result is not saved yet.
     pub fn new_merge(
         left: FileInput,
@@ -313,12 +423,14 @@ impl FileView {
         merge: Merge,
         options: DiffOptions,
     ) -> FileView {
-        let format = match &result.content {
-            Some(anydiff_core::Content::Text { format, .. }) => Some(*format),
-            _ => None,
+        let (base, format) = match &result.content {
+            Some(anydiff_core::Content::Text { text, format, .. }) => {
+                (text.to_string(), Some(*format))
+            }
+            _ => (String::new(), None),
         };
         result.content = Some(anydiff_core::Content::Text {
-            text: merge.text.clone(),
+            text: base.clone(),
             format: format.unwrap_or(TextFormat {
                 encoding: encoding_rs::UTF_8,
                 bom: false,
@@ -339,7 +451,7 @@ impl FileView {
         panes[1].editor.track_changes();
         let mut view = FileView::with_panes(panes, 1);
         view.options = options;
-        view.merge = Some(MergeState::new(merge));
+        view.merge = Some(MergeState::new(merge, &base));
         view.merge_version = u64::MAX;
         view.refresh_merge();
         view
@@ -489,6 +601,16 @@ impl FileView {
         usize::from(self.merge.is_some())
     }
 
+    /// Widths of the straight parts of the bands of a link, next to its left and right pane.
+    /// The bands of a merge hold a cross and an arrow next to the left or right side.
+    fn band_flats(&self, link: usize) -> [f32; 2] {
+        match (self.merge.is_some(), link) {
+            (false, _) => [BAND_FLAT; 2],
+            (true, 0) => [MERGE_BAND_FLAT, MERGE_RESULT_FLAT],
+            (true, _) => [MERGE_RESULT_FLAT, MERGE_BAND_FLAT],
+        }
+    }
+
     /// Line range of a change in a pane.
     fn range_in(&self, pane: usize, hunk: usize) -> Range<u32> {
         if pane < self.links.len() {
@@ -568,12 +690,48 @@ impl FileView {
         self.merge.as_ref().map_or(0, MergeState::conflicts)
     }
 
-    /// True if the merge result was saved without unresolved conflicts and has no edits since.
+    /// Changes of the merge, conflicts included, that are not applied or resolved.
+    pub fn unresolved(&self) -> usize {
+        self.merge.as_ref().map_or(0, MergeState::unresolved)
+    }
+
+    /// True if the merge result was saved with every change applied or resolved,
+    /// and has no edits since.
     pub fn merge_succeeded(&self) -> bool {
         self.merge
             .as_ref()
-            .is_some_and(|m| m.saved_conflicts == Some(0))
+            .is_some_and(|m| m.saved_unresolved == Some(0))
             && !self.is_dirty()
+    }
+
+    /// Takes into the result every change of the merge that is not a conflict and still waits:
+    /// the changes of one side, and those both sides made the same way. One step of undo.
+    /// Returns how many.
+    pub fn apply_non_conflicting(&mut self) -> usize {
+        let Some(merge) = &self.merge else {
+            return 0;
+        };
+        let todo: Vec<(usize, Side)> = (0..merge.changes.len())
+            .filter(|&c| merge.changes[c].kind != ChunkKind::Conflict && !merge.resolved(c))
+            .map(|c| {
+                let side = if merge.changes[c].kind == ChunkKind::Right {
+                    Side::Right
+                } else {
+                    Side::Left
+                };
+                (c, side)
+            })
+            .collect();
+        self.panes[1].editor.begin_group();
+        for &(change, side) in &todo {
+            self.take(change, side, false);
+        }
+        self.panes[1].editor.end_group();
+        self.record_choices();
+        // The current change stays where it was, though the cursor moved with the edits.
+        let head = self.panes[self.active].editor.selection.head;
+        (self.cursor_seen.0, self.cursor_seen.1) = (self.active, head);
+        todo.len()
     }
 
     /// The text of the merge result.
@@ -581,25 +739,78 @@ impl FileView {
         self.panes[1].editor.text()
     }
 
-    /// Marks a conflict of the merge as resolved, with the result as it is.
-    pub fn mark_resolved(&mut self, change: usize) {
-        if let Some(merge) = &mut self.merge
-            && let Some(resolved) = merge.resolved.get_mut(change)
-        {
-            *resolved = true;
-            self.merge_version = u64::MAX;
-            self.refresh_merge();
+    /// Keeps the choices of the merge for the present point of the undo history, and draws them.
+    fn record_choices(&mut self) {
+        let depth = self.panes[1].editor.undo_depth();
+        if let Some(merge) = &mut self.merge {
+            merge.record(depth);
         }
+        self.merge_version = u64::MAX;
+        self.refresh_merge();
     }
 
-    /// Copies the lines of a merge change from the left or right side into the result.
-    /// With `append`, they go after the lines that the result has there.
+    /// Copies the lines of a side of a merge change into the result, and closes that side.
+    /// The lines replace those of the result, or with `append` go after them, as they do when
+    /// the other side of a conflict was taken already.
     pub fn take(&mut self, change: usize, from: Side, append: bool) {
-        let link = match from {
-            Side::Left => 0,
-            Side::Right => 1,
+        let Some(merge) = &self.merge else {
+            return;
         };
-        self.transfer_link(link, change, 1, append);
+        let side = usize::from(from == Side::Right);
+        let mut choices = merge.choices[change];
+        let kind = merge.changes[change].kind;
+        let append = append || (kind == ChunkKind::Conflict && choices[1 - side] == Choice::Taken);
+        self.transfer_link(side, change, 1, append);
+        choices[side] = Choice::Taken;
+        if kind == ChunkKind::Both {
+            choices[1 - side] = Choice::Closed;
+        }
+        if let Some(merge) = &mut self.merge {
+            merge.choices[change] = choices;
+        }
+        self.record_choices();
+    }
+
+    /// Leaves out the change of a side: the result stays as it is there.
+    pub fn reject(&mut self, change: usize, from: Side) {
+        let Some(merge) = &mut self.merge else {
+            return;
+        };
+        let side = usize::from(from == Side::Right);
+        let choices = &mut merge.choices[change];
+        choices[side] = Choice::Closed;
+        if merge.changes[change].kind == ChunkKind::Both {
+            choices[1 - side] = Choice::Closed;
+        }
+        // A step of the history, so that undo brings the change back.
+        self.panes[1].editor.mark_step();
+        self.refresh_merge();
+        self.record_choices();
+    }
+
+    /// Undoes the choices of a change: the result gets the lines of the base back there,
+    /// and the change waits again.
+    pub fn reopen(&mut self, change: usize) {
+        let Some(merge) = &self.merge else {
+            return;
+        };
+        let target_break = self.panes[1].editor.line_break();
+        let mut text = convert_line_breaks(merge.base_text(change), target_break);
+        let kind = merge.changes[change].kind;
+        let range = self.range_in(1, change);
+        let editor = &mut self.panes[1].editor;
+        if !text.is_empty()
+            && !text.ends_with(['\n', '\r'])
+            && (range.end as usize) < editor.lines().len()
+        {
+            text.push_str(target_break);
+        }
+        editor.replace_lines(range, &text);
+        self.refresh_merge();
+        if let Some(merge) = &mut self.merge {
+            merge.choices[change] = MergeState::open(kind);
+        }
+        self.record_choices();
     }
 
     /// Moves to the first change, or to the last one if not `first`, once the texts are compared.
@@ -710,7 +921,9 @@ impl FileView {
         for change in result.take_changes() {
             merge.apply(change, text_len);
         }
-        if result.version() == self.merge_version {
+        let edited = result.version() != self.merge_version;
+        merge.follow_history(result.undo_depth(), result.undo_moves(), edited);
+        if !edited {
             return;
         }
         self.merge_version = result.version();
@@ -751,14 +964,18 @@ impl FileView {
             };
             let mut link_state = Link::from_blocks(blocks);
             for (h, chunk) in merge.changes.iter().enumerate() {
-                if !merge.resolved[h] {
+                if chunk.kind == ChunkKind::Conflict {
                     link_state.kinds[h] = HunkKind::Conflict;
+                } else if other == Side::Left {
+                    // Seen from the result: lines that only the left has are lines to add.
+                    link_state.kinds[h] = match link_state.kinds[h] {
+                        HunkKind::Deleted => HunkKind::Inserted,
+                        HunkKind::Inserted => HunkKind::Deleted,
+                        kind => kind,
+                    };
                 }
-                link_state.shown[h] = match chunk.kind {
-                    ChunkKind::Left => other == Side::Left,
-                    ChunkKind::Right => other == Side::Right,
-                    _ => true,
-                };
+                // A side is shown while its change waits for a choice.
+                link_state.shown[h] = merge.choices[h][link] == Choice::Open;
             }
             links.push(link_state);
         }
@@ -930,16 +1147,12 @@ impl FileView {
             Ok(()) => {
                 self.message = None;
                 if let Some(merge) = &mut self.merge {
-                    let conflicts = merge.conflicts();
-                    merge.saved_conflicts = Some(conflicts);
-                    if conflicts > 0 {
+                    let unresolved = merge.unresolved();
+                    merge.saved_unresolved = Some(unresolved);
+                    if unresolved > 0 {
                         self.message = Some(format!(
-                            "Saved with {conflicts} unresolved {}",
-                            if conflicts == 1 {
-                                "conflict"
-                            } else {
-                                "conflicts"
-                            }
+                            "Saved with {} not applied or resolved",
+                            count_text(unresolved, "change", "changes")
                         ));
                     }
                 }
@@ -1154,9 +1367,14 @@ impl FileView {
         {
             self.step(true);
         }
-        let count = self.change_count();
-        let status = match (count, self.current) {
-            (0, _) if self.merge.is_some() => "No changes".to_string(),
+        // A merge counts the changes that wait for a choice.
+        let waiting = self.waiting_changes();
+        let count = waiting.len();
+        let position = self
+            .current
+            .and_then(|c| waiting.iter().position(|&w| w == c));
+        let status = match (count, position) {
+            (0, _) if self.merge.is_some() => "No changes left".to_string(),
             (0, _) => "No differences".to_string(),
             (n, Some(i)) => format!("Change {} of {n}", i + 1),
             (1, None) => "1 change".to_string(),
@@ -1165,25 +1383,36 @@ impl FileView {
         ui.label(status);
         ui.separator();
         if let Some(merge) = &self.merge {
-            let conflicts = merge.conflicts();
-            if conflicts == 0 {
-                ui.label("No conflicts left");
+            let (unresolved, conflicts) = (merge.unresolved(), merge.conflicts());
+            let others = unresolved - conflicts;
+            if unresolved == 0 {
+                ui.label("All changes done");
             } else {
-                let text = if conflicts == 1 {
-                    "1 conflict".to_string()
-                } else {
-                    format!("{conflicts} conflicts")
-                };
-                ui.colored_label(ui.visuals().warn_fg_color, text);
+                if others > 0 {
+                    ui.label(format!(
+                        "{} to apply",
+                        count_text(others, "change", "changes")
+                    ));
+                }
+                if conflicts > 0 {
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        count_text(conflicts, "conflict", "conflicts"),
+                    );
+                }
             }
-            let current = self.current.filter(|&c| !merge.resolved[c]);
-            if let Some(change) = current
-                && ui
-                    .button(format!("{}  Resolved", icon::CHECK))
-                    .on_hover_text("Mark this conflict as resolved, with the result as it is")
-                    .clicked()
+            if ui
+                .add_enabled(
+                    others > 0,
+                    egui::Button::new(format!("{}  Apply non-conflicting", icon::LIGHTNING)),
+                )
+                .on_hover_text(
+                    "Apply to the result every change that is not a conflict: \
+                     the changes of one side only, and the changes that both sides made the same way",
+                )
+                .clicked()
             {
-                self.mark_resolved(change);
+                self.apply_non_conflicting();
             }
             return;
         }
@@ -1387,9 +1616,46 @@ impl FileView {
         }
     }
 
+    /// The changes that F7 goes through: all of them, or those of a merge that wait for a choice.
+    fn waiting_changes(&self) -> Vec<usize> {
+        match &self.merge {
+            Some(merge) => (0..self.changes())
+                .filter(|&c| c < merge.changes.len() && !merge.resolved(c))
+                .collect(),
+            None => (0..self.changes()).collect(),
+        }
+    }
+
+    /// Moves to the next or previous change of a merge that waits for a choice.
+    fn step_merge(&mut self, forward: bool) {
+        let waiting = self.waiting_changes();
+        let top = self.offsets[1].max(0.0) as u32;
+        let target = match (self.current, forward) {
+            (Some(i), true) => waiting.iter().find(|&&w| w > i),
+            (Some(i), false) => waiting.iter().rev().find(|&&w| w < i),
+            (None, true) => waiting
+                .iter()
+                .find(|&&w| self.range_in(1, w).start >= top)
+                .or(waiting.last()),
+            (None, false) => waiting
+                .iter()
+                .rev()
+                .find(|&&w| self.range_in(1, w).start <= top)
+                .or(waiting.first()),
+        };
+        if let Some(&target) = target {
+            self.current = Some(target);
+            self.pending_jump = Some(target);
+        }
+    }
+
     /// Moves to the next or previous change. Past the last or before the first, asks the app
     /// for the next or previous file with `step_past_end`.
     fn step(&mut self, forward: bool) {
+        if self.merge.is_some() {
+            self.step_merge(forward);
+            return;
+        }
         let count = self.change_count();
         let at_end = match self.current {
             Some(i) => (forward && i + 1 >= count) || (!forward && i == 0),
@@ -1426,8 +1692,13 @@ impl FileView {
             pos2(rect.right(), rect.bottom() - SCROLL_BAR_HEIGHT),
         );
         let count = self.panes.len();
+        let middle_width = if self.merge.is_some() {
+            MERGE_MIDDLE_WIDTH
+        } else {
+            MIDDLE_WIDTH
+        };
         let pane_width =
-            ((body.width() - 2.0 * OVERVIEW_WIDTH - (count - 1) as f32 * MIDDLE_WIDTH)
+            ((body.width() - 2.0 * OVERVIEW_WIDTH - (count - 1) as f32 * middle_width)
                 / count as f32)
                 .max(0.0);
         let left_overview = Rect::from_min_size(body.min, vec2(OVERVIEW_WIDTH, body.height()));
@@ -1438,9 +1709,9 @@ impl FileView {
             if pane > 0 {
                 middles.push(Rect::from_min_size(
                     pos2(x, body.top()),
-                    vec2(MIDDLE_WIDTH, body.height()),
+                    vec2(middle_width, body.height()),
                 ));
-                x += MIDDLE_WIDTH;
+                x += middle_width;
             }
             panes.push(Rect::from_min_size(
                 pos2(x, body.top()),
@@ -1624,7 +1895,7 @@ impl FileView {
         }
         self.draw_current_outline(&painter, &geometry, &palette);
         for link in 0..self.links.len() {
-            self.draw_transfer_buttons(ui, &geometry, link);
+            self.draw_transfer_buttons(ui, &geometry, link, &palette);
         }
         for bar in 0..2 {
             self.draw_overview(
@@ -2324,8 +2595,9 @@ impl FileView {
             let kind = state.kinds[h];
             let fill = palette.block(kind);
             let edge = Stroke::new(1.0, palette.word(kind));
-            let top_edge: Vec<_> = band_curve(rect, lt, rt).collect();
-            let bottom_edge: Vec<_> = band_curve(rect, lb, rb).collect();
+            let flats = self.band_flats(link);
+            let top_edge: Vec<_> = band_curve(rect, lt, rt, flats).collect();
+            let bottom_edge: Vec<_> = band_curve(rect, lb, rb, flats).collect();
             let mut mesh = egui::Mesh::default();
             for (top, bottom) in top_edge.iter().zip(&bottom_edge) {
                 mesh.colored_vertex(*top, fill);
@@ -2377,13 +2649,23 @@ impl FileView {
         );
         let mut points = vec![pos2(x_left, top(first_pane))];
         for link in links.clone() {
-            points.extend(band_curve(geometry.middles[link], top(link), top(link + 1)));
+            points.extend(band_curve(
+                geometry.middles[link],
+                top(link),
+                top(link + 1),
+                self.band_flats(link),
+            ));
         }
         points.push(pos2(x_right, top(last_pane)));
         points.push(pos2(x_right, bottom(last_pane)));
         for link in links.rev() {
-            let mut back: Vec<_> =
-                band_curve(geometry.middles[link], bottom(link), bottom(link + 1)).collect();
+            let mut back: Vec<_> = band_curve(
+                geometry.middles[link],
+                bottom(link),
+                bottom(link + 1),
+                self.band_flats(link),
+            )
+            .collect();
             back.reverse();
             points.extend(back);
         }
@@ -2399,9 +2681,20 @@ impl FileView {
     }
 
     /// Draws `>>` and `<<` buttons that copy a block to a side that can be edited.
-    fn draw_transfer_buttons(&mut self, ui: &mut Ui, geometry: &Geometry, link: usize) {
+    fn draw_transfer_buttons(
+        &mut self,
+        ui: &mut Ui,
+        geometry: &Geometry,
+        link: usize,
+        palette: &Palette,
+    ) {
         let rect = geometry.middles[link];
-        let size = vec2(18.0, geometry.line_height.min(16.0));
+        let width = if self.merge.is_some() {
+            MERGE_BUTTON_WIDTH
+        } else {
+            18.0
+        };
+        let size = vec2(width, geometry.line_height.min(16.0));
         let mut clicked = None;
         for h in 0..self.links[link].blocks.hunks.len() {
             if !self.links[link].shown[h] {
@@ -2428,6 +2721,17 @@ impl FileView {
                         egui_phosphor::regular::CARET_DOUBLE_LEFT,
                         "Replace the left block with this block. Ctrl+click inserts it after the left block.",
                     ),
+                };
+                // In a merge the cross of the change is at the outer edge, and the arrow next to it.
+                let x = match (self.merge.is_some(), to) {
+                    (false, _) => x,
+                    (true, Side::Right) => x + size.x,
+                    (true, Side::Left) => x - size.x,
+                };
+                let tip = if self.merge.is_some() {
+                    "Take this change into the result. Ctrl+click adds it after the lines of the result."
+                } else {
+                    tip
                 };
                 let from_pane = link + usize::from(from_side == Side::Right);
                 let y = rect.top()
@@ -2463,8 +2767,136 @@ impl FileView {
             }
         }
         if let Some((h, to, append)) = clicked {
-            self.transfer_link(link, h, to, append);
+            if self.merge.is_some() {
+                self.take(h, [Side::Left, Side::Right][link], append);
+            } else {
+                self.transfer_link(link, h, to, append);
+            }
             self.active = to;
+        }
+        if self.merge.is_some() {
+            self.draw_merge_choices(ui, geometry, link, palette);
+        }
+    }
+
+    /// Next to the arrows of a merge, a cross that leaves out the change of that side.
+    /// Where a change is done, a mark at the result: hovering it shows the area of the change,
+    /// and a click undoes its choices.
+    fn draw_merge_choices(
+        &mut self,
+        ui: &mut Ui,
+        geometry: &Geometry,
+        link: usize,
+        palette: &Palette,
+    ) {
+        use egui_phosphor::regular as icon;
+        let Some(merge) = &self.merge else {
+            return;
+        };
+        let rect = geometry.middles[link];
+        let size = vec2(MERGE_BUTTON_WIDTH, geometry.line_height.min(16.0));
+        let side = [Side::Left, Side::Right][link];
+        // The buttons are next to the side the change comes from: a cross while it waits,
+        // an undo mark once it is done, at the edge, and the arrow inward of them.
+        let edge_x = match side {
+            Side::Left => rect.left() + 1.0,
+            Side::Right => rect.right() - size.x - 1.0,
+        };
+        let side_pane = if link == 0 { 0 } else { 2 };
+        let y_of = |pane: usize, line: u32| {
+            rect.top() + (line as f32 - self.offsets[pane]) * geometry.line_height
+        };
+        let strong = ui.visuals().strong_text_color();
+        let weak = ui.visuals().text_color().lerp_to_gamma(strong, 0.5);
+        let mut reject = None;
+        let mut reopen = None;
+        let mut hovered = None;
+        for h in 0..merge.changes.len().min(self.links[link].shown.len()) {
+            let relevant = MergeState::open(merge.changes[h].kind)[link] == Choice::Open;
+            let (label, x, pane, line, id, tip) = if self.links[link].shown[h] {
+                (
+                    icon::X,
+                    edge_x,
+                    side_pane,
+                    self.range_in(side_pane, h).start,
+                    "reject",
+                    "Leave out this change: the result stays as it is here",
+                )
+            } else if relevant && merge.resolved(h) {
+                (
+                    icon::ARROW_COUNTER_CLOCKWISE,
+                    edge_x,
+                    side_pane,
+                    self.range_in(side_pane, h).start,
+                    "reopen",
+                    "Done. Click to undo it: the lines of the base come back here",
+                )
+            } else {
+                continue;
+            };
+            let button = Rect::from_min_size(pos2(x, y_of(pane, line)), size);
+            if !rect.contains_rect(button) {
+                continue;
+            }
+            let response = ui
+                .interact(button, ui.scope_id().with((id, link, h)), Sense::click())
+                .on_hover_text(tip);
+            let color = if response.hovered() { strong } else { weak };
+            let font = FontId::proportional(if id == "reopen" { 12.0 } else { 14.0 });
+            ui.painter()
+                .text(button.center(), Align2::CENTER_CENTER, label, font, color);
+            if response.hovered() && id == "reopen" {
+                hovered = Some(h);
+            }
+            if response.clicked() {
+                if id == "reopen" {
+                    reopen = Some(h);
+                } else {
+                    reject = Some(h);
+                }
+            }
+        }
+        if let Some(h) = hovered {
+            self.highlight_change(ui, geometry, h, palette);
+        }
+        if let Some(h) = reject {
+            self.reject(h, side);
+        }
+        if let Some(h) = reopen {
+            self.reopen(h);
+        }
+    }
+
+    /// Outlines the lines of a merge change in the result and in the sides that changed them.
+    fn highlight_change(&self, ui: &Ui, geometry: &Geometry, change: usize, palette: &Palette) {
+        let Some(merge) = &self.merge else {
+            return;
+        };
+        let open = MergeState::open(merge.changes[change].kind);
+        let panes = [
+            (0, open[0] == Choice::Open),
+            (1, true),
+            (2, open[1] == Choice::Open),
+        ];
+        for (pane, shown) in panes {
+            if !shown {
+                continue;
+            }
+            let rect = geometry.panes[pane];
+            let range = self.range_in(pane, change);
+            let y =
+                |line: u32| rect.top() + (line as f32 - self.offsets[pane]) * geometry.line_height;
+            let painter = ui.painter().with_clip_rect(rect);
+            let stroke = Stroke::new(1.0, palette.current);
+            if range.is_empty() {
+                let ppp = painter.pixels_per_point();
+                let top = snap_line(y(range.start), 2.0, ppp);
+                painter.hline(rect.x_range(), top, Stroke::new(2.0, palette.current));
+            } else {
+                let area = Rect::from_x_y_ranges(rect.x_range(), y(range.start)..=y(range.end));
+                painter.rect_filled(area, 2.0, palette.current.gamma_multiply(0.15));
+                painter.rect_stroke(area, 2.0, stroke, egui::StrokeKind::Inside);
+            }
         }
     }
 
@@ -2744,7 +3176,7 @@ impl FileView {
 /// Number of points that `band_curve` gives for the links `first ..= last`.
 fn links_len(middles: &[Rect], first: usize, last: usize) -> usize {
     (first..=last)
-        .map(|link| band_curve(middles[link], 0.0, 0.0).count())
+        .map(|link| band_curve(middles[link], 0.0, 0.0, [BAND_FLAT; 2]).count())
         .sum()
 }
 
@@ -2796,9 +3228,10 @@ fn round_corners(
 /// so that a line of `width` points covers whole pixels and stays sharp.
 /// Points of one edge of a band from `from` on the left to `to` on the right of `rect`:
 /// straight next to each pane, and an S curve in between.
-fn band_curve(rect: Rect, from: f32, to: f32) -> impl Iterator<Item = egui::Pos2> {
+/// `flats` are the widths of the straight parts next to the left and the right pane.
+fn band_curve(rect: Rect, from: f32, to: f32, flats: [f32; 2]) -> impl Iterator<Item = egui::Pos2> {
     const STEPS: usize = 32;
-    let (start, end) = (rect.left() + BAND_FLAT, rect.right() - BAND_FLAT);
+    let (start, end) = (rect.left() + flats[0], rect.right() - flats[1]);
     let curve = (0..=STEPS).map(move |step| {
         let t = step as f32 / STEPS as f32;
         let s = t * t * (3.0 - 2.0 * t);
@@ -2926,60 +3359,135 @@ mod tests {
     const RIGHT: &str = "a\nb\nc\nR\nR2\ne\nf\nG\n";
 
     #[test]
-    fn merge_applies_changes_and_keeps_conflicts() {
+    fn merge_starts_from_the_base() {
         let view = merge_view(LEFT, BASE, RIGHT);
         assert!(view.is_merge());
         assert_eq!(view.change_count(), 3);
+        assert_eq!(view.unresolved(), 3);
         assert_eq!(view.conflicts(), 1);
-        assert_eq!(view.result_text(), "A\nb\nc\nd\ne\nf\nG\n");
+        assert_eq!(view.result_text(), BASE);
         assert!(view.is_dirty());
         assert!(!view.merge_succeeded());
         // Left change: shown only between left and result.
         assert!(view.links[0].shown[0] && !view.links[1].shown[0]);
         // Right change: only between result and right.
         assert!(!view.links[0].shown[2] && view.links[1].shown[2]);
+        assert_eq!(view.links[0].kinds[0], HunkKind::Modified);
         assert_eq!(view.links[0].kinds[1], HunkKind::Conflict);
+        // Lines that only the left adds are an insertion into the result.
+        let view = merge_view("a\nNEW\nb\n", "a\nb\n", "a\nb\n");
+        assert_eq!(view.links[0].kinds[0], HunkKind::Inserted);
+        let view = merge_view("a\n", "a\nb\n", "a\nb\n");
+        assert_eq!(view.links[0].kinds[0], HunkKind::Deleted);
+        let view = merge_view(LEFT, BASE, RIGHT);
         assert_eq!(view.links[1].blocks.hunks[1], (3..4, 3..5));
+        assert_eq!(view.links[1].blocks.hunks[2], (6..6, 7..8));
     }
 
     #[test]
-    fn taking_a_side_resolves_the_conflict() {
+    fn applying_the_changes_that_are_not_conflicts() {
+        let mut view = merge_view(LEFT, BASE, RIGHT);
+        assert_eq!(view.apply_non_conflicting(), 2);
+        assert_eq!(view.result_text(), "A\nb\nc\nd\ne\nf\nG\n");
+        assert_eq!(view.unresolved(), 1);
+        assert_eq!(view.conflicts(), 1);
+        // Changes that are done are no longer drawn.
+        assert!(!view.links[0].shown[0]);
+        assert!(!view.links[1].shown[2]);
+        assert!(view.links[0].shown[1] && view.links[1].shown[1]);
+        assert_eq!(view.apply_non_conflicting(), 0);
+    }
+
+    #[test]
+    fn undo_and_redo_bring_back_the_choices() {
+        let mut view = merge_view(LEFT, BASE, RIGHT);
+        let undo = |view: &mut FileView| {
+            assert!(view.panes[1].editor.undo());
+            view.refresh_merge();
+        };
+        let redo = |view: &mut FileView| {
+            assert!(view.panes[1].editor.redo());
+            view.refresh_merge();
+        };
+        view.apply_non_conflicting();
+        view.take(1, Side::Right, false);
+        assert_eq!((view.unresolved(), view.conflicts()), (1, 1));
+        view.reject(1, Side::Left);
+        assert_eq!(view.unresolved(), 0);
+        // Each undo brings back one choice; the first two changes come back at once.
+        undo(&mut view);
+        assert_eq!((view.unresolved(), view.conflicts()), (1, 1));
+        assert!(view.links[0].shown[1] && !view.links[1].shown[1]);
+        undo(&mut view);
+        assert_eq!(view.result_text(), "A\nb\nc\nd\ne\nf\nG\n");
+        assert!(view.links[1].shown[1]);
+        undo(&mut view);
+        assert_eq!(view.unresolved(), 3);
+        assert_eq!(view.result_text(), BASE);
+        redo(&mut view);
+        redo(&mut view);
+        redo(&mut view);
+        assert_eq!(view.unresolved(), 0);
+        assert_eq!(view.result_text(), "A\nb\nc\nR\nR2\ne\nf\nG\n");
+    }
+
+    #[test]
+    fn both_sides_of_a_conflict_are_chosen_one_by_one() {
         let mut view = merge_view(LEFT, BASE, RIGHT);
         view.take(1, Side::Right, false);
-        assert_eq!(view.result_text(), "A\nb\nc\nR\nR2\ne\nf\nG\n");
+        assert_eq!(view.result_text(), "a\nb\nc\nR\nR2\ne\nf\n");
+        assert_eq!(view.conflicts(), 1);
+        // The left side still waits, and goes after the right lines.
+        assert!(view.links[0].shown[1] && !view.links[1].shown[1]);
+        view.take(1, Side::Left, false);
+        assert_eq!(view.result_text(), "a\nb\nc\nR\nR2\nL\ne\nf\n");
         assert_eq!(view.conflicts(), 0);
-        assert_eq!(view.links[0].blocks.hunks[1], (3..4, 3..5));
-        // The right change after it, G, moved down by one line.
-        assert_eq!(view.links[1].blocks.hunks[2], (7..8, 7..8));
-        view.take(1, Side::Left, true);
-        assert_eq!(view.result_text(), "A\nb\nc\nR\nR2\nL\ne\nf\nG\n");
         assert_eq!(view.links[0].blocks.hunks[1], (3..4, 3..6));
+        // The right change after it, G, moved down by two lines.
+        assert_eq!(view.links[1].blocks.hunks[2], (8..8, 7..8));
     }
 
     #[test]
-    fn editing_inside_a_conflict_resolves_it() {
+    fn editing_inside_a_change_resolves_it() {
         let mut view = merge_view(LEFT, BASE, RIGHT);
         let editor = &mut view.panes[1].editor;
-        // Typing before the conflict moves it and leaves it unresolved.
+        // Typing in the first change resolves it, and moves the conflict.
         editor.click(0, false);
         editor.insert("x");
         view.refresh_merge();
-        assert_eq!(view.conflicts(), 1);
+        assert_eq!((view.unresolved(), view.conflicts()), (2, 1));
         assert_eq!(view.merge.as_ref().unwrap().ranges[1], 7..9);
         let editor = &mut view.panes[1].editor;
         editor.click(8, false);
         editor.insert("!");
         view.refresh_merge();
-        assert_eq!(view.conflicts(), 0);
-        assert_eq!(view.result_text(), "xA\nb\nc\nd!\ne\nf\nG\n");
+        assert_eq!((view.unresolved(), view.conflicts()), (1, 0));
+        assert_eq!(view.result_text(), "xa\nb\nc\nd!\ne\nf\n");
     }
 
     #[test]
-    fn marking_a_conflict_resolved() {
+    fn rejecting_and_reopening_changes() {
         let mut view = merge_view(LEFT, BASE, RIGHT);
-        view.mark_resolved(1);
+        view.reject(1, Side::Left);
+        assert_eq!(view.conflicts(), 1);
+        assert!(!view.links[0].shown[1] && view.links[1].shown[1]);
+        view.reject(1, Side::Right);
         assert_eq!(view.conflicts(), 0);
-        assert_eq!(view.links[0].kinds[1], HunkKind::Modified);
+        assert_eq!(view.result_text(), BASE);
+        view.reopen(1);
+        assert_eq!(view.conflicts(), 1);
+        assert!(view.links[0].shown[1] && view.links[1].shown[1]);
+        // Reopening a taken change puts the lines of the base back.
+        view.take(0, Side::Left, false);
+        view.take(1, Side::Right, false);
+        view.take(1, Side::Left, false);
+        assert_eq!(view.result_text(), "A\nb\nc\nR\nR2\nL\ne\nf\n");
+        view.reopen(1);
+        assert_eq!(view.result_text(), "A\nb\nc\nd\ne\nf\n");
+        assert_eq!((view.unresolved(), view.conflicts()), (2, 1));
+        view.reopen(0);
+        assert_eq!(view.result_text(), BASE);
+        assert_eq!(view.unresolved(), 3);
     }
 
     #[test]

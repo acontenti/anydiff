@@ -91,8 +91,13 @@ pub struct Editor {
     pub selection: Selection,
     /// Visual column that up and down movement keeps.
     preferred_column: Option<usize>,
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    /// Each step of the history is one edit, or the edits of a group, in order.
+    undo: Vec<Vec<Edit>>,
+    redo: Vec<Vec<Edit>>,
+    /// The length of `undo` when a group of edits began: they are undone as one step.
+    group: Option<usize>,
+    /// How many times undo and redo changed the text.
+    moves: u64,
     /// True while typed characters join the last edit.
     typing: bool,
     version: u64,
@@ -112,6 +117,8 @@ impl Editor {
             preferred_column: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            group: None,
+            moves: 0,
             typing: false,
             version: 0,
             line_break,
@@ -284,10 +291,11 @@ impl Editor {
         self.selection = after;
         self.redo.clear();
         self.version += 1;
-        match self.undo.last_mut() {
+        match self.undo.last_mut().and_then(|step| step.last_mut()) {
             Some(last)
                 if typing
                     && self.typing
+                    && self.group.is_none()
                     && last.removed.is_empty()
                     && edit.removed.is_empty()
                     && last.at + last.inserted.len() == edit.at =>
@@ -295,7 +303,7 @@ impl Editor {
                 last.inserted.push_str(&edit.inserted);
                 last.after = edit.after;
             }
-            _ => self.undo.push(edit),
+            _ => self.undo.push(vec![edit]),
         }
         self.typing = typing;
     }
@@ -358,41 +366,89 @@ impl Editor {
     }
 
     pub fn undo(&mut self) -> bool {
-        let Some(edit) = self.undo.pop() else {
+        let Some(step) = self.undo.pop() else {
             return false;
         };
-        let range = edit.at..edit.at + edit.inserted.len();
-        self.record(TextChange::Replace {
-            at: edit.at,
-            removed: edit.inserted.len(),
-            inserted: edit.removed.len(),
-        });
-        self.text.replace_range(range, &edit.removed);
+        for edit in step.iter().rev() {
+            let range = edit.at..edit.at + edit.inserted.len();
+            self.record(TextChange::Replace {
+                at: edit.at,
+                removed: edit.inserted.len(),
+                inserted: edit.removed.len(),
+            });
+            self.text.replace_range(range, &edit.removed);
+        }
         self.lines = line_ranges(&self.text);
-        self.selection = edit.before;
-        self.redo.push(edit);
+        self.selection = step[0].before;
+        self.redo.push(step);
         self.typing = false;
+        self.moves += 1;
         self.version += 1;
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let Some(edit) = self.redo.pop() else {
+        let Some(step) = self.redo.pop() else {
             return false;
         };
-        let range = edit.at..edit.at + edit.removed.len();
-        self.record(TextChange::Replace {
-            at: edit.at,
-            removed: edit.removed.len(),
-            inserted: edit.inserted.len(),
-        });
-        self.text.replace_range(range, &edit.inserted);
+        for edit in &step {
+            let range = edit.at..edit.at + edit.removed.len();
+            self.record(TextChange::Replace {
+                at: edit.at,
+                removed: edit.removed.len(),
+                inserted: edit.inserted.len(),
+            });
+            self.text.replace_range(range, &edit.inserted);
+        }
         self.lines = line_ranges(&self.text);
-        self.selection = edit.after;
-        self.undo.push(edit);
+        self.selection = step[step.len() - 1].after;
+        self.undo.push(step);
         self.typing = false;
+        self.moves += 1;
         self.version += 1;
         true
+    }
+
+    /// Adds a step to the undo history that changes no text, for a choice that goes with it.
+    pub fn mark_step(&mut self) {
+        let edit = Edit {
+            at: self.selection.head,
+            removed: String::new(),
+            inserted: String::new(),
+            before: self.selection,
+            after: self.selection,
+        };
+        self.redo.clear();
+        self.undo.push(vec![edit]);
+        self.typing = false;
+        self.version += 1;
+    }
+
+    /// Starts a group: the edits until `end_group` are undone and redone as one step.
+    pub fn begin_group(&mut self) {
+        self.group = Some(self.undo.len());
+        self.typing = false;
+    }
+
+    /// Ends the group that `begin_group` started.
+    pub fn end_group(&mut self) {
+        let Some(start) = self.group.take() else {
+            return;
+        };
+        if self.undo.len() > start + 1 {
+            let edits: Vec<Edit> = self.undo.drain(start..).flatten().collect();
+            self.undo.push(edits);
+        }
+    }
+
+    /// Number of steps that undo can take back.
+    pub fn undo_depth(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// How many times undo and redo changed the text, to tell them from new edits.
+    pub fn undo_moves(&self) -> u64 {
+        self.moves
     }
 
     pub fn select_all(&mut self) {

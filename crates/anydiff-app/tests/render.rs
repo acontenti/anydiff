@@ -548,9 +548,21 @@ fn merge_window() {
     assert_eq!(view.current_change(), Some(2));
     save(&mut harness, "merge");
 
-    // Take the right side of the conflict, save, and the merge is done.
+    // Apply the changes that are not conflicts, take the right side of the conflict and leave
+    // out its left side, save, and the merge is done.
     let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.result_text(), base);
+    assert_eq!(view.apply_non_conflicting(), 2);
+    assert!(!view.result_text().contains("a + 1"));
+    harness.run();
+    save(&mut harness, "merge_applied");
+    let view = harness.state_mut().file_view().unwrap();
+    // The conflict is still the current change.
+    assert_eq!(view.current_change(), Some(2));
     view.take(2, Side::Right, false);
+    assert_eq!(view.unresolved(), 1);
+    view.reject(2, Side::Left);
+    assert_eq!(view.unresolved(), 0);
     assert_eq!(view.conflicts(), 0);
     assert!(view.save_all());
     assert!(view.merge_succeeded());
@@ -811,7 +823,19 @@ fn start_screen_shows_errors_and_merges() {
     wait_until_loaded(&mut harness);
     let view = harness.state_mut().file_view().expect("the merge");
     assert!(view.is_merge());
+    // The result starts as the base, and the changes wait to be applied.
     assert_eq!(view.conflicts(), 0);
+    assert_eq!(view.unresolved(), 2);
+    assert_eq!(view.result_text(), "one\ntwo\nthree\n");
+    harness
+        .get_by_label(&format!(
+            "{}  Apply non-conflicting",
+            egui_phosphor::regular::LIGHTNING
+        ))
+        .click();
+    harness.run();
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.unresolved(), 0);
     assert_eq!(view.result_text(), "ONE\ntwo\nTHREE\n");
 }
 

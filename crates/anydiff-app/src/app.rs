@@ -1447,21 +1447,21 @@ impl Session {
         let (mut save, mut cancel) = (false, false);
         // Saved in the meantime, for example with Ctrl+S: nothing to ask.
         let mut discard = !view.is_dirty();
-        let conflicts = view.conflicts();
+        let unresolved = view.unresolved();
         egui::Modal::new(egui::Id::unique("anydiff unsaved dialog")).show(ctx, |ui| {
             if discard {
                 return;
             }
             if view.is_merge() {
                 ui.strong("The merge result is not saved");
-                if conflicts > 0 {
-                    let count = if conflicts == 1 {
-                        "1 conflict is".to_string()
+                if unresolved > 0 {
+                    let count = if unresolved == 1 {
+                        "1 change is".to_string()
                     } else {
-                        format!("{conflicts} conflicts are")
+                        format!("{unresolved} changes are")
                     };
                     ui.label(format!(
-                        "{count} not resolved. Save the result as it is? The merge then does not count as done."
+                        "{count} not applied or resolved. Save the result as it is? The merge then does not count as done."
                     ));
                 } else {
                     ui.label("Save the result before closing?");
@@ -1471,7 +1471,7 @@ impl Session {
                 ui.label("Save the edits before leaving this comparison?");
             }
             ui.horizontal(|ui| {
-                let label = if conflicts > 0 { "Save anyway" } else { "Save" };
+                let label = if unresolved > 0 { "Save anyway" } else { "Save" };
                 save = ui.button(label).clicked();
                 discard |= ui.button("Discard").clicked();
                 cancel = ui.button("Cancel").clicked();

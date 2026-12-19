@@ -97,7 +97,7 @@ A folder on disk inside a Git working tree takes the blob id of unchanged files 
 `anydiff LEFT BASE RIGHT` merges the changes from `BASE` to `LEFT` and from `BASE` to `RIGHT` of three files, as `git merge-file` does. Changes of the two sides that overlap or touch are a conflict, unless they are the same.
 
 - The window saves the result to `--output FILE`, or to `BASE` if it is a file on disk. Otherwise `--output` is needed.
-- With `--wait` the exit code is 0 if the result was saved without unresolved conflicts and not edited after, and 1 if not.
+- With `--wait` the exit code is 0 if the result was saved with every change applied or resolved and not edited after, and 1 if not.
 - `--print` prints the result with each conflict between `<<<<<<<`, `=======` and `>>>>>>>` lines, as Git writes them, and exits with 1 if there are conflicts.
 - The whitespace and line ending options decide which lines are equal.
 
@@ -146,11 +146,14 @@ Files:
 Merge:
 
 - The window shows the left side, the result and the right side. The left and right sides are read-only.
-- The result starts with every change that is not a conflict. A conflict keeps the lines of the base and is red.
-- A change of one side is joined by a band to the result only from that side.
-- The `>>` and `<<` buttons replace the lines of the result with those of the left or right side. Ctrl+click adds them after the lines of the result.
-- Editing inside a conflict resolves it. The `Resolved` button of the toolbar resolves the current conflict as it is.
-- The toolbar counts the conflicts left. Closing the window with a result that is not saved asks first.
+- The result starts as the base: no change is applied until you choose it. A conflict is red.
+- Each change waits for a choice on each side that changed it. The `>>` and `<<` arrows take the lines of that side into the result, and the cross next to them leaves them out. Ctrl+click on an arrow adds the lines after those of the result.
+- A conflict has a choice on both sides: take or leave out the left lines, then the right lines. When both are taken, the second ones go after the first.
+- A change disappears once every side is chosen. A round arrow takes the place of its cross: hovering it outlines the lines of the change, and a click undoes its choices and puts the lines of the base back.
+- The `Apply non-conflicting` button, with the lightning icon, takes at once every change that is not a conflict: the changes of one side only, and those that both sides made the same way.
+- Ctrl+Z undoes one choice at a time, and `Apply non-conflicting` in one step.
+- Editing inside a change counts as its choice. F7 and Shift+F7 go only through the changes that wait.
+- The toolbar counts the changes to apply and the conflicts left. Closing the window with a result that is not saved asks first.
 
 Editing:
 
