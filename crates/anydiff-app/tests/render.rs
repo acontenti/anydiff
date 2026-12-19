@@ -1412,8 +1412,10 @@ fn images_side_by_side_and_their_difference() {
     ));
     let mut harness = start_harness(app, [1000.0, 420.0]);
     let binary = harness.state_mut().file_view().unwrap().binary().unwrap();
+    binary.wait();
     assert!(binary.has_images());
     assert_eq!(binary.differing_pixels(), Some(16 * 12 + 7 * 48));
+    harness.run();
     save(&mut harness, "images");
     harness.get_by_label("Difference").click();
     harness.run();
@@ -1436,8 +1438,10 @@ fn hex_view_of_binary_files() {
     ));
     let mut harness = start_harness(app, [1300.0, 300.0]);
     let binary = harness.state_mut().file_view().unwrap().binary().unwrap();
+    binary.wait();
     assert_eq!(binary.mode, anydiff_app::binary_view::BinaryMode::Hex);
     assert_eq!(binary.differing_bytes(), 2 + 5);
+    harness.run();
     save(&mut harness, "hex");
 }
 

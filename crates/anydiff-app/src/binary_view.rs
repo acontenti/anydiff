@@ -31,77 +31,151 @@ struct Picture {
     texture: Option<egui::TextureHandle>,
 }
 
-pub struct BinaryView {
-    /// The bytes of the left and right file. None for a side without a file.
-    bytes: [Option<Arc<[u8]>>; 2],
+/// What a background thread works out from the bytes of the two files.
+struct Decoded {
     /// The decoded images, if the files are images.
     pictures: [Option<Picture>; 2],
     /// The image of the difference and its number of differing pixels,
     /// if both images have the same size.
     difference: Option<(Picture, usize)>,
-    pub mode: BinaryMode,
     /// Number of bytes that differ at the same offset, counting the bytes past the end
     /// of the shorter file.
     differing_bytes: usize,
 }
 
-impl BinaryView {
-    pub fn new(left: Option<Arc<[u8]>>, right: Option<Arc<[u8]>>) -> BinaryView {
-        let pictures = [decode(left.as_deref()), decode(right.as_deref())];
+impl Decoded {
+    fn new(left: Option<&[u8]>, right: Option<&[u8]>) -> Decoded {
+        let pictures = [decode(left), decode(right)];
         let difference = match &pictures {
             [Some(a), Some(b)] if a.image.resolution() == b.image.resolution() => {
                 Some(difference(a, b))
             }
             _ => None,
         };
-        let differing_bytes = differing_bytes(left.as_deref(), right.as_deref());
-        let mode = if pictures.iter().any(Option::is_some) {
-            BinaryMode::Images
-        } else {
-            BinaryMode::Hex
-        };
-        BinaryView {
-            bytes: [left, right],
+        Decoded {
             pictures,
             difference,
-            mode,
-            differing_bytes,
+            differing_bytes: differing_bytes(left, right),
         }
+    }
+}
+
+pub struct BinaryView {
+    /// The bytes of the left and right file. None for a side without a file.
+    bytes: [Option<Arc<[u8]>>; 2],
+    /// The images and the counts of differences, once the thread that works them out ends.
+    decoded: Option<Decoded>,
+    job: Option<std::sync::mpsc::Receiver<Decoded>>,
+    pub mode: BinaryMode,
+    /// The user chose the mode before the images were decoded: it stays.
+    mode_chosen: bool,
+}
+
+impl BinaryView {
+    /// Starts decoding the images on a background thread, so that large images do not stop
+    /// the window.
+    pub fn new(left: Option<Arc<[u8]>>, right: Option<Arc<[u8]>>) -> BinaryView {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (a, b) = (left.clone(), right.clone());
+        std::thread::spawn(move || {
+            let _ = sender.send(Decoded::new(a.as_deref(), b.as_deref()));
+        });
+        BinaryView {
+            bytes: [left, right],
+            decoded: None,
+            job: Some(receiver),
+            mode: BinaryMode::Images,
+            mode_chosen: false,
+        }
+    }
+
+    /// Takes the result of the thread if it ended. True once it is there.
+    fn poll(&mut self) -> bool {
+        if let Some(job) = &self.job
+            && let Ok(decoded) = job.try_recv()
+        {
+            self.job = None;
+            self.adopt(decoded);
+        }
+        self.decoded.is_some()
+    }
+
+    /// Waits for the thread, as the tests do.
+    pub fn wait(&mut self) {
+        if let Some(job) = self.job.take()
+            && let Ok(decoded) = job.recv()
+        {
+            self.adopt(decoded);
+        }
+    }
+
+    fn adopt(&mut self, decoded: Decoded) {
+        if !self.mode_chosen {
+            self.mode = if decoded.pictures.iter().any(Option::is_some) {
+                BinaryMode::Images
+            } else {
+                BinaryMode::Hex
+            };
+        }
+        self.decoded = Some(decoded);
     }
 
     /// True if at least one side is an image that could be decoded.
     pub fn has_images(&self) -> bool {
-        self.pictures.iter().any(Option::is_some)
+        self.decoded
+            .as_ref()
+            .is_some_and(|d| d.pictures.iter().any(Option::is_some))
     }
 
     /// Number of pixels that differ, if both sides are images of the same size.
     pub fn differing_pixels(&self) -> Option<usize> {
-        self.difference.as_ref().map(|(_, count)| *count)
+        let decoded = self.decoded.as_ref()?;
+        decoded.difference.as_ref().map(|(_, count)| *count)
     }
 
     pub fn differing_bytes(&self) -> usize {
-        self.differing_bytes
+        self.decoded.as_ref().map_or(0, |d| d.differing_bytes)
     }
 
     /// Draws the toolbar and the comparison. `labels` names the two sides.
     pub fn show(&mut self, ui: &mut Ui, labels: [&str; 2]) {
         let palette = Palette::new(ui.visuals().dark_mode);
+        if !self.poll() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Decoding the images…");
+                if ui.button("Show the bytes").clicked() {
+                    self.mode = BinaryMode::Hex;
+                    self.mode_chosen = true;
+                }
+            });
+            ui.separator();
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(30));
+            if self.mode == BinaryMode::Hex {
+                self.show_hex(ui, labels, &palette);
+            }
+            return;
+        }
+        let differing_bytes = self.differing_bytes();
         ui.horizontal(|ui| {
             if self.has_images() {
+                let before = self.mode;
                 ui.selectable_value(&mut self.mode, BinaryMode::Images, "Images");
-                if self.difference.is_some() {
+                if self.differing_pixels().is_some() {
                     ui.selectable_value(&mut self.mode, BinaryMode::Difference, "Difference")
                         .on_hover_text("The pixels that differ in red, over the left image");
                 }
                 ui.selectable_value(&mut self.mode, BinaryMode::Hex, "Hex");
+                self.mode_chosen |= self.mode != before;
                 ui.separator();
             }
-            let summary = match (self.differing_pixels(), self.differing_bytes) {
+            let summary = match (self.differing_pixels(), differing_bytes) {
                 (_, 0) => "The files are equal".to_string(),
                 (Some(pixels), _) => format!(
                     "{} differ, {}",
                     count(pixels, "pixel", "pixels"),
-                    count(self.differing_bytes, "byte", "bytes")
+                    count(differing_bytes, "byte", "bytes")
                 ),
                 (None, bytes) => format!("{} differ", count(bytes, "byte", "bytes")),
             };
@@ -126,7 +200,11 @@ impl BinaryView {
                     ui.vertical(|ui| {
                         ui.strong(label);
                         let size = self.bytes[side].as_ref().map(|b| b.len());
-                        match (&mut self.pictures[side], size) {
+                        let picture = self
+                            .decoded
+                            .as_mut()
+                            .and_then(|d| d.pictures[side].as_mut());
+                        match (picture, size) {
                             (Some(picture), Some(size)) => {
                                 let [w, h] = picture.image.resolution();
                                 ui.weak(format!(
@@ -155,7 +233,7 @@ impl BinaryView {
     fn show_difference(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let width = ui.available_width();
-        if let Some((picture, _)) = &mut self.difference {
+        if let Some((picture, _)) = self.decoded.as_mut().and_then(|d| d.difference.as_mut()) {
             paint_picture(ui, &ctx, picture, 2, width);
         }
     }
@@ -395,7 +473,8 @@ mod tests {
                 [10, 20, 30, 255]
             }
         });
-        let view = BinaryView::new(Some(left), Some(right));
+        let mut view = BinaryView::new(Some(left), Some(right));
+        view.wait();
         assert!(view.has_images());
         assert_eq!(view.mode, BinaryMode::Images);
         assert_eq!(view.differing_pixels(), Some(1));
@@ -404,24 +483,28 @@ mod tests {
 
     #[test]
     fn images_of_different_sizes_have_no_difference_image() {
-        let view = BinaryView::new(
+        let mut view = BinaryView::new(
             Some(png(2, 2, |_, _| [0, 0, 0, 255])),
             Some(png(3, 2, |_, _| [0, 0, 0, 255])),
         );
+        view.wait();
         assert!(view.has_images());
         assert_eq!(view.differing_pixels(), None);
     }
 
     #[test]
     fn other_files_show_bytes() {
-        let view = BinaryView::new(
+        let mut view = BinaryView::new(
             Some(Arc::from(&b"\0abc"[..])),
             Some(Arc::from(&b"\0abd!"[..])),
         );
+        // Before the thread ends, nothing is known yet.
+        view.wait();
         assert!(!view.has_images());
         assert_eq!(view.mode, BinaryMode::Hex);
         assert_eq!(view.differing_bytes(), 2);
-        let none = BinaryView::new(None, Some(Arc::from(&b"\0\x01"[..])));
+        let mut none = BinaryView::new(None, Some(Arc::from(&b"\0\x01"[..])));
+        none.wait();
         assert_eq!(none.differing_bytes(), 2);
     }
 }
