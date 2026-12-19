@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anydiff_core::{DiffOptions, Locator};
 use egui::{Key, Modifiers, Ui};
 
-use crate::app::{Loaded, Session, TabEvent};
+use crate::app::{ClosedTab, Loaded, Session, TabEvent};
 use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
 use crate::history_panel::HistoryPanel;
@@ -26,7 +26,12 @@ pub struct App {
     recents: Rc<RefCell<Recents>>,
     /// Fonts and style are set.
     styled: bool,
+    /// What the closed tabs showed, the last closed at the end.
+    closed: Vec<ClosedTab>,
 }
+
+/// How many closed tabs Ctrl+Shift+T can open again.
+const CLOSED_TABS: usize = 20;
 
 impl App {
     fn with_tab(tab: Session) -> App {
@@ -36,6 +41,7 @@ impl App {
             active: 0,
             recents,
             styled: false,
+            closed: Vec::new(),
         }
     }
 
@@ -179,6 +185,8 @@ impl App {
         let keys = ctx.input_mut(|i| {
             if !free {
                 None
+            } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::T) {
+                Some(TabEvent::Reopen)
             } else if i.consume_key(Modifiers::COMMAND, Key::T) {
                 Some(TabEvent::New)
             } else if i.consume_key(Modifiers::COMMAND, Key::W) {
@@ -216,6 +224,24 @@ impl App {
                 self.tabs.push(tab);
                 self.select(self.tabs.len() - 1, &ctx);
             }
+            Some(TabEvent::Reopen) => {
+                if let Some(closed) = self.closed.pop() {
+                    let tab = self.tab().reopen(closed, &ctx);
+                    // An empty start screen gives its place to the tab.
+                    if self.tabs.len() == 1 && self.tab().is_empty_start() {
+                        self.tabs.clear();
+                        self.active = 0;
+                    }
+                    self.tabs.push(tab);
+                    let last = self.tabs.len() - 1;
+                    if last == 0 {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                            self.tab().window_title.clone(),
+                        ));
+                    }
+                    self.select(last, &ctx);
+                }
+            }
             Some(TabEvent::Select(index)) => self.select(index, &ctx),
             Some(TabEvent::Close(index)) if index < self.tabs.len() => {
                 if index != self.active {
@@ -244,6 +270,12 @@ impl App {
             return;
         };
         let closed = self.tabs.remove(index);
+        if let Some(reopen) = closed.closed_tab() {
+            if self.closed.len() == CLOSED_TABS {
+                self.closed.remove(0);
+            }
+            self.closed.push(reopen);
+        }
         if self.tabs.is_empty() {
             let mut tab = closed.new_tab();
             if let Some(start) = tab.start_screen() {

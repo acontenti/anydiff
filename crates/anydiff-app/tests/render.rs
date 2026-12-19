@@ -1607,3 +1607,56 @@ fn next_and_previous_file_of_folders() {
     }
     assert!(shown_file(&mut harness).contains("new_name.rs"));
 }
+
+#[test]
+fn closed_tabs_open_again() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/one.txt", "1\n")
+        .write("a/two.txt", "2\n")
+        .write("b/one.txt", "one\n")
+        .write("b/two.txt", "two\n")
+        .write("c.txt", "c\n")
+        .write("d.txt", "d\n");
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1100.0, 360.0]);
+    open_from_start(&mut harness, &path("a"), &path("b"));
+    harness.key_press(Key::ArrowDown);
+    harness.run();
+    harness.key_press(Key::ArrowDown);
+    harness.run();
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(shown_file(&mut harness).ends_with("two.txt"));
+
+    // A second tab with two files, closed first.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::T);
+    harness.run();
+    let start = harness.state_mut().start_screen().unwrap();
+    start.left.clear();
+    start.right.clear();
+    open_from_start(&mut harness, &path("c.txt"), &path("d.txt"));
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    harness.run();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    harness.run();
+    assert!(harness.state_mut().start_screen().is_some());
+
+    // The tab closed last comes back first, in place of the empty start screen,
+    // with the file of the folders that was open.
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
+    wait_until_loaded(&mut harness);
+    assert_eq!(harness.state().tabs().0.len(), 1);
+    assert!(shown_file(&mut harness).ends_with("two.txt"));
+    assert!(harness.state_mut().folder_view().is_some());
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
+    wait_until_loaded(&mut harness);
+    let (titles, active) = harness.state().tabs();
+    assert_eq!(titles.len(), 2);
+    assert_eq!(active, 1);
+    assert_eq!(titles[1], "c.txt · d.txt");
+    // Nothing more to open.
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
+    harness.run();
+    assert_eq!(harness.state().tabs().0.len(), 2);
+}

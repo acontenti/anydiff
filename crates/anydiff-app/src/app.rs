@@ -105,6 +105,13 @@ enum Pending {
     OpenPair(usize, Option<bool>),
 }
 
+/// What a closed tab showed, to open it again.
+pub(crate) struct ClosedTab {
+    request: Request,
+    /// The file of the folders that was open, by its path in the folders.
+    file: Option<String>,
+}
+
 /// The dialog that replaces one side of the comparison shown.
 struct ChangeSide {
     /// 0 for the left side, 1 for the right side.
@@ -159,6 +166,10 @@ pub struct Session {
     /// Theme and zoom of the last frame, for the preferences.
     theme: egui::ThemePreference,
     zoom: f32,
+    /// The request of the comparison on the screen, without the files opened over folders.
+    shown_request: Option<Request>,
+    /// The path of a file to open once the folders of the comparison that loads are on the screen.
+    open_after_load: Option<String>,
     /// Show the list of files of the folder comparison at the left of a file, and its width.
     files_panel: bool,
     files_panel_width: f32,
@@ -193,6 +204,8 @@ impl Session {
             history: None,
             theme: egui::ThemePreference::System,
             zoom: 1.0,
+            shown_request: None,
+            open_after_load: None,
             files_panel: true,
             files_panel_width: crate::settings::FILES_PANEL_WIDTH,
         }
@@ -451,6 +464,7 @@ impl Session {
                 }
             }
         } else {
+            self.shown_request = Some(request.clone());
             self.screen = screen_for(loaded, self.options, self.mode, self.collapse);
             if request.remember && request.texts.iter().all(Option::is_none) {
                 self.recents.borrow_mut().add(&request.sides);
@@ -465,6 +479,20 @@ impl Session {
             Texts::default()
         };
         self.file_sides = file_sides;
+        if let Some(path) = self.open_after_load.take()
+            && let Screen::Ready {
+                folders: Some(folders),
+                file: None,
+            } = &self.screen
+            && let Some(index) = folders
+                .view
+                .comparison
+                .pairs
+                .iter()
+                .position(|pair| pair.path() == path)
+        {
+            self.open_pair_at(index, Some(true), ctx);
+        }
     }
 
     fn file_view_for(&self, left: FileInput, right: FileInput) -> FileView {
@@ -954,6 +982,41 @@ impl Session {
         tab
     }
 
+    /// What this tab shows, to open it again after it is closed. None for the start screen.
+    pub(crate) fn closed_tab(&self) -> Option<ClosedTab> {
+        let request = self.shown_request.clone()?;
+        let file = match &self.screen {
+            Screen::Ready {
+                folders: Some(folders),
+                file: Some(_),
+            } => folders
+                .view
+                .selected_pair()
+                .map(|index| folders.view.comparison.pairs[index].path().to_string()),
+            _ => None,
+        };
+        Some(ClosedTab { request, file })
+    }
+
+    /// A new tab that opens again what a closed tab showed.
+    pub(crate) fn reopen(&self, closed: ClosedTab, ctx: &egui::Context) -> Session {
+        let mut tab = self.new_tab();
+        let sides: Vec<String> = closed
+            .request
+            .sides
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        tab.screen = Screen::Start(StartScreen::with_sides(&sides));
+        tab.open_after_load = closed.file;
+        let request = Request {
+            remember: false,
+            ..closed.request
+        };
+        tab.open(request, ctx);
+        tab
+    }
+
     /// Asks to close this tab, after the question about unsaved edits.
     pub(crate) fn ask_to_close_tab(&mut self) {
         if self.has_unsaved_edits() {
@@ -971,6 +1034,12 @@ impl Session {
     /// Makes the window wait for the outcome of the merge of this tab.
     pub(crate) fn set_merge_outcome(&mut self, outcome: Arc<AtomicBool>) {
         self.merge_outcome = Some(outcome);
+    }
+
+    /// True if the tab shows the start screen with empty fields, and loads nothing.
+    pub(crate) fn is_empty_start(&self) -> bool {
+        self.loading.is_none()
+            && matches!(&self.screen, Screen::Start(start) if start.sides().iter().all(String::is_empty))
     }
 
     /// True if the window is a merge tool that waits for this merge.
@@ -1447,6 +1516,8 @@ enum TitleAction {
 /// What a click on the tabs of the title bar, or a key, asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TabEvent {
+    /// Open again the tab closed last.
+    Reopen,
     /// A new tab with the start screen.
     New,
     Select(usize),
