@@ -1125,3 +1125,97 @@ fn f5_compares_the_folders_again_and_keeps_the_filter() {
     // A refresh is not a new recent comparison.
     assert_eq!(harness.state().recents().len(), 1);
 }
+
+/// Opens the menu of a row of the folder view with a right click.
+fn row_menu(harness: &mut Harness<'_, App>, label: &str) {
+    let center = harness.get_by_label(label).rect().center();
+    harness.hover_at(center);
+    harness.run();
+    harness.event(egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Secondary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.event(egui::Event::PointerButton {
+        pos: center,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+}
+
+#[test]
+fn copy_and_delete_files_of_folders() {
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/one.rs", "1\n")
+        .write("a/src/two.rs", "two\n")
+        .write("a/src/three.rs", "3\n")
+        .write("b/one.rs", "ONE\n")
+        .write("b/extra.txt", "x\n");
+    let dir = |name: &str| repo.path().join(name);
+    let mut harness = start_harness(App::start(), [900.0, 360.0]);
+    open_from_start(
+        &mut harness,
+        &dir("a").display().to_string(),
+        &dir("b").display().to_string(),
+    );
+
+    // Copy the folder src from the left to the right.
+    row_menu(&mut harness, "src/");
+    save(&mut harness, "folder_menu");
+    harness
+        .get_by_label(&format!("{}  Copy to the right", icon::ARROW_RIGHT))
+        .click();
+    harness.run();
+    save(&mut harness, "folder_copy_dialog");
+    harness.get_by_label("Copy").click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        std::fs::read_to_string(dir("b/src/two.rs")).unwrap(),
+        "two\n"
+    );
+    assert!(dir("b/src/three.rs").exists());
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().visible_paths(),
+        ["extra.txt", "one.rs"]
+    );
+
+    // Copy one file from the right to the left.
+    row_menu(&mut harness, "one.rs");
+    harness
+        .get_by_label(&format!("{}  Copy to the left", icon::ARROW_LEFT))
+        .click();
+    harness.run();
+    harness.get_by_label("Copy").click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(std::fs::read_to_string(dir("a/one.rs")).unwrap(), "ONE\n");
+
+    // Delete a file that is only on the right, after a question that can be cancelled.
+    row_menu(&mut harness, "extra.txt");
+    harness
+        .get_by_label(&format!("{}  Delete on the right", icon::TRASH))
+        .click();
+    harness.run();
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert!(dir("b/extra.txt").exists());
+    row_menu(&mut harness, "extra.txt");
+    harness
+        .get_by_label(&format!("{}  Delete on the right", icon::TRASH))
+        .click();
+    harness.run();
+    harness.get_by_label("Delete").click();
+    wait_until_loaded(&mut harness);
+    assert!(!dir("b/extra.txt").exists());
+    assert!(
+        harness
+            .state_mut()
+            .folder_view()
+            .unwrap()
+            .visible_paths()
+            .is_empty()
+    );
+}

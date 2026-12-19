@@ -171,6 +171,7 @@ Folders:
 - A folder with the same Git tree id on both sides is one row with its number of files. Click it, or select it and press Right or Enter, to list its files.
 - Double-click a file, or select it with the arrow keys and press Enter, to compare it. Esc goes back to the tree.
 - F5, or the button with a round arrow, compares the folders again, with the same filters, collapsed folders and selection.
+- The menu of a row, with a right click, copies its file, or the changed files of its folder, to the other side, or deletes them on one side. It works on sides that are folders on disk. A copy replaces the file it is paired with, also when it was moved. Each action asks first, the files are deleted for good, not moved to the trash, and the folders are compared again after it.
 
 ## Install
 

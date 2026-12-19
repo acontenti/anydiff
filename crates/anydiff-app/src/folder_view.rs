@@ -30,6 +30,20 @@ enum Row {
     },
 }
 
+/// A change of the files on disk that the user asked for in the menu of a row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderAction {
+    /// Copy the files of pairs from side `from`, 0 for the left and 1 for the right, to the other side.
+    /// A file replaces the file it is paired with, or goes to the same path.
+    Copy { from: usize, pairs: Vec<usize> },
+    /// Delete the files of pairs on a side, or a whole folder on it.
+    Delete {
+        side: usize,
+        pairs: Vec<usize>,
+        folder: Option<String>,
+    },
+}
+
 /// Which statuses are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Filters {
@@ -140,6 +154,10 @@ pub struct FolderView {
     pub change_request: Option<usize>,
     /// The user asked to compare the folders again, with F5. The app takes it.
     pub refresh_request: bool,
+    /// Which sides are folders on disk that can be changed: left and right.
+    pub writable: [bool; 2],
+    /// A copy or delete that the user asked for. The app asks to confirm it and does it.
+    pub action_request: Option<FolderAction>,
 }
 
 impl FolderView {
@@ -168,6 +186,8 @@ impl FolderView {
             expand_request: None,
             change_request: None,
             refresh_request: false,
+            writable: [false; 2],
+            action_request: None,
         };
         view.rebuild_rows();
         view
@@ -380,6 +400,7 @@ impl FolderView {
         let mut select = None;
         let mut open = None;
         let mut expand = None;
+        let mut action = None;
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(
             ui,
             row_height,
@@ -402,6 +423,12 @@ impl FolderView {
                         )
                     });
                     self.paint_row(ui, rect, row, row_index, &response, dark);
+                    response.context_menu(|ui| {
+                        if let Some(chosen) = self.row_menu(ui, row) {
+                            action = Some(chosen);
+                            ui.close();
+                        }
+                    });
                     if response.clicked() {
                         select = Some(row_index);
                         match row {
@@ -444,6 +471,79 @@ impl FolderView {
         if expand.is_some() {
             self.expand_request = expand;
         }
+        if action.is_some() {
+            self.action_request = action;
+        }
+    }
+
+    /// The pairs that a row stands for: its pair, or the changed pairs under its folder.
+    fn row_pairs(&self, row: &Row) -> Vec<usize> {
+        match row {
+            Row::Pair { index, .. } => vec![*index],
+            Row::Folder { path, .. } => {
+                let prefix = format!("{path}/");
+                let under = |entry: &Option<anydiff_core::Entry>| {
+                    entry.as_ref().is_some_and(|e| e.path.starts_with(&prefix))
+                };
+                (0..self.comparison.pairs.len())
+                    .filter(|&i| {
+                        let pair = &self.comparison.pairs[i];
+                        pair.status != Status::Equal && (under(&pair.left) || under(&pair.right))
+                    })
+                    .collect()
+            }
+            Row::EqualFolder { .. } => Vec::new(),
+        }
+    }
+
+    /// The menu of a row: copy its files to the other side, or delete them on one side.
+    fn row_menu(&self, ui: &mut Ui, row: &Row) -> Option<FolderAction> {
+        use egui_phosphor::regular as icon;
+        let pairs = self.row_pairs(row);
+        let has = |side: usize| {
+            pairs.iter().any(|&i| {
+                let pair = &self.comparison.pairs[i];
+                [&pair.left, &pair.right][side].is_some()
+            })
+        };
+        let folder = match row {
+            Row::Folder { path, .. } => Some(path.clone()),
+            Row::EqualFolder { index, .. } => {
+                Some(self.comparison.equal_folders[*index].path.clone())
+            }
+            Row::Pair { .. } => None,
+        };
+        let mut chosen = None;
+        for (from, label) in [
+            (0, format!("{}  Copy to the right", icon::ARROW_RIGHT)),
+            (1, format!("{}  Copy to the left", icon::ARROW_LEFT)),
+        ] {
+            let enabled = self.writable[1 - from] && has(from);
+            if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+                chosen = Some(FolderAction::Copy {
+                    from,
+                    pairs: pairs.clone(),
+                });
+            }
+        }
+        ui.separator();
+        for (side, label) in [
+            (0, format!("{}  Delete on the left", icon::TRASH)),
+            (1, format!("{}  Delete on the right", icon::TRASH)),
+        ] {
+            let exists = has(side) || matches!(row, Row::EqualFolder { .. });
+            if ui
+                .add_enabled(self.writable[side] && exists, egui::Button::new(label))
+                .clicked()
+            {
+                chosen = Some(FolderAction::Delete {
+                    side,
+                    pairs: pairs.clone(),
+                    folder: folder.clone(),
+                });
+            }
+        }
+        chosen
     }
 
     /// Text of a row for screen readers and tests.

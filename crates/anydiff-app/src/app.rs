@@ -9,7 +9,7 @@ use anydiff_core::{CompareOptions, DiffOptions, Entry, Locator, NodeKind, Rev, S
 use egui::{Key, Ui};
 
 use crate::file_view::{FileView, ViewMode};
-use crate::folder_view::FolderView;
+use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
 use crate::pane::FileInput;
 use crate::settings::{STORAGE_KEY, Settings};
@@ -140,6 +140,8 @@ pub struct App {
     change: Option<ChangeSide>,
     /// A file dropped on a comparison, waiting for the side it replaces.
     dropped: Option<PathBuf>,
+    /// A copy or delete of the folder view, waiting for confirmation, with its question.
+    folder_action: Option<(FolderAction, String)>,
     /// The commits of a file, at the right of the window.
     history: Option<HistoryPanel>,
     /// Theme and zoom of the last frame, for the preferences.
@@ -168,6 +170,7 @@ impl App {
             file_texts: Texts::default(),
             change: None,
             dropped: None,
+            folder_action: None,
             history: None,
             theme: egui::ThemePreference::System,
             zoom: 1.0,
@@ -373,7 +376,10 @@ impl App {
                 return;
             }
         };
-        self.message = None;
+        // A refresh keeps the message, such as the error of a copy that came before it.
+        if !request.refresh {
+            self.message = None;
+        }
         if request.refresh
             && let Loaded::Folders(input) = loaded
         {
@@ -393,6 +399,7 @@ impl App {
                     comparison,
                 );
                 view.adopt_state(&folders.view);
+                view.writable = [on_disk(&left), on_disk(&right)];
                 **folders = Folders { view, left, right };
             }
             return;
@@ -619,6 +626,10 @@ impl App {
                         folders.view.show(ui);
                         change = folders.view.change_request.take();
                         refresh = std::mem::take(&mut folders.view.refresh_request);
+                        if let Some(action) = folders.view.action_request.take() {
+                            let question = describe_action(folders, &action);
+                            self.folder_action = Some((action, question));
+                        }
                         if let Some(index) = folders.view.expand_request.take() {
                             match equal_folder_files(folders, index) {
                                 Ok(files) => folders.view.expand_equal_folder(index, files),
@@ -645,21 +656,6 @@ impl App {
         if let Some(sides) = open {
             self.open_start_sides(&sides, &ctx);
         }
-        if refresh && let [left, right] = self.sides.as_slice() {
-            let sides = vec![left.clone(), right.clone()];
-            self.open(
-                Request {
-                    sides,
-                    output: None,
-                    over_folders: false,
-                    missing_ok: false,
-                    remember: false,
-                    texts: Texts::default(),
-                    refresh: true,
-                },
-                &ctx,
-            );
-        }
         if let Some(side) = change
             && let Some((sides, _)) = self.shown_sides()
         {
@@ -677,6 +673,24 @@ impl App {
         }
         if go_back {
             self.back();
+        }
+        if self.folder_action_dialog(&ctx) {
+            refresh = true;
+        }
+        if refresh && let [left, right] = self.sides.as_slice() {
+            let sides = vec![left.clone(), right.clone()];
+            self.open(
+                Request {
+                    sides,
+                    output: None,
+                    over_folders: false,
+                    missing_ok: false,
+                    remember: false,
+                    texts: Texts::default(),
+                    refresh: true,
+                },
+                &ctx,
+            );
         }
         self.change_side_dialog(&ctx);
         self.dropped_file_dialog(&ctx);
@@ -926,6 +940,46 @@ impl App {
         }
     }
 
+    /// Asks to confirm a copy or delete of the folder view, and does it.
+    /// Returns true if files changed, so that the folders are compared again.
+    fn folder_action_dialog(&mut self, ctx: &egui::Context) -> bool {
+        let Some((action, question)) = &self.folder_action else {
+            return false;
+        };
+        let (mut confirm, mut cancel) = (false, false);
+        let verb = match action {
+            FolderAction::Copy { .. } => "Copy",
+            FolderAction::Delete { .. } => "Delete",
+        };
+        egui::Modal::new(egui::Id::unique("anydiff folder action")).show(ctx, |ui| {
+            ui.set_max_width(520.0);
+            ui.strong(format!("{verb} files"));
+            ui.label(question.as_str());
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                confirm = ui.button(verb).clicked();
+                cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+            });
+        });
+        if cancel {
+            self.folder_action = None;
+            return false;
+        }
+        if !confirm {
+            return false;
+        }
+        let (action, _) = self.folder_action.take().expect("an action");
+        if let Screen::Ready {
+            folders: Some(folders),
+            ..
+        } = &self.screen
+            && let Err(error) = apply_action(folders, &action)
+        {
+            self.message = Some(error);
+        }
+        true
+    }
+
     /// Asks which side a dropped file replaces.
     fn dropped_file_dialog(&mut self, ctx: &egui::Context) {
         let Some(path) = &self.dropped else {
@@ -1132,6 +1186,112 @@ enum TitleAction {
     History,
 }
 
+/// True if a side is a folder on disk that can be changed.
+fn on_disk(source: &Source) -> bool {
+    source.disk_path().is_some() && source.is_writable()
+}
+
+const SIDE_NAMES: [&str; 2] = ["left", "right"];
+
+/// The question that confirms a copy or delete of the folder view.
+fn describe_action(folders: &Folders, action: &FolderAction) -> String {
+    let pairs = &folders.view.comparison.pairs;
+    let entry = |i: usize, side: usize| [&pairs[i].left, &pairs[i].right][side].as_ref();
+    let files = |list: &[usize], side: usize| -> Vec<&str> {
+        list.iter()
+            .filter_map(|&i| entry(i, side).map(|e| e.path.as_str()))
+            .collect()
+    };
+    let what = |names: &[&str]| match names {
+        [one] => one.to_string(),
+        _ => format!("{} files", names.len()),
+    };
+    match action {
+        FolderAction::Copy { from, pairs } => {
+            let names = files(pairs, *from);
+            format!(
+                "Copy {} from the {} to the {}? Files that are there are replaced.",
+                what(&names),
+                SIDE_NAMES[*from],
+                SIDE_NAMES[1 - from]
+            )
+        }
+        FolderAction::Delete {
+            side,
+            folder: Some(folder),
+            ..
+        } => format!(
+            "Delete the folder {folder}/ on the {}, with all its files? This cannot be undone.",
+            SIDE_NAMES[*side]
+        ),
+        FolderAction::Delete { side, pairs, .. } => format!(
+            "Delete {} on the {}? This cannot be undone.",
+            what(&files(pairs, *side)),
+            SIDE_NAMES[*side]
+        ),
+    }
+}
+
+/// Copies or deletes files of the folder view on disk.
+fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> {
+    let sources = [&folders.left, &folders.right];
+    let pairs = &folders.view.comparison.pairs;
+    let root = |side: usize| {
+        sources[side]
+            .disk_path()
+            .filter(|_| sources[side].is_writable())
+            .map(Path::to_path_buf)
+            .ok_or_else(|| format!("the {} side cannot be changed", SIDE_NAMES[side]))
+    };
+    let io = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
+    match action {
+        FolderAction::Copy { from, pairs: list } => {
+            let to_root = root(1 - from)?;
+            for &i in list {
+                let pair = &pairs[i];
+                let entries = [&pair.left, &pair.right];
+                let Some(entry) = entries[*from] else {
+                    continue;
+                };
+                let target = entries[1 - from].as_ref().map_or(&entry.path, |e| &e.path);
+                let bytes = sources[*from]
+                    .reader()
+                    .read(entry)
+                    .map_err(|e| e.to_string())?;
+                let path = to_root.join(target);
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
+                }
+                std::fs::write(&path, bytes).map_err(|e| io(&path, e))?;
+            }
+        }
+        FolderAction::Delete {
+            side,
+            folder: Some(folder),
+            ..
+        } => {
+            if folder.is_empty() {
+                return Err("The compared folder itself is not deleted".to_string());
+            }
+            let path = root(*side)?.join(folder);
+            std::fs::remove_dir_all(&path).map_err(|e| io(&path, e))?;
+        }
+        FolderAction::Delete {
+            side, pairs: list, ..
+        } => {
+            let side_root = root(*side)?;
+            for &i in list {
+                let pair = &pairs[i];
+                if let Some(entry) = [&pair.left, &pair.right][*side] {
+                    let path = side_root.join(&entry.path);
+                    std::fs::remove_file(&path).map_err(|e| io(&path, e))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The title of the window for the sides of a comparison.
 fn window_title(sides: &[Locator]) -> String {
     match sides {
@@ -1189,11 +1349,15 @@ fn screen_for(loaded: Loaded, options: DiffOptions, mode: ViewMode, collapse: bo
             } = *input;
             Screen::Ready {
                 folders: Some(Box::new(Folders {
-                    view: FolderView::new(
-                        left.locator().to_string(),
-                        right.locator().to_string(),
-                        comparison,
-                    ),
+                    view: {
+                        let mut view = FolderView::new(
+                            left.locator().to_string(),
+                            right.locator().to_string(),
+                            comparison,
+                        );
+                        view.writable = [on_disk(&left), on_disk(&right)];
+                        view
+                    },
                     left,
                     right,
                 })),
