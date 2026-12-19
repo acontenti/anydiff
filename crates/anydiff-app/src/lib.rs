@@ -1,6 +1,7 @@
 mod app;
 mod colors;
 mod editor;
+mod external;
 mod file_view;
 mod folder_view;
 mod highlight;

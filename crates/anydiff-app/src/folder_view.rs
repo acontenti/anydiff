@@ -42,7 +42,16 @@ pub enum FolderAction {
         pairs: Vec<usize>,
         folder: Option<String>,
     },
+    /// Open a file of a side with the default app of the system,
+    /// or with `reveal`, show a file or folder in the file manager.
+    Open {
+        side: usize,
+        path: String,
+        reveal: bool,
+    },
 }
+
+const SIDE_NAMES: [&str; 2] = ["left", "right"];
 
 /// Which statuses are shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +165,8 @@ pub struct FolderView {
     pub refresh_request: bool,
     /// Which sides are folders on disk that can be changed: left and right.
     pub writable: [bool; 2],
+    /// Which sides are folders on disk, whose files can be opened.
+    pub on_disk: [bool; 2],
     /// A copy or delete that the user asked for. The app asks to confirm it and does it.
     pub action_request: Option<FolderAction>,
 }
@@ -187,6 +198,7 @@ impl FolderView {
             change_request: None,
             refresh_request: false,
             writable: [false; 2],
+            on_disk: [false; 2],
             action_request: None,
         };
         view.rebuild_rows();
@@ -540,6 +552,58 @@ impl FolderView {
                     side,
                     pairs: pairs.clone(),
                     folder: folder.clone(),
+                });
+            }
+        }
+        ui.separator();
+        // The path of the row on a side, if it is there.
+        let path_on = |side: usize| -> Option<String> {
+            match row {
+                Row::Pair { index, .. } => {
+                    let pair = &self.comparison.pairs[*index];
+                    [&pair.left, &pair.right][side]
+                        .as_ref()
+                        .map(|e| e.path.clone())
+                }
+                _ => folder
+                    .clone()
+                    .filter(|_| has(side) || matches!(row, Row::EqualFolder { .. })),
+            }
+        };
+        for (side, name) in SIDE_NAMES.into_iter().enumerate() {
+            let path = path_on(side).filter(|_| self.on_disk[side]);
+            if matches!(row, Row::Pair { .. })
+                && ui
+                    .add_enabled(
+                        path.is_some(),
+                        egui::Button::new(format!(
+                            "{}  Open the {name} file",
+                            icon::ARROW_SQUARE_OUT
+                        )),
+                    )
+                    .on_hover_text("Open with the default app of the system")
+                    .clicked()
+            {
+                chosen = path.clone().map(|path| FolderAction::Open {
+                    side,
+                    path,
+                    reveal: false,
+                });
+            }
+            if ui
+                .add_enabled(
+                    path.is_some(),
+                    egui::Button::new(format!(
+                        "{}  Show the {name} one in the file manager",
+                        icon::FOLDER_OPEN
+                    )),
+                )
+                .clicked()
+            {
+                chosen = path.map(|path| FolderAction::Open {
+                    side,
+                    path,
+                    reveal: true,
                 });
             }
         }

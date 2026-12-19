@@ -400,6 +400,7 @@ impl App {
                 );
                 view.adopt_state(&folders.view);
                 view.writable = [on_disk(&left), on_disk(&right)];
+                view.on_disk = [left.disk_path().is_some(), right.disk_path().is_some()];
                 **folders = Folders { view, left, right };
             }
             return;
@@ -626,9 +627,21 @@ impl App {
                         folders.view.show(ui);
                         change = folders.view.change_request.take();
                         refresh = std::mem::take(&mut folders.view.refresh_request);
-                        if let Some(action) = folders.view.action_request.take() {
-                            let question = describe_action(folders, &action);
-                            self.folder_action = Some((action, question));
+                        match folders.view.action_request.take() {
+                            Some(FolderAction::Open { side, path, reveal }) => {
+                                let root = [&folders.left, &folders.right][side].disk_path();
+                                if let Some(root) = root
+                                    && let Err(error) =
+                                        crate::external::open(&root.join(&path), reveal)
+                                {
+                                    self.message = Some(error);
+                                }
+                            }
+                            Some(action) => {
+                                let question = describe_action(folders, &action);
+                                self.folder_action = Some((action, question));
+                            }
+                            None => {}
                         }
                         if let Some(index) = folders.view.expand_request.take() {
                             match equal_folder_files(folders, index) {
@@ -949,7 +962,7 @@ impl App {
         let (mut confirm, mut cancel) = (false, false);
         let verb = match action {
             FolderAction::Copy { .. } => "Copy",
-            FolderAction::Delete { .. } => "Delete",
+            FolderAction::Delete { .. } | FolderAction::Open { .. } => "Delete",
         };
         egui::Modal::new(egui::Id::unique("anydiff folder action")).show(ctx, |ui| {
             ui.set_max_width(520.0);
@@ -1229,6 +1242,7 @@ fn describe_action(folders: &Folders, action: &FolderAction) -> String {
             what(&files(pairs, *side)),
             SIDE_NAMES[*side]
         ),
+        FolderAction::Open { path, .. } => path.clone(),
     }
 }
 
@@ -1288,6 +1302,7 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
                 }
             }
         }
+        FolderAction::Open { .. } => {}
     }
     Ok(())
 }
@@ -1356,6 +1371,7 @@ fn screen_for(loaded: Loaded, options: DiffOptions, mode: ViewMode, collapse: bo
                             comparison,
                         );
                         view.writable = [on_disk(&left), on_disk(&right)];
+                        view.on_disk = [left.disk_path().is_some(), right.disk_path().is_some()];
                         view
                     },
                     left,

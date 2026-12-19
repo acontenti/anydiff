@@ -1445,8 +1445,14 @@ impl FileView {
                     .max_rect(header.shrink2(vec2(8.0, 0.0)))
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
-            if self.header(&mut header_ui, side) {
+            let (change, external) = self.header(&mut header_ui, side);
+            if change {
                 self.change_request = Some(side);
+            }
+            if let Some((path, reveal)) = external
+                && let Err(error) = crate::external::open(&path, reveal)
+            {
+                self.message = Some(error);
             }
             let focused = response.has_focus() && self.active == side;
             self.draw_pane(
@@ -1496,12 +1502,15 @@ impl FileView {
     }
 
     /// File name, folder, revision and state of one side, laid out right to left.
-    /// Returns true if the button that replaces the file of a comparison was clicked.
-    fn header(&self, ui: &mut Ui, side: usize) -> bool {
+    /// Returns true if the button that replaces the file of a comparison was clicked,
+    /// and a file to open with another program, from the menu of the name:
+    /// with the default app, or in the file manager if the flag is set.
+    fn header(&self, ui: &mut Ui, side: usize) -> (bool, Option<(std::path::PathBuf, bool)>) {
         use egui::RichText;
         use egui_phosphor::regular as icon;
         let pane = &self.panes[side];
         let mut change = false;
+        let mut external = None;
         ui.weak(RichText::new(pane.info()).small());
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let (state, tip) = if pane.note.is_some() {
@@ -1521,8 +1530,35 @@ impl FileView {
                 .path
                 .file_name()
                 .map_or_else(|| pane.label.clone(), |n| n.to_string_lossy().into_owned());
-            ui.label(RichText::new(name).strong())
+            let on_disk = pane
+                .disk
+                .as_ref()
+                .map(|disk| disk.path.clone())
+                .filter(|path| path.exists());
+            let name = ui
+                .add(egui::Label::new(RichText::new(name).strong()).sense(egui::Sense::click()))
                 .on_hover_text(&pane.label);
+            if let Some(path) = &on_disk {
+                name.context_menu(|ui| {
+                    if ui
+                        .button(format!(
+                            "{}  Open with the default app",
+                            icon::ARROW_SQUARE_OUT
+                        ))
+                        .clicked()
+                    {
+                        external = Some((path.clone(), false));
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!("{}  Show in the file manager", icon::FOLDER_OPEN))
+                        .clicked()
+                    {
+                        external = Some((path.clone(), true));
+                        ui.close();
+                    }
+                });
+            }
             change = self.merge.is_none()
                 && ui
                     .add(egui::Button::new(icon::FOLDER_OPEN).frame(false))
@@ -1554,7 +1590,7 @@ impl FileView {
                 .on_hover_text(&pane.label);
             }
         });
-        change
+        (change, external)
     }
 
     /// Byte under a point of a pane, as a position in the editor text.

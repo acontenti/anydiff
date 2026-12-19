@@ -1219,3 +1219,35 @@ fn copy_and_delete_files_of_folders() {
             .is_empty()
     );
 }
+
+#[test]
+fn open_and_show_are_offered_for_files_on_disk() {
+    use egui_kittest::kittest::NodeT;
+    use egui_phosphor::regular as icon;
+    let enabled = |harness: &Harness<'_, App>, label: &str| {
+        !harness.get_by_label(label).accesskit_node().is_disabled()
+    };
+    let open_left = format!("{}  Open the left file", icon::ARROW_SQUARE_OUT);
+    let show_right = format!(
+        "{}  Show the right one in the file manager",
+        icon::FOLDER_OPEN
+    );
+
+    // Folders on disk: the file can be opened on both sides.
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/one.rs", "1\n").write("b/one.rs", "2\n");
+    let dir = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [900.0, 420.0]);
+    open_from_start(&mut harness, &dir("a"), &dir("b"));
+    row_menu(&mut harness, "one.rs");
+    assert!(enabled(&harness, &open_left));
+    assert!(enabled(&harness, &show_right));
+    save(&mut harness, "folder_menu_open");
+
+    // Folders from Git: nothing to open.
+    let (_repo, app) = folder_app();
+    let mut harness = start_harness(app, [900.0, 420.0]);
+    row_menu(&mut harness, "src/main.rs");
+    assert!(!enabled(&harness, &open_left));
+    assert!(!enabled(&harness, &show_right));
+}
