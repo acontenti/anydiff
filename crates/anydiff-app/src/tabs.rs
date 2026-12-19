@@ -1,0 +1,366 @@
+//! The window: tabs that each hold a comparison, and the preferences they share.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anydiff_core::{DiffOptions, Locator};
+use egui::{Key, Modifiers, Ui};
+
+use crate::app::{Loaded, Session, TabEvent};
+use crate::file_view::{FileView, ViewMode};
+use crate::folder_view::FolderView;
+use crate::history_panel::HistoryPanel;
+use crate::settings::{STORAGE_KEY, Settings};
+use crate::start::{Recents, StartScreen};
+use crate::theme;
+use crate::window;
+
+/// The window: one or more tabs, each with a comparison or the start screen.
+pub struct App {
+    tabs: Vec<Session>,
+    active: usize,
+    /// The comparisons opened last, shared by the tabs.
+    recents: Rc<RefCell<Recents>>,
+    /// Fonts and style are set.
+    styled: bool,
+}
+
+impl App {
+    fn with_tab(tab: Session) -> App {
+        let recents = Rc::new(RefCell::new(Recents::default()));
+        App {
+            tabs: vec![tab.with_recents(Rc::clone(&recents))],
+            active: 0,
+            recents,
+            styled: false,
+        }
+    }
+
+    /// The start screen, with an empty list of recent comparisons.
+    pub fn start() -> App {
+        App::with_tab(Session::start())
+    }
+
+    /// Starts loading both sides on a background thread.
+    pub fn new(left: Locator, right: Locator, options: DiffOptions, ctx: &egui::Context) -> App {
+        App::with_tab(Session::new(left, right, options, ctx))
+    }
+
+    /// Starts loading the three sides of a merge on a background thread.
+    /// The result is saved to `output`.
+    pub fn new_merge(
+        sides: [Locator; 3],
+        output: PathBuf,
+        options: DiffOptions,
+        ctx: &egui::Context,
+    ) -> App {
+        App::with_tab(Session::new_merge(sides, output, options, ctx))
+    }
+
+    /// An app with both sides already loaded.
+    pub fn from_loaded(loaded: Loaded) -> App {
+        App::with_tab(Session::from_loaded(loaded))
+    }
+
+    /// Sets the options of the comparisons that open.
+    pub fn with_options(mut self, options: DiffOptions) -> App {
+        self.tabs = self
+            .tabs
+            .into_iter()
+            .map(|tab| tab.with_options(options))
+            .collect();
+        self
+    }
+
+    /// Applies saved preferences: theme, view mode and zoom.
+    pub fn with_settings(mut self, settings: &Settings, ctx: &egui::Context) -> App {
+        self.tabs = self
+            .tabs
+            .into_iter()
+            .map(|tab| tab.with_settings(settings, ctx))
+            .collect();
+        self
+    }
+
+    /// Keeps the recent comparisons in a file.
+    pub fn with_recents(self, recents: Recents) -> App {
+        *self.recents.borrow_mut() = recents;
+        self
+    }
+
+    fn tab(&self) -> &Session {
+        &self.tabs[self.active]
+    }
+
+    fn tab_mut(&mut self) -> &mut Session {
+        &mut self.tabs[self.active]
+    }
+
+    /// The preferences of the tab shown.
+    pub fn settings(&self) -> Settings {
+        self.tab().settings()
+    }
+
+    /// Sets the view mode of the file view of the tab shown.
+    pub fn set_view_mode(&mut self, mode: ViewMode) {
+        self.tab_mut().set_view_mode(mode);
+    }
+
+    /// The folder view of the tab shown, if both sides are folders.
+    pub fn folder_view(&mut self) -> Option<&mut FolderView> {
+        self.tab_mut().folder_view()
+    }
+
+    /// The file view of the tab shown, if one is shown.
+    pub fn file_view(&mut self) -> Option<&mut FileView> {
+        self.tab_mut().file_view()
+    }
+
+    /// The start screen of the tab shown, if it is shown.
+    pub fn start_screen(&mut self) -> Option<&mut StartScreen> {
+        self.tab_mut().start_screen()
+    }
+
+    /// The history panel of the tab shown, if it is open.
+    pub fn history(&mut self) -> Option<&mut HistoryPanel> {
+        self.tab_mut().history()
+    }
+
+    /// The recent comparisons.
+    pub fn recents(&self) -> Vec<Vec<String>> {
+        self.recents.borrow().list.clone()
+    }
+
+    /// True while the comparison of the tab shown loads.
+    pub fn is_loading(&self) -> bool {
+        self.tab().is_loading()
+    }
+
+    /// The error of the last comparison or side that did not open in the tab shown.
+    pub fn message(&self) -> Option<&str> {
+        self.tab().message()
+    }
+
+    /// True if the file view of the tab shown has edits that are not saved.
+    pub fn has_unsaved_edits(&self) -> bool {
+        self.tab().has_unsaved_edits()
+    }
+
+    /// True while the tab shown shows a file comparison.
+    pub fn shows_file(&self) -> bool {
+        self.tab().shows_file()
+    }
+
+    /// The zoom of the text: 1 is the normal size.
+    pub fn zoom(&self) -> f32 {
+        self.tab().zoom()
+    }
+
+    /// The titles of the tabs, and the index of the one shown.
+    pub fn tabs(&self) -> (Vec<String>, usize) {
+        (
+            self.tabs.iter().map(Session::tab_title).collect(),
+            self.active,
+        )
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        if !self.styled {
+            theme::setup(&ctx, self.tab().zoom());
+            self.styled = true;
+        }
+        self.close_window_after_questions(&ctx);
+        // A window that a merge tool waits for stays on its merge.
+        let free = !self.tab().is_merge_tool();
+        let keys = ctx.input_mut(|i| {
+            if !free {
+                None
+            } else if i.consume_key(Modifiers::COMMAND, Key::T) {
+                Some(TabEvent::New)
+            } else if i.consume_key(Modifiers::COMMAND, Key::W) {
+                Some(TabEvent::Close(self.active))
+            } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab) {
+                let count = self.tabs.len();
+                Some(TabEvent::Select((self.active + count - 1) % count))
+            } else if i.consume_key(Modifiers::COMMAND, Key::Tab) {
+                Some(TabEvent::Select((self.active + 1) % self.tabs.len()))
+            } else {
+                None
+            }
+        });
+        let titles: Vec<String> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                let title = tab.tab_title();
+                if tab.has_unsaved_edits() {
+                    format!("{title}  ●")
+                } else {
+                    title
+                }
+            })
+            .collect();
+        let active = self.active;
+        let tab = self.tab_mut();
+        tab.strip = titles;
+        tab.strip_index = active;
+        tab.show(ui);
+        let event = keys.or(tab.tab_event.take());
+        match event {
+            Some(TabEvent::New) => {
+                let tab = self.tab().new_tab();
+                self.tabs.push(tab);
+                self.select(self.tabs.len() - 1, &ctx);
+            }
+            Some(TabEvent::Select(index)) => self.select(index, &ctx),
+            Some(TabEvent::Close(index)) if index < self.tabs.len() => {
+                if index != self.active {
+                    self.select(index, &ctx);
+                }
+                self.tab_mut().ask_to_close_tab();
+            }
+            _ => {}
+        }
+        self.remove_closed_tabs(&ctx);
+    }
+
+    /// Shows a tab.
+    fn select(&mut self, index: usize, ctx: &egui::Context) {
+        if index < self.tabs.len() && index != self.active {
+            self.active = index;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                self.tab().window_title.clone(),
+            ));
+        }
+    }
+
+    /// Removes the tabs that the user closed. The last tab is replaced with the start screen.
+    fn remove_closed_tabs(&mut self, ctx: &egui::Context) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.close_tab) else {
+            return;
+        };
+        let closed = self.tabs.remove(index);
+        if self.tabs.is_empty() {
+            let mut tab = closed.new_tab();
+            if let Some(start) = tab.start_screen() {
+                *start = StartScreen::default();
+            }
+            self.tabs.push(tab);
+        }
+        self.active = if index < self.active || self.active >= self.tabs.len() {
+            self.active.saturating_sub(1)
+        } else {
+            self.active
+        };
+        self.active = self.active.min(self.tabs.len() - 1);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+            self.tab().window_title.clone(),
+        ));
+    }
+
+    /// When the window is asked to close, shows each tab with unsaved edits in turn and asks
+    /// about them. The window closes when no tab is left to ask about.
+    fn close_window_after_questions(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        let waiting = self
+            .tabs
+            .iter()
+            .position(|tab| tab.has_unsaved_edits() && !tab.closing);
+        if let Some(index) = waiting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.select(index, ctx);
+            self.tab_mut().ask_before_closing();
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.show(ui);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(STORAGE_KEY, self.settings().to_text());
+    }
+
+    /// The window keeps only its preferences, not the state of every widget.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+}
+
+/// Opens the window and blocks until it is closed.
+/// With two sides the window compares them, without sides it shows the start screen.
+/// Without `options` the window uses the options saved by its last run.
+pub fn run(sides: Option<[Locator; 2]>, options: Option<DiffOptions>) -> Result<(), String> {
+    let title = match &sides {
+        Some([left, right]) => format!("{left}  vs  {right}  - anydiff"),
+        None => "anydiff".to_string(),
+    };
+    eframe::run_native(
+        "anydiff",
+        native_options(title),
+        Box::new(move |cc| {
+            let settings = Settings::load(cc.storage);
+            let options = options.unwrap_or(settings.options);
+            let app = match sides {
+                Some([left, right]) => App::new(left, right, options, &cc.egui_ctx),
+                None => App::start().with_options(options),
+            };
+            Ok(Box::new(
+                app.with_recents(Recents::of_user())
+                    .with_settings(&settings, &cc.egui_ctx),
+            ))
+        }),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Opens a merge window and blocks until it is closed.
+/// Returns true if the result was saved without unresolved conflicts and not edited after.
+pub fn run_merge(
+    sides: [Locator; 3],
+    output: PathBuf,
+    options: Option<DiffOptions>,
+) -> Result<bool, String> {
+    let title = format!("Merge into {}  - anydiff", output.display());
+    let outcome = Arc::new(AtomicBool::new(false));
+    let shared = Arc::clone(&outcome);
+    eframe::run_native(
+        "anydiff",
+        native_options(title),
+        Box::new(move |cc| {
+            let settings = Settings::load(cc.storage);
+            let options = options.unwrap_or(settings.options);
+            let mut app = App::new_merge(sides, output, options, &cc.egui_ctx)
+                .with_settings(&settings, &cc.egui_ctx);
+            app.tab_mut().set_merge_outcome(shared);
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(outcome.load(Ordering::Relaxed))
+}
+
+fn native_options(title: String) -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: {
+            let builder = egui::ViewportBuilder::default()
+                .with_title(title)
+                .with_inner_size([1400.0, 900.0])
+                .with_min_inner_size([640.0, 360.0])
+                .with_decorations(false);
+            match window::icon() {
+                Some(icon) => builder.with_icon(icon),
+                None => builder,
+            }
+        },
+        ..Default::default()
+    }
+}

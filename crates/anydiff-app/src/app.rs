@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -12,7 +14,7 @@ use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
 use crate::pane::FileInput;
-use crate::settings::{STORAGE_KEY, Settings};
+use crate::settings::Settings;
 use crate::start::{Recents, StartScreen};
 use crate::theme;
 use crate::window;
@@ -95,8 +97,8 @@ struct Load {
 enum Pending {
     Back,
     Close,
-    /// Go to the start screen.
-    Start,
+    /// Close this tab.
+    CloseTab,
     Open(Request),
 }
 
@@ -111,17 +113,24 @@ struct ChangeSide {
     paste: bool,
 }
 
-pub struct App {
+pub struct Session {
     screen: Screen,
     /// A comparison that is loading. The screen stays until it is loaded.
     loading: Option<Load>,
     /// Error from opening a comparison, a side or a file of the folder view.
     message: Option<String>,
     pending: Option<Pending>,
-    /// The user chose to close the window.
-    closing: bool,
-    /// Fonts and style are set.
-    styled: bool,
+    /// The user chose to close the window, after the question about unsaved edits of this tab.
+    pub(crate) closing: bool,
+    /// The user chose to close this tab. The tabs remove it.
+    pub(crate) close_tab: bool,
+    /// Titles of the tabs and the index of this one, set by the tabs before each frame.
+    pub(crate) strip: Vec<String>,
+    pub(crate) strip_index: usize,
+    /// What a click on the tabs of the title bar asks for. The tabs take it.
+    pub(crate) tab_event: Option<TabEvent>,
+    /// The title of the window for this tab.
+    pub(crate) window_title: String,
     logo: Option<egui::TextureHandle>,
     /// Options of every file comparison that opens. They follow the toolbar of the file view.
     options: DiffOptions,
@@ -130,7 +139,7 @@ pub struct App {
     collapse: bool,
     /// Set every frame to whether the merge succeeded, for the process that waits for the window.
     merge_outcome: Option<Arc<AtomicBool>>,
-    recents: Recents,
+    recents: Rc<RefCell<Recents>>,
     /// The sides of the comparison on the screen. Empty if they are not known.
     sides: Vec<Locator>,
     /// The sides of the two files shown, if they are known and the view is not a merge.
@@ -149,22 +158,26 @@ pub struct App {
     zoom: f32,
 }
 
-impl App {
+impl Session {
     /// The start screen, with an empty list of recent comparisons.
-    pub fn start() -> App {
-        App {
+    pub fn start() -> Session {
+        Session {
             screen: Screen::Start(StartScreen::default()),
             loading: None,
             message: None,
             pending: None,
             closing: false,
-            styled: false,
+            close_tab: false,
+            strip: Vec::new(),
+            strip_index: 0,
+            tab_event: None,
+            window_title: "anydiff".to_string(),
             logo: None,
             options: DiffOptions::default(),
             mode: ViewMode::SideBySide,
             collapse: true,
             merge_outcome: None,
-            recents: Recents::default(),
+            recents: Rc::new(RefCell::new(Recents::default())),
             sides: Vec::new(),
             file_sides: None,
             file_texts: Texts::default(),
@@ -178,8 +191,13 @@ impl App {
     }
 
     /// Starts loading both sides on a background thread.
-    pub fn new(left: Locator, right: Locator, options: DiffOptions, ctx: &egui::Context) -> App {
-        let mut app = App::start().with_options(options);
+    pub fn new(
+        left: Locator,
+        right: Locator,
+        options: DiffOptions,
+        ctx: &egui::Context,
+    ) -> Session {
+        let mut app = Session::start().with_options(options);
         app.open(
             Request {
                 sides: vec![left, right],
@@ -202,8 +220,8 @@ impl App {
         output: PathBuf,
         options: DiffOptions,
         ctx: &egui::Context,
-    ) -> App {
-        let mut app = App::start().with_options(options);
+    ) -> Session {
+        let mut app = Session::start().with_options(options);
         app.open(
             Request {
                 sides: sides.to_vec(),
@@ -220,29 +238,27 @@ impl App {
     }
 
     /// An app with both sides already loaded.
-    pub fn from_loaded(loaded: Loaded) -> App {
-        let mut app = App::start();
+    pub fn from_loaded(loaded: Loaded) -> Session {
+        let mut app = Session::start();
         app.screen = screen_for(loaded, app.options, app.mode, app.collapse);
         app
     }
 
     /// Sets the options of the comparisons that open.
-    pub fn with_options(mut self, options: DiffOptions) -> App {
+    pub fn with_options(mut self, options: DiffOptions) -> Session {
         self.options = options;
         self
     }
 
     /// Applies saved preferences: theme, view mode and zoom.
     /// The comparison options are given to the constructor, which may take them from the command line.
-    pub fn with_settings(mut self, settings: &Settings, ctx: &egui::Context) -> App {
+    pub fn with_settings(mut self, settings: &Settings, ctx: &egui::Context) -> Session {
         self.mode = settings.mode;
         self.collapse = settings.collapse;
         self.theme = settings.theme;
         self.zoom = settings.zoom;
         ctx.set_theme(settings.theme);
-        if self.styled {
-            theme::set_zoom(ctx, self.zoom);
-        }
+        theme::set_zoom(ctx, self.zoom);
         self.set_view_mode(settings.mode);
         self
     }
@@ -258,8 +274,8 @@ impl App {
         }
     }
 
-    /// Keeps the recent comparisons in a file.
-    pub fn with_recents(mut self, recents: Recents) -> App {
+    /// Shares the recent comparisons with the other tabs.
+    pub(crate) fn with_recents(mut self, recents: Rc<RefCell<Recents>>) -> Session {
         self.recents = recents;
         self
     }
@@ -301,11 +317,6 @@ impl App {
             Screen::Start(start) => Some(start),
             _ => None,
         }
-    }
-
-    /// The recent comparisons.
-    pub fn recents(&self) -> &[Vec<String>] {
-        &self.recents.list
     }
 
     /// True while a comparison loads.
@@ -430,10 +441,11 @@ impl App {
         } else {
             self.screen = screen_for(loaded, self.options, self.mode, self.collapse);
             if request.remember && request.texts.iter().all(Option::is_none) {
-                self.recents.add(&request.sides);
+                self.recents.borrow_mut().add(&request.sides);
             }
             self.sides = request.sides;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(&self.sides)));
+            self.window_title = window_title(&self.sides);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.window_title.clone()));
         }
         self.file_texts = if file_sides.is_some() {
             request.texts
@@ -448,17 +460,6 @@ impl App {
         view.mode = self.mode;
         view.set_collapse(self.collapse);
         view
-    }
-
-    /// Shows the start screen with the sides of the comparison on the screen.
-    fn go_to_start(&mut self, ctx: &egui::Context) {
-        let sides: Vec<String> = self.sides.iter().map(ToString::to_string).collect();
-        self.screen = Screen::Start(StartScreen::with_sides(&sides));
-        self.sides.clear();
-        self.file_sides = None;
-        self.history = None;
-        self.message = None;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title("anydiff".into()));
     }
 
     /// The two sides that the swap button and the side headers change:
@@ -547,19 +548,8 @@ impl App {
             let request = self.loading.take().expect("a load").request;
             self.finish_loading(request, result, &ctx);
         }
-        if !self.styled {
-            theme::setup(&ctx, self.zoom);
-            self.styled = true;
-        }
         self.theme = ctx.options(|o| o.theme_preference);
         self.zoom_keys(&ctx);
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.closing
-            && self.has_unsaved_edits()
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.pending = Some(Pending::Close);
-        }
         if let Screen::Ready {
             file: Some(view), ..
         } = &self.screen
@@ -586,13 +576,8 @@ impl App {
                     _ => None,
                 };
             }
-            TitleAction::Start => {
-                if self.has_unsaved_edits() {
-                    self.pending = Some(Pending::Start);
-                } else {
-                    self.go_to_start(&ctx);
-                }
-            }
+            TitleAction::Start => self.tab_event = Some(TabEvent::New),
+            TitleAction::Tab(event) => self.tab_event = Some(event),
         }
         self.history_panel(ui, &ctx);
         let mut open = None;
@@ -606,7 +591,7 @@ impl App {
                 return;
             }
             match &mut self.screen {
-                Screen::Start(start) => open = start.show(ui, &mut self.recents),
+                Screen::Start(start) => open = start.show(ui, &mut self.recents.borrow_mut()),
                 Screen::Ready { folders, file } => {
                     if let Some(text) = self.message.as_ref() {
                         ui.colored_label(ui.visuals().error_fg_color, text.as_str());
@@ -751,6 +736,74 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The title of the tab: the file or folder names of the comparison.
+    pub(crate) fn tab_title(&self) -> String {
+        let name = |locator: &Locator| {
+            locator
+                .path
+                .file_name()
+                .map_or_else(|| locator.to_string(), |n| n.to_string_lossy().into_owned())
+        };
+        let pair = |left: &Locator, right: &Locator| {
+            let (left, right) = (name(left), name(right));
+            if left == right {
+                left
+            } else {
+                format!("{left} · {right}")
+            }
+        };
+        match (
+            &self.screen,
+            self.file_sides.as_ref(),
+            self.sides.as_slice(),
+        ) {
+            (Screen::Start(_), ..) => "New comparison".to_string(),
+            (_, Some([left, right]), _) => pair(left, right),
+            (_, None, [_, base, _]) => format!("Merge {}", name(base)),
+            (_, None, [left, right]) => pair(left, right),
+            _ => "anydiff".to_string(),
+        }
+    }
+
+    /// A new tab with the start screen, with the preferences of this one,
+    /// and the fields set to the sides of this one.
+    pub(crate) fn new_tab(&self) -> Session {
+        let sides: Vec<String> = self.sides.iter().map(ToString::to_string).collect();
+        let mut tab = Session::start();
+        tab.screen = Screen::Start(StartScreen::with_sides(&sides));
+        tab.options = self.options;
+        tab.mode = self.mode;
+        tab.collapse = self.collapse;
+        tab.theme = self.theme;
+        tab.zoom = self.zoom;
+        tab.recents = Rc::clone(&self.recents);
+        tab
+    }
+
+    /// Asks to close this tab, after the question about unsaved edits.
+    pub(crate) fn ask_to_close_tab(&mut self) {
+        if self.has_unsaved_edits() {
+            self.pending = Some(Pending::CloseTab);
+        } else {
+            self.close_tab = true;
+        }
+    }
+
+    /// Asks about the unsaved edits of this tab before the window closes.
+    pub(crate) fn ask_before_closing(&mut self) {
+        self.pending = Some(Pending::Close);
+    }
+
+    /// Makes the window wait for the outcome of the merge of this tab.
+    pub(crate) fn set_merge_outcome(&mut self, outcome: Arc<AtomicBool>) {
+        self.merge_outcome = Some(outcome);
+    }
+
+    /// True if the window is a merge tool that waits for this merge.
+    pub(crate) fn is_merge_tool(&self) -> bool {
+        self.merge_outcome.is_some()
     }
 
     /// The history panel, if it is open.
@@ -1061,7 +1114,7 @@ impl App {
                     if !on_start
                         && ui
                             .button(icon::PLUS)
-                            .on_hover_text("New comparison")
+                            .on_hover_text("New comparison in a new tab (Ctrl+T)")
                             .clicked()
                     {
                         action = TitleAction::Start;
@@ -1116,7 +1169,13 @@ impl App {
                             } => egui::RichText::new(view.labels()),
                             _ => egui::RichText::new("anydiff"),
                         };
-                        ui.add(egui::Label::new(title).truncate());
+                        if self.strip.len() > 1 {
+                            if let Some(event) = tab_strip(ui, &self.strip, self.strip_index) {
+                                action = TitleAction::Tab(event);
+                            }
+                        } else {
+                            ui.add(egui::Label::new(title).truncate());
+                        }
                     });
                 });
             });
@@ -1181,7 +1240,7 @@ impl App {
                     self.closing = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                Pending::Start => self.go_to_start(ctx),
+                Pending::CloseTab => self.close_tab = true,
                 Pending::Open(request) => self.open(request, ctx),
             }
         } else if cancel || save {
@@ -1197,6 +1256,49 @@ enum TitleAction {
     Swap,
     Start,
     History,
+    Tab(TabEvent),
+}
+
+/// What a click on the tabs of the title bar, or a key, asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TabEvent {
+    /// A new tab with the start screen.
+    New,
+    Select(usize),
+    Close(usize),
+}
+
+/// Draws the tabs in the title bar: one button for each, with a close button.
+fn tab_strip(ui: &mut Ui, titles: &[String], active: usize) -> Option<TabEvent> {
+    use egui_phosphor::regular as icon;
+    let mut event = None;
+    ui.spacing_mut().item_spacing.x = 2.0;
+    let width = (ui.available_width() / titles.len() as f32 - 30.0).clamp(60.0, 220.0);
+    for (index, title) in titles.iter().enumerate() {
+        let selected = index == active;
+        let response = ui
+            .scope(|ui| {
+                ui.set_max_width(width);
+                ui.add(egui::Button::selectable(selected, title.as_str()).truncate())
+            })
+            .inner
+            .on_hover_text(title.as_str());
+        if response.clicked() {
+            event = Some(TabEvent::Select(index));
+        }
+        if response.middle_clicked() {
+            event = Some(TabEvent::Close(index));
+        }
+        if ui
+            .add(egui::Button::new(egui::RichText::new(icon::X).small()).frame(false))
+            .on_hover_text("Close the tab (Ctrl+W)")
+            .clicked()
+        {
+            event = Some(TabEvent::Close(index));
+        }
+        ui.add_space(6.0);
+    }
+    event
 }
 
 /// True if a side is a folder on disk that can be changed.
@@ -1313,21 +1415,6 @@ fn window_title(sides: &[Locator]) -> String {
         [left, base, right] => format!("{left}  +  {right}  from  {base}  - anydiff"),
         [left, right] => format!("{left}  vs  {right}  - anydiff"),
         _ => "anydiff".to_string(),
-    }
-}
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.show(ui);
-    }
-
-    fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        storage.set_string(STORAGE_KEY, self.settings().to_text());
-    }
-
-    /// The window keeps only its preferences, not the state of every widget.
-    fn persist_egui_memory(&self) -> bool {
-        false
     }
 }
 
@@ -1616,74 +1703,4 @@ fn open_pair(
         FileView::new(left, right).with_options(options),
         [left_locator, right_locator],
     ))
-}
-
-/// Opens the window and blocks until it is closed.
-/// With two sides the window compares them, without sides it shows the start screen.
-/// Without `options` the window uses the options saved by its last run.
-pub fn run(sides: Option<[Locator; 2]>, options: Option<DiffOptions>) -> Result<(), String> {
-    let title = match &sides {
-        Some(sides) => window_title(sides),
-        None => "anydiff".to_string(),
-    };
-    eframe::run_native(
-        "anydiff",
-        native_options(title),
-        Box::new(move |cc| {
-            let settings = Settings::load(cc.storage);
-            let options = options.unwrap_or(settings.options);
-            let app = match sides {
-                Some([left, right]) => App::new(left, right, options, &cc.egui_ctx),
-                None => App::start().with_options(options),
-            };
-            Ok(Box::new(
-                app.with_recents(Recents::of_user())
-                    .with_settings(&settings, &cc.egui_ctx),
-            ))
-        }),
-    )
-    .map_err(|e| e.to_string())
-}
-
-/// Opens a merge window and blocks until it is closed.
-/// Returns true if the result was saved without unresolved conflicts and not edited after.
-pub fn run_merge(
-    sides: [Locator; 3],
-    output: PathBuf,
-    options: Option<DiffOptions>,
-) -> Result<bool, String> {
-    let title = format!("Merge into {}  - anydiff", output.display());
-    let outcome = Arc::new(AtomicBool::new(false));
-    let shared = Arc::clone(&outcome);
-    eframe::run_native(
-        "anydiff",
-        native_options(title),
-        Box::new(move |cc| {
-            let settings = Settings::load(cc.storage);
-            let options = options.unwrap_or(settings.options);
-            let mut app = App::new_merge(sides, output, options, &cc.egui_ctx)
-                .with_settings(&settings, &cc.egui_ctx);
-            app.merge_outcome = Some(shared);
-            Ok(Box::new(app))
-        }),
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(outcome.load(Ordering::Relaxed))
-}
-
-fn native_options(title: String) -> eframe::NativeOptions {
-    eframe::NativeOptions {
-        viewport: {
-            let builder = egui::ViewportBuilder::default()
-                .with_title(title)
-                .with_inner_size([1400.0, 900.0])
-                .with_min_inner_size([640.0, 360.0])
-                .with_decorations(false);
-            match window::icon() {
-                Some(icon) => builder.with_icon(icon),
-                None => builder,
-            }
-        },
-        ..Default::default()
-    }
 }

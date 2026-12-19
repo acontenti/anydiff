@@ -1251,3 +1251,75 @@ fn open_and_show_are_offered_for_files_on_disk() {
     assert!(!enabled(&harness, &open_left));
     assert!(!enabled(&harness, &show_right));
 }
+
+#[test]
+fn tabs_hold_several_comparisons() {
+    use egui::{Event, Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a.txt", "a\n")
+        .write("b.txt", "b\n")
+        .write("c.txt", "c\n")
+        .write("d.txt", "d\n");
+    let text = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1000.0, 360.0]);
+    open_from_start(&mut harness, &text("a.txt"), &text("b.txt"));
+
+    // Ctrl+T opens a tab with the start screen, with the sides of the tab before it.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::T);
+    harness.run();
+    let start = harness
+        .state_mut()
+        .start_screen()
+        .expect("a new start screen");
+    assert_eq!(start.sides(), [text("a.txt"), text("b.txt")]);
+    let start = harness.state_mut().start_screen().unwrap();
+    start.left.clear();
+    start.right.clear();
+    open_from_start(&mut harness, &text("c.txt"), &text("d.txt"));
+    let (titles, active) = harness.state().tabs();
+    assert_eq!(titles, ["a.txt · b.txt", "c.txt · d.txt"]);
+    assert_eq!(active, 1);
+    save(&mut harness, "tabs");
+
+    // A click on a tab shows it.
+    harness.get_by_label("a.txt · b.txt").click();
+    harness.run();
+    assert_eq!(harness.state().tabs().1, 0);
+    assert_eq!(
+        labels(&mut harness),
+        format!("{}  vs  {}", text("a.txt"), text("b.txt"))
+    );
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Tab);
+    harness.run();
+    assert_eq!(harness.state().tabs().1, 1);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Tab);
+    harness.run();
+    assert_eq!(harness.state().tabs().1, 0);
+
+    // Closing a tab with unsaved edits asks first.
+    click(&mut harness, egui::pos2(800.0, 130.0));
+    harness.event(Event::Text("x".to_string()));
+    harness.run();
+    assert!(harness.state().has_unsaved_edits());
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    harness.run();
+    assert_eq!(harness.state().tabs().0.len(), 2);
+    harness.get_by_label("Discard").click();
+    harness.run();
+    let (titles, active) = harness.state().tabs();
+    assert_eq!(titles, ["c.txt · d.txt"]);
+    assert_eq!(active, 0);
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("b.txt")).unwrap(),
+        "b\n"
+    );
+
+    // Closing the last tab leaves an empty start screen.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    harness.run();
+    let start = harness
+        .state_mut()
+        .start_screen()
+        .expect("the start screen");
+    assert_eq!(start.sides(), ["", ""]);
+}

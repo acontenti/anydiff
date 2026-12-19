@@ -10,14 +10,16 @@ pub mod layout;
 mod pane;
 mod settings;
 mod start;
+mod tabs;
 mod text;
 mod theme;
 mod window;
 
-pub use app::{App, FolderInput, Loaded, MergeInput, run, run_merge};
+pub use app::{FolderInput, Loaded, MergeInput};
 pub use file_view::{FileView, ViewMode};
 pub use folder_view::{Filters, FolderView};
 pub use layout::Side;
 pub use pane::FileInput;
 pub use settings::Settings;
 pub use start::{Recents, StartScreen};
+pub use tabs::{App, run, run_merge};
