@@ -2204,8 +2204,10 @@ fn open_pair(
             .as_ref()
             .or(other.as_ref())
             .map_or("", |e| e.path.as_str());
+        // The path of an entry has `/` between folders: the separators of the system here.
+        let path: PathBuf = Path::new(path).components().collect();
         let locator = Locator {
-            path: source.locator().path.join(path),
+            path: source.locator().path.join(&path),
             rev: source.locator().rev.clone(),
         };
         let content = match entry {
@@ -2217,7 +2219,7 @@ fn open_pair(
         let disk_path = source
             .disk_path()
             .filter(|_| source.is_writable())
-            .map(|root| root.join(path));
+            .map(|root| root.join(&path));
         Ok::<_, String>((
             FileInput {
                 label: locator.to_string(),

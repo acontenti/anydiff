@@ -82,19 +82,24 @@ impl HistoryPanel {
     /// The version before a commit that added the file does not exist.
     pub fn sides(&self, index: usize) -> Option<[Locator; 2]> {
         let entry = self.entries.get(index)?;
-        let path = self.root.join(&entry.path);
+        // The paths of the entries have `/` between folders: the separators of the system here.
+        let native = |path: &str| -> PathBuf {
+            self.root
+                .join(std::path::Path::new(path).components().collect::<PathBuf>())
+        };
+        let path = native(&entry.path);
         // Before a rename: the old path of the file, or the path of the folder in the entry
         // before it in time.
         let old_path = if self.folder {
             self.entries
                 .get(index + 1)
-                .map_or_else(|| path.clone(), |older| self.root.join(&older.path))
+                .map_or_else(|| path.clone(), |older| native(&older.path))
         } else {
             entry
                 .changes
                 .first()
                 .and_then(|change| change.left.as_ref())
-                .map_or_else(|| path.clone(), |old| self.root.join(&old.path))
+                .map_or_else(|| path.clone(), |old| native(&old.path))
         };
         Some(match &entry.commit {
             Some(commit) => {
