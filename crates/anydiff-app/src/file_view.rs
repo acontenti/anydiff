@@ -158,6 +158,8 @@ const MIDDLE_WIDTH: f32 = 64.0;
 /// Width of the straight part of each band next to each pane, which holds the copy buttons.
 /// Blocks of one side never overlap, so no other band crosses a button there.
 const BAND_FLAT: f32 = 20.0;
+/// Radius of the corners where a block ends.
+const BLOCK_RADIUS: f32 = 4.0;
 /// Space between the line numbers and the text.
 const GUTTER_PADDING: f32 = 8.0;
 const FONT_SIZE: f32 = 13.0;
@@ -344,6 +346,19 @@ impl FileView {
         } else {
             self.links[pane - 1].blocks.range(hunk, Side::Right).clone()
         }
+    }
+
+    /// Color of a change in a pane, and whether its block ends at the left and right edge of the pane:
+    /// at the outer edge of the first and last pane, and where no band goes on. None if not shown.
+    fn block_ends(&self, pane: usize, hunk: usize) -> Option<(HunkKind, bool, bool)> {
+        let left = pane.checked_sub(1).filter(|&l| self.links[l].shown[hunk]);
+        let right = Some(pane).filter(|&l| l < self.links.len() && self.links[l].shown[hunk]);
+        let link = left.or(right)?;
+        Some((
+            self.links[link].kinds[hunk],
+            left.is_none(),
+            right.is_none(),
+        ))
     }
 
     /// The shown change that contains a line of a pane, with its color.
@@ -1713,6 +1728,31 @@ impl FileView {
         let match_color = Color32::from_rgba_unmultiplied(0xd0, 0xa0, 0x20, 0x70);
 
         let offset = self.offsets[i];
+        let ppp = painter.pixels_per_point();
+        let snap = |v: f32| snap_line(v, 1.0, ppp);
+        let y_of = |line: u32| rect.top() + (line as f32 - offset) * line_height;
+        // The background of each block, with round corners where it ends.
+        for h in 0..self.changes() {
+            let Some((kind, closed_left, closed_right)) = self.block_ends(side, h) else {
+                continue;
+            };
+            let range = self.range_in(side, h);
+            let (top, bottom) = (y_of(range.start), y_of(range.end));
+            if range.is_empty() || bottom < rect.top() || top > rect.bottom() {
+                continue;
+            }
+            let radius = |closed: bool| if closed { BLOCK_RADIUS as u8 } else { 0 };
+            painter.rect_filled(
+                Rect::from_x_y_ranges(rect.x_range(), snap(top)..=snap(bottom)),
+                egui::CornerRadius {
+                    nw: radius(closed_left),
+                    sw: radius(closed_left),
+                    ne: radius(closed_right),
+                    se: radius(closed_right),
+                },
+                palette.block(kind),
+            );
+        }
         let first = offset.floor().max(0.0) as usize;
         let rows = (rect.height() / line_height).ceil() as usize + 1;
         for line in first..(first + rows).min(editor.lines().len()) {
@@ -1720,9 +1760,6 @@ impl FileView {
             let line_rect =
                 Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), line_height));
             let hunk = self.block_at(side, line as u32);
-            if let Some((_, kind)) = hunk {
-                painter.rect_filled(line_rect, 0.0, palette.block(kind));
-            }
             if focused && line == cursor_line && selection.is_empty() {
                 painter.rect_filled(line_rect, 0.0, current_line_color);
             }
@@ -1791,41 +1828,55 @@ impl FileView {
             text_painter.galley(origin, galley, palette.text);
         }
 
-        // Each block has a line above and below it, which continue the edges of the band.
+        // Each block has an edge above and below it, which continue the edges of the band,
+        // and an edge with round corners where it ends.
         // A hunk with no lines on this side is one thicker line between two lines.
         for h in 0..self.changes() {
-            let Some((_, kind)) = [side.checked_sub(1), Some(side)]
-                .into_iter()
-                .flatten()
-                .filter(|&link| link < self.links.len() && self.links[link].shown[h])
-                .map(|link| (link, self.links[link].kinds[h]))
-                .next()
-            else {
+            let Some((kind, closed_left, closed_right)) = self.block_ends(side, h) else {
                 continue;
             };
             let range = self.range_in(side, h);
             let color = palette.word(kind);
-            let top = rect.top() + (range.start as f32 - offset) * line_height;
-            let bottom = rect.top() + (range.end as f32 - offset) * line_height;
-            let width = if range.is_empty() { 2.0 } else { 1.0 };
-            for y in [top, bottom] {
-                if rect.y_range().contains(y) {
-                    painter.hline(rect.x_range(), y, Stroke::new(width, color));
+            let (top, bottom) = (snap(y_of(range.start)), snap(y_of(range.end)));
+            if range.is_empty() {
+                if rect.y_range().contains(top) {
+                    painter.hline(rect.x_range(), top, Stroke::new(2.0, color));
                 }
+                continue;
             }
-            // In a pane between two others, a change without a band on one side
-            // ends with an edge on that side.
-            let shown = |link: usize| self.links[link].shown[h];
-            if side > 0 && side < self.links.len() && !range.is_empty() {
-                let x = match (shown(side - 1), shown(side)) {
-                    (true, false) => Some(rect.right() - 0.5),
-                    (false, true) => Some(rect.left() + 0.5),
-                    _ => None,
-                };
-                if let Some(x) = x {
-                    painter.vline(x, top..=bottom, Stroke::new(1.0, color));
+            if bottom < rect.top() || top > rect.bottom() {
+                continue;
+            }
+            let (left, right) = (snap(rect.left() + 0.5), snap(rect.right() - 0.5));
+            let (path, corners): (Vec<_>, Vec<usize>) = match (closed_left, closed_right) {
+                (true, false) => (
+                    vec![
+                        pos2(right, top),
+                        pos2(left, top),
+                        pos2(left, bottom),
+                        pos2(right, bottom),
+                    ],
+                    vec![1, 2],
+                ),
+                (false, true) => (
+                    vec![
+                        pos2(left, top),
+                        pos2(right, top),
+                        pos2(right, bottom),
+                        pos2(left, bottom),
+                    ],
+                    vec![1, 2],
+                ),
+                _ => {
+                    painter.hline(rect.x_range(), top, Stroke::new(1.0, color));
+                    painter.hline(rect.x_range(), bottom, Stroke::new(1.0, color));
+                    continue;
                 }
-            }
+            };
+            painter.add(Shape::line(
+                round_corners(&path, &corners, BLOCK_RADIUS, false),
+                Stroke::new(1.0, color),
+            ));
         }
 
         if focused && let Some(cursor) = self.cursor_rect(ui, side, geometry, font) {
@@ -1943,8 +1994,12 @@ impl FileView {
             points.extend(back);
         }
         points.push(pos2(x_left, bottom(first_pane)));
+        // The four outer corners, as on the blocks.
+        let last_point = points.len() - 1;
+        let top_right = 1 + links_len(&geometry.middles, first, last);
+        let corners = [0, top_right, top_right + 1, last_point];
         painter.add(Shape::closed_line(
-            points,
+            round_corners(&points, &corners, BLOCK_RADIUS, true),
             Stroke::new(2.0, palette.current),
         ));
     }
@@ -2247,6 +2302,57 @@ impl FileView {
             );
         }
     }
+}
+
+/// Number of points that `band_curve` gives for the links `first ..= last`.
+fn links_len(middles: &[Rect], first: usize, last: usize) -> usize {
+    (first..=last)
+        .map(|link| band_curve(middles[link], 0.0, 0.0).count())
+        .sum()
+}
+
+/// Replaces the vertices `corners` of a polyline with round corners of `radius`,
+/// or less where a side is shorter. With `closed`, the last point joins the first.
+fn round_corners(
+    points: &[egui::Pos2],
+    corners: &[usize],
+    radius: f32,
+    closed: bool,
+) -> Vec<egui::Pos2> {
+    const STEPS: usize = 6;
+    let n = points.len();
+    let mut out = Vec::with_capacity(n + corners.len() * STEPS);
+    for (i, &vertex) in points.iter().enumerate() {
+        let neighbors = if closed {
+            Some((points[(i + n - 1) % n], points[(i + 1) % n]))
+        } else if i > 0 && i + 1 < n {
+            Some((points[i - 1], points[i + 1]))
+        } else {
+            None
+        };
+        let Some((previous, next)) = neighbors.filter(|_| corners.contains(&i)) else {
+            out.push(vertex);
+            continue;
+        };
+        let (to_previous, to_next) = (previous - vertex, next - vertex);
+        let r = radius
+            .min(to_previous.length() / 2.0)
+            .min(to_next.length() / 2.0);
+        if r <= 0.0 {
+            out.push(vertex);
+            continue;
+        }
+        let start = vertex + to_previous.normalized() * r;
+        let end = vertex + to_next.normalized() * r;
+        for step in 0..=STEPS {
+            let t = step as f32 / STEPS as f32;
+            // A quadratic Bézier curve with the vertex as control point.
+            let a = start.lerp(vertex, t);
+            let b = vertex.lerp(end, t);
+            out.push(a.lerp(b, t));
+        }
+    }
+    out
 }
 
 /// Moves a horizontal line to where egui draws line segments: on the pixel grid,
