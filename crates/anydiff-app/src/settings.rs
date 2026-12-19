@@ -52,6 +52,10 @@ impl Settings {
         format!(
             "theme={theme}\nwhitespace={whitespace}\nignore_line_endings={}\nview={mode}\ncollapse_unchanged={}\nzoom={}\n",
             self.options.ignore_line_endings, self.collapse, self.zoom
+        ) + &format!(
+            "ignore_case={}\nignore_lines={}\n",
+            self.options.ignore_case,
+            self.options.ignore_lines.map_or("", |p| p.as_str())
         )
     }
 
@@ -59,6 +63,13 @@ impl Settings {
     pub fn from_text(text: &str) -> Settings {
         let mut settings = Settings::default();
         for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            // The pattern is kept as it is, with its spaces.
+            if key.trim() == "ignore_lines" {
+                settings.options.ignore_lines = (!value.is_empty())
+                    .then(|| anydiff_core::LinePattern::new(value).ok())
+                    .flatten();
+                continue;
+            }
             match (key.trim(), value.trim()) {
                 ("theme", "system") => settings.theme = ThemePreference::System,
                 ("theme", "light") => settings.theme = ThemePreference::Light,
@@ -73,6 +84,11 @@ impl Settings {
                 }
                 ("view", "side-by-side") => settings.mode = ViewMode::SideBySide,
                 ("view", "unified") => settings.mode = ViewMode::Unified,
+                ("ignore_case", value) => {
+                    if let Ok(value) = value.parse() {
+                        settings.options.ignore_case = value;
+                    }
+                }
                 ("collapse_unchanged", value) => {
                     if let Ok(value) = value.parse() {
                         settings.collapse = value;
@@ -110,6 +126,8 @@ mod tests {
             options: DiffOptions {
                 whitespace: Whitespace::Trim,
                 ignore_line_endings: false,
+                ignore_case: true,
+                ignore_lines: Some(anydiff_core::LinePattern::new(" ^\\s*// a=b").unwrap()),
             },
             mode: ViewMode::Unified,
             collapse: false,

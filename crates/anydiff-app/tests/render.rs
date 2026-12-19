@@ -1323,3 +1323,36 @@ fn tabs_hold_several_comparisons() {
         .expect("the start screen");
     assert_eq!(start.sides(), ["", ""]);
 }
+
+#[test]
+fn ignore_case_and_ignored_lines_in_the_toolbar() {
+    let left = "// built 1 May\nHello\nsame\nend\n";
+    let right = "// built 2 May\nhello\nsame\nEND!\n";
+    let app = App::from_loaded(Loaded::Files(input("a.txt", left), input("b.txt", right)));
+    let mut harness = start_harness(app, [1200.0, 360.0]);
+    assert_eq!(harness.state_mut().file_view().unwrap().change_count(), 2);
+
+    harness.get_by_label("Aa").click();
+    harness.run();
+    // The first change is now the date line alone, the last one stays.
+    assert_eq!(harness.state_mut().file_view().unwrap().change_count(), 2);
+
+    harness.get_by_label(egui_phosphor::regular::FUNNEL).click();
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .click();
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("^// built");
+    harness.run();
+    save(&mut harness, "ignored_lines");
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.change_count(), 1);
+    let options = view.options();
+    assert!(options.ignore_case);
+    assert_eq!(options.ignore_lines.unwrap().as_str(), "^// built");
+    // The window keeps the options for the next comparison.
+    assert_eq!(harness.state().settings().options, options);
+}

@@ -6,8 +6,8 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use anydiff_core::{
-    CompareOptions, Content, DiffOptions, HistoryOptions, LineEnding, Locator, NodeKind, Source,
-    Whitespace,
+    CompareOptions, Content, DiffOptions, HistoryOptions, LineEnding, LinePattern, Locator,
+    NodeKind, Source, Whitespace,
 };
 use anyhow::{Result, bail};
 use clap::{Parser, ValueEnum};
@@ -73,6 +73,12 @@ struct Cli {
     /// Treat CRLF, CR and LF as different
     #[arg(long, help_heading = "Comparison")]
     strict_eol: bool,
+    /// Compare upper and lower case letters as equal
+    #[arg(short = 'i', long, help_heading = "Comparison")]
+    ignore_case: bool,
+    /// Leave out changes whose lines all match the regular expression RE
+    #[arg(short = 'I', long, value_name = "RE", value_parser = line_pattern, help_heading = "Comparison")]
+    ignore_matching_lines: Option<LinePattern>,
     /// Number of unchanged lines around each change in a printed diff
     #[arg(short = 'U', long, default_value_t = 3, help_heading = "Comparison")]
     context: u32,
@@ -123,8 +129,12 @@ impl Cli {
     /// The comparison options of the command line, or none if no option was given,
     /// so that the window uses the options it saved.
     fn window_options(&self) -> Option<DiffOptions> {
-        (self.trim_whitespace || self.ignore_whitespace || self.strict_eol)
-            .then(|| self.diff_options())
+        (self.trim_whitespace
+            || self.ignore_whitespace
+            || self.strict_eol
+            || self.ignore_case
+            || self.ignore_matching_lines.is_some())
+        .then(|| self.diff_options())
     }
 
     fn diff_options(&self) -> DiffOptions {
@@ -138,8 +148,15 @@ impl Cli {
         DiffOptions {
             whitespace,
             ignore_line_endings: !self.strict_eol,
+            ignore_case: self.ignore_case,
+            ignore_lines: self.ignore_matching_lines,
         }
     }
+}
+
+/// Reads the regular expression of `--ignore-matching-lines`.
+fn line_pattern(text: &str) -> Result<LinePattern, String> {
+    LinePattern::new(text).map_err(|e| e.to_string())
 }
 
 fn main() -> ExitCode {

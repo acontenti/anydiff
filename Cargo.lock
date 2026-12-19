@@ -271,6 +271,7 @@ dependencies = [
  "ignore",
  "imara-diff",
  "rayon",
+ "regex",
  "thiserror 2.0.21",
 ]
 

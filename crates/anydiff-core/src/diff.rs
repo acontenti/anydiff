@@ -21,6 +21,11 @@ pub struct DiffOptions {
     /// Compare `\r\n`, `\r` and `\n` as equal.
     /// A missing line break at the end of the text is still a difference.
     pub ignore_line_endings: bool,
+    /// Compare upper and lower case letters as equal.
+    pub ignore_case: bool,
+    /// Leave out the changes whose lines all match this pattern, as `diff -I` does.
+    /// A merge does not use it.
+    pub ignore_lines: Option<LinePattern>,
 }
 
 impl Default for DiffOptions {
@@ -28,7 +33,56 @@ impl Default for DiffOptions {
         DiffOptions {
             whitespace: Whitespace::Exact,
             ignore_line_endings: true,
+            ignore_case: false,
+            ignore_lines: None,
         }
+    }
+}
+
+/// A regular expression for lines, compiled once and kept for the rest of the process,
+/// so that options that hold it can be copied.
+#[derive(Clone, Copy)]
+pub struct LinePattern(&'static regex::Regex);
+
+impl LinePattern {
+    /// Compiles a pattern, or takes the one compiled before with the same text.
+    pub fn new(pattern: &str) -> Result<LinePattern, regex::Error> {
+        use std::collections::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        static COMPILED: OnceLock<Mutex<HashMap<String, &'static regex::Regex>>> = OnceLock::new();
+        let mut compiled = COMPILED
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(regex) = compiled.get(pattern) {
+            return Ok(LinePattern(regex));
+        }
+        let regex: &'static regex::Regex = Box::leak(Box::new(regex::Regex::new(pattern)?));
+        compiled.insert(pattern.to_string(), regex);
+        Ok(LinePattern(regex))
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        self.0.as_str()
+    }
+
+    /// True if the text of a line, without its line break, matches.
+    pub fn matches(&self, line: &str) -> bool {
+        self.0.is_match(split_line_break(line).0)
+    }
+}
+
+impl PartialEq for LinePattern {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for LinePattern {}
+
+impl std::fmt::Debug for LinePattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LinePattern({:?})", self.as_str())
     }
 }
 
@@ -169,6 +223,17 @@ pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
                 right_spans,
             }
         })
+        .filter(|hunk| match &options.ignore_lines {
+            Some(pattern) => {
+                let all_match = |lines: &[&str], range: &Range<u32>| {
+                    lines[range.start as usize..range.end as usize]
+                        .iter()
+                        .all(|line| pattern.matches(line))
+                };
+                !(all_match(&left_lines, &hunk.left) && all_match(&right_lines, &hunk.right))
+            }
+            None => true,
+        })
         .collect();
 
     let (left_eol, right_eol) = (line_ending(left), line_ending(right));
@@ -181,7 +246,10 @@ pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
 }
 
 pub(crate) fn line_key<'a>(line: &'a str, options: &DiffOptions) -> Cow<'a, [u8]> {
-    if options.whitespace == Whitespace::Exact && !options.ignore_line_endings {
+    if options.whitespace == Whitespace::Exact
+        && !options.ignore_line_endings
+        && !options.ignore_case
+    {
         return Cow::Borrowed(line.as_bytes());
     }
     let (body, line_break) = split_line_break(line);
@@ -192,6 +260,11 @@ pub(crate) fn line_key<'a>(line: &'a str, options: &DiffOptions) -> Cow<'a, [u8]
             Cow::Owned(body.chars().filter(|c| !c.is_whitespace()).collect())
         }
         Whitespace::Ignore => Cow::Borrowed(body),
+    };
+    let body = if options.ignore_case && body.chars().any(char::is_uppercase) {
+        Cow::Owned(body.to_lowercase())
+    } else {
+        body
     };
     let line_break = match line_break {
         "" => "",
@@ -295,13 +368,14 @@ fn word_diff(
     let right_tokens = tokenize(right, right_start, options);
 
     let mut interner = Interner::new(left_tokens.len() + right_tokens.len());
+    let key = |text| token_key(text, options);
     let before = left_tokens
         .iter()
-        .map(|t| interner.intern(t.text))
+        .map(|t| interner.intern(key(t.text)))
         .collect();
     let after = right_tokens
         .iter()
-        .map(|t| interner.intern(t.text))
+        .map(|t| interner.intern(key(t.text)))
         .collect();
     let input = InternedInput {
         before,
@@ -317,6 +391,15 @@ fn word_diff(
         merge_spans(left_changed.map(|i| &left_tokens[i]), left, left_start),
         merge_spans(right_changed.map(|i| &right_tokens[i]), right, right_start),
     )
+}
+
+/// The text that a token is compared by: in lower case if the options ignore case.
+fn token_key<'a>(text: &'a str, options: &DiffOptions) -> Cow<'a, str> {
+    if options.ignore_case {
+        Cow::Owned(text.to_lowercase())
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 /// Joins changed tokens on the same line when only whitespace is between them.
@@ -350,6 +433,50 @@ fn merge_spans<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ignore_case_compares_letters_without_case() {
+        let options = DiffOptions {
+            ignore_case: true,
+            ..DiffOptions::default()
+        };
+        assert!(diff("Hello World\n", "hello world\n", &options).is_empty());
+        let changed = diff("Hello World\n", "hello there\n", &options);
+        assert_eq!(changed.hunks.len(), 1);
+        // Only the word that differs in more than case is marked.
+        let span = &changed.hunks[0].right_spans[0];
+        assert_eq!(span.bytes, 6..11);
+        assert!(!diff("Hello\n", "hello\n", &DiffOptions::default()).is_empty());
+    }
+
+    #[test]
+    fn ignored_lines_drop_changes_whose_lines_all_match() {
+        let options = DiffOptions {
+            ignore_lines: Some(LinePattern::new("^// (Date|Version):").unwrap()),
+            ..DiffOptions::default()
+        };
+        let left = "// Date: 1 May\ncode\n// Version: 1\nmore\nend\n";
+        let right = "// Date: 2 May\ncode\n// Version: 2\nmore\nEND\n";
+        let result = diff(left, right, &options);
+        assert_eq!(result.hunks.len(), 1);
+        assert_eq!(result.hunks[0].left, 4..5);
+        // A change with one line that does not match stays whole.
+        let right = "// Date: 2 May\nother code\n// Version: 1\nmore\nend\n";
+        let result = diff(left, right, &options);
+        assert_eq!(result.hunks.len(), 1);
+        assert_eq!(result.hunks[0].left, 0..2);
+        // Added and removed lines that match are left out too.
+        assert!(diff("a\n", "a\n// Date: now\n", &options).is_empty());
+    }
+
+    #[test]
+    fn line_patterns_are_compiled_once() {
+        let a = LinePattern::new("x+").unwrap();
+        let b = LinePattern::new("x+").unwrap();
+        assert_eq!(a, b);
+        assert!(std::ptr::eq(a.0, b.0));
+        assert!(LinePattern::new("(").is_err());
+    }
+
     use super::*;
 
     fn ranges(diff: &TextDiff) -> Vec<(Range<u32>, Range<u32>)> {

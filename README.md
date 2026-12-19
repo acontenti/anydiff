@@ -48,6 +48,8 @@ These apply to the window and to the printed result.
 - `--trim-whitespace` ignores whitespace at the start and end of lines.
 - `-w` or `--ignore-whitespace` ignores all whitespace inside lines.
 - `--strict-eol` treats CRLF, CR and LF as different. By default they are equal, and a note on stderr says when they differ.
+- `-i` or `--ignore-case` compares upper and lower case letters as equal.
+- `-I RE` or `--ignore-matching-lines RE` leaves out the changes whose lines all match the regular expression `RE`, as `diff -I` does: a block of changed lines with one line that does not match stays whole. The syntax is that of the Rust `regex` crate. A merge does not use it, and a folder comparison still compares the bytes of files.
 - `-U N` sets the number of unchanged lines around each change in a printed diff. The default is 3.
 - `--color auto|always|never` controls colors. `auto` uses colors only in a terminal.
 
@@ -126,8 +128,8 @@ Choosing what to compare:
 Preferences:
 
 - Ctrl+Plus and Ctrl+Minus make the text larger and smaller, and Ctrl+0 sets the normal size.
-- The window keeps its size, position, theme, text size, view mode, the hiding of unchanged lines and comparison options for the next time, in `app.ron` in the same `anydiff` folder as the recent list. On Windows that file is in `anydiff\data`.
-- `--trim-whitespace`, `-w` and `--strict-eol` on the command line replace the saved comparison options for that window.
+- The window keeps its size, position, theme, text size, view mode, the hiding of unchanged lines and comparison options, including the pattern of ignored lines, for the next time, in `app.ron` in the same `anydiff` folder as the recent list. On Windows that file is in `anydiff\data`.
+- `--trim-whitespace`, `-w`, `--strict-eol`, `-i` and `-I` on the command line replace the saved comparison options for that window.
 
 Files:
 
@@ -137,7 +139,7 @@ Files:
 - The header of each side shows the file name, the folder, the revision, and a lock for a read-only side or a pencil for an editable one.
 - The status bar shows the line and column of the cursor, the selection, the encoding and the line breaks.
 - F7 and Shift+F7 go to the next and previous change. Page Up, Page Down, Ctrl+Home and Ctrl+End scroll.
-- The toolbar sets whitespace comparison, line endings, and side by side or unified view.
+- The toolbar sets whitespace comparison, line endings, letter case, and side by side or unified view. The `Aa` button ignores letter case, and the menu of the funnel button takes a regular expression of lines to ignore, as `-I` does.
 - The unified view hides unchanged lines that are more than 3 lines away from a change, as one row that says how many they are. Click the row to show them. The button next to the view buttons turns this off and on.
 
 Merge:

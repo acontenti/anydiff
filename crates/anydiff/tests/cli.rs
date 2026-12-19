@@ -393,3 +393,21 @@ fn merge_print_with_and_without_conflicts() {
     let folder = anydiff(&repo, &["--print", ".", "base.txt", "right.txt"]);
     assert_eq!(folder.status.code(), Some(2));
 }
+
+#[test]
+fn ignore_case_and_matching_lines() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "// built 1 May\nHello\nsame\n")
+        .write("b.txt", "// built 2 May\nhello\nsame\n");
+    let plain = anydiff(&repo, &["--print", "a.txt", "b.txt"]);
+    assert_eq!(plain.status.code(), Some(1));
+    let case = anydiff(&repo, &["--print", "-i", "a.txt", "b.txt"]);
+    assert_eq!(case.status.code(), Some(1));
+    let both = anydiff(
+        &repo,
+        &["--print", "-i", "-I", "^// built", "a.txt", "b.txt"],
+    );
+    assert_eq!(both.status.code(), Some(0), "{}", stderr(&both));
+    let bad = anydiff(&repo, &["--print", "-I", "(", "a.txt", "b.txt"]);
+    assert_eq!(bad.status.code(), Some(2));
+}

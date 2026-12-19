@@ -251,6 +251,9 @@ pub struct FileView {
     diff_job: Option<Receiver<([u64; 2], TextDiff)>>,
     find: Option<FindBar>,
     go_to: Option<GoToBar>,
+    /// The text of the pattern of ignored lines, as typed, and why it is not a pattern.
+    ignore_text: String,
+    ignore_error: Option<String>,
     /// Give the keyboard to the text in the next frame.
     focus_text: bool,
     /// Scroll the cursor to the upper third of the pane, not only into view, in the next frame.
@@ -350,6 +353,8 @@ impl FileView {
             diff_job: None,
             find: None,
             go_to: None,
+            ignore_text: String::new(),
+            ignore_error: None,
             focus_text: false,
             center_cursor: false,
             dialog: None,
@@ -376,6 +381,55 @@ impl FileView {
         (self.rows.len(), folds)
     }
 
+    /// The button and menu of the pattern of lines whose changes are left out.
+    fn ignored_lines_menu(&mut self, ui: &mut Ui) {
+        use egui_phosphor::regular as icon;
+        let active = self.options.ignore_lines.is_some();
+        let text = egui::RichText::new(icon::FUNNEL);
+        let text = if active {
+            text.color(ui.visuals().selection.stroke.color)
+        } else {
+            text
+        };
+        // The menu holds a text field: only a click outside closes it.
+        let config = egui::containers::menu::MenuConfig::new()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        egui::containers::menu::MenuButton::new(text)
+            .config(config)
+            .ui(ui, |ui| {
+                ui.set_min_width(320.0);
+                ui.label("Leave out the changes whose lines all match this regular expression:");
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.ignore_text)
+                        .id_salt("anydiff ignored lines")
+                        .hint_text("for example  ^\\s*//")
+                        .code_editor()
+                        .desired_width(f32::INFINITY),
+                );
+                if edit.changed() {
+                    let text = self.ignore_text.trim();
+                    match (text.is_empty(), anydiff_core::LinePattern::new(text)) {
+                        (true, _) => {
+                            self.ignore_error = None;
+                            self.options.ignore_lines = None;
+                        }
+                        (false, Ok(pattern)) => {
+                            self.ignore_error = None;
+                            self.options.ignore_lines = Some(pattern);
+                        }
+                        (false, Err(error)) => self.ignore_error = Some(error.to_string()),
+                    }
+                }
+                if let Some(error) = &self.ignore_error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+            })
+            .0
+            .on_hover_text(
+                "Ignore lines: leave out changes of lines that match a regular expression",
+            );
+    }
+
     /// The comparison options.
     pub fn options(&self) -> DiffOptions {
         self.options
@@ -384,6 +438,10 @@ impl FileView {
     /// Sets the comparison options and compares again.
     pub fn with_options(mut self, options: DiffOptions) -> FileView {
         self.options = options;
+        self.ignore_text = options
+            .ignore_lines
+            .map(|pattern| pattern.as_str().to_string())
+            .unwrap_or_default();
         if self.merge.is_none() {
             self.recompute_now();
         }
@@ -1072,18 +1130,44 @@ impl FileView {
         }
 
         let before = self.options;
-        ui.weak("Whitespace");
-        segmented(ui, |ui| {
-            let w = &mut self.options.whitespace;
-            ui.selectable_value(w, Whitespace::Exact, "Compare")
-                .on_hover_text("Compare all whitespace");
-            ui.selectable_value(w, Whitespace::Trim, "Trim")
-                .on_hover_text("Ignore whitespace at the start and end of lines");
-            ui.selectable_value(w, Whitespace::Ignore, "Ignore")
-                .on_hover_text("Ignore all whitespace inside lines");
-        });
+        let choices = [
+            (Whitespace::Exact, "Compare", "Compare all whitespace"),
+            (
+                Whitespace::Trim,
+                "Trim",
+                "Ignore whitespace at the start and end of lines",
+            ),
+            (
+                Whitespace::Ignore,
+                "Ignore",
+                "Ignore all whitespace inside lines",
+            ),
+        ];
+        let current = choices
+            .iter()
+            .find(|(value, ..)| *value == self.options.whitespace)
+            .map_or("", |(_, name, _)| name);
+        let label = format!("Whitespace: {current}");
+        egui::ComboBox::from_id_salt("anydiff whitespace")
+            .selected_text(&label)
+            .show_ui(ui, |ui| {
+                for (value, name, tip) in choices {
+                    ui.selectable_value(&mut self.options.whitespace, value, name)
+                        .on_hover_text(tip);
+                }
+            })
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
         ui.checkbox(&mut self.options.ignore_line_endings, "Ignore line endings")
             .on_hover_text("Compare CRLF, CR and LF as equal");
+        if ui
+            .selectable_label(self.options.ignore_case, "Aa")
+            .on_hover_text("Ignore case: compare upper and lower case letters as equal")
+            .clicked()
+        {
+            self.options.ignore_case = !self.options.ignore_case;
+        }
+        self.ignored_lines_menu(ui);
         if self.options != before {
             self.recompute_now();
         }

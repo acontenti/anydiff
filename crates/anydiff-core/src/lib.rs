@@ -11,7 +11,7 @@ pub mod unified;
 
 pub use compare::{CompareOptions, Comparison, Pair, Status};
 pub use content::{Content, LineEnding, TextFormat};
-pub use diff::{DiffOptions, Hunk, Span, TextDiff, Whitespace};
+pub use diff::{DiffOptions, Hunk, LinePattern, Span, TextDiff, Whitespace};
 pub use gix::ObjectId;
 pub use history::{CommitInfo, HistoryEntry, HistoryOptions};
 pub use locator::{Locator, Rev};
