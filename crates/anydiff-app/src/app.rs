@@ -217,6 +217,8 @@ pub struct Session {
     folder_action: Option<(FolderAction, String)>,
     /// The commits of a file, at the right of the window.
     history: Option<HistoryPanel>,
+    /// Whether the last target of the history button is in a Git repository, as found once.
+    in_repository: RefCell<Option<(Locator, bool)>>,
     /// Theme and zoom of the last frame, for the preferences.
     theme: egui::ThemePreference,
     zoom: f32,
@@ -259,6 +261,7 @@ impl Session {
             dropped: None,
             folder_action: None,
             history: None,
+            in_repository: RefCell::new(None),
             theme: egui::ThemePreference::System,
             zoom: 1.0,
             shown_request: None,
@@ -1190,7 +1193,8 @@ impl Session {
 
     /// Shows the history of the right file of the comparison, or closes it.
     fn toggle_history(&mut self, ctx: &egui::Context) {
-        self.history = match (&self.history, self.history_target()) {
+        let target = self.history_target().filter(|_| self.history_listable());
+        self.history = match (&self.history, target) {
             (None, Some(right)) => {
                 // Only folders on the screen: the history of the right folder.
                 let folder = matches!(self.screen, Screen::Ready { file: None, .. });
@@ -1198,6 +1202,37 @@ impl Session {
             }
             _ => None,
         };
+    }
+
+    /// True if the history button has something to list: a target in a Git repository.
+    /// The repository is looked for once for each target.
+    fn history_listable(&self) -> bool {
+        let Some(target) = self.history_target() else {
+            return false;
+        };
+        if let Some((known, found)) = &*self.in_repository.borrow()
+            && *known == target
+        {
+            return *found;
+        }
+        let found = target.rev.is_some() || {
+            // A file that does not exist on disk is looked for from its folder.
+            let folder = Locator {
+                path: target
+                    .path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default(),
+                rev: None,
+            };
+            [&target, &folder]
+                .into_iter()
+                .find_map(|locator| Source::open(locator).ok())
+                .and_then(|source| source.repository_root())
+                .is_some()
+        };
+        *self.in_repository.borrow_mut() = Some((target, found));
+        found
     }
 
     /// What the history button lists: the right file of the comparison shown, or the right
@@ -1234,9 +1269,7 @@ impl Session {
             merge: file.is_some_and(FileView::is_merge),
             text: file.is_some_and(FileView::is_text),
             sides: !loading && self.shown_sides().is_some(),
-            history: free
-                && !loading
-                && (self.history_target().is_some() || self.history.is_some()),
+            history: free && !loading && (self.history.is_some() || self.history_listable()),
             ..Context::default()
         }
     }
@@ -1525,9 +1558,8 @@ impl Session {
         // A window that a merge tool waits for stays on its merge.
         let free = self.merge_outcome.is_none();
         let can_swap = free && self.loading.is_none() && self.shown_sides().is_some();
-        let can_list = free
-            && self.loading.is_none()
-            && (self.history_target().is_some() || self.history.is_some());
+        let can_list =
+            free && self.loading.is_none() && (self.history.is_some() || self.history_listable());
         let history_tip = match &self.screen {
             Screen::Ready { file: None, .. } => "History of the right folder",
             _ => "History of the right file",

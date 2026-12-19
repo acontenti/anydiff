@@ -2248,3 +2248,36 @@ fn escape_closes_a_menu_and_leaves_the_file_open() {
     harness.run();
     assert!(!harness.state().shows_file());
 }
+
+#[test]
+fn no_history_button_outside_git() {
+    use egui_phosphor::regular as icon;
+    let dir = std::env::temp_dir().join(format!("anydiff-no-git-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in [("a/one.txt", "1\n"), ("b/one.txt", "2\n")] {
+        let path = dir.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let path = |name: &str| dir.join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1100.0, 360.0]);
+    // Folders outside Git: no history to list.
+    open_from_start(&mut harness, &path("a"), &path("b"));
+    assert!(
+        harness
+            .query_by_label(icon::CLOCK_COUNTER_CLOCKWISE)
+            .is_none()
+    );
+    // Their file neither.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().shows_file());
+    assert!(
+        harness
+            .query_by_label(icon::CLOCK_COUNTER_CLOCKWISE)
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
