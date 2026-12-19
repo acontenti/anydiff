@@ -55,6 +55,9 @@ enum Origin {
         /// Blob id for a file. None for a folder.
         id: Option<ObjectId>,
     },
+    /// A folder with no files: the side of a folder that does not exist there,
+    /// as before the commit that added it.
+    Empty,
 }
 
 impl Source {
@@ -62,6 +65,16 @@ impl Source {
         match &locator.rev {
             None => open_disk(locator),
             Some(rev) => open_git(locator, rev),
+        }
+    }
+
+    /// An empty folder in place of `locator`, for a side where the folder does not exist,
+    /// such as before the commit that added it. Every file of the other side is then added.
+    pub fn empty_folder(locator: &Locator) -> Source {
+        Source {
+            locator: locator.clone(),
+            kind: NodeKind::Dir,
+            origin: Origin::Empty,
         }
     }
 
@@ -110,6 +123,7 @@ impl Source {
             }
             Origin::Commit { repo, id, .. } => (repo, *id),
             Origin::Index { repo, id, .. } => (repo, id.expect("index file has a blob id")),
+            Origin::Empty => return Err(Error::IsDir(self.locator.to_string())),
         };
         if self.kind == NodeKind::Submodule {
             return Ok(format!("Subproject commit {id}\n").into_bytes());
@@ -139,6 +153,7 @@ impl Source {
             Origin::Disk { path, .. } => list_disk(path)?,
             Origin::Commit { repo, id, .. } => without_metadata(list_tree(repo, *id)?),
             Origin::Index { repo, rel, .. } => without_metadata(list_index(repo, rel)?),
+            Origin::Empty => Vec::new(),
         };
         entries.sort_by(|a, b| a.0.path.cmp(&b.0.path));
         Ok(entries.into_iter().unzip())
@@ -153,6 +168,10 @@ impl Source {
                 repo: None,
             },
             Origin::Commit { repo, .. } | Origin::Index { repo, .. } => EntryReader::for_repo(repo),
+            Origin::Empty => EntryReader {
+                disk_root: None,
+                repo: None,
+            },
         }
     }
 
@@ -167,6 +186,7 @@ impl Source {
                 let dir = repo.workdir()?;
                 Some(dunce::canonicalize(dir).unwrap_or(dir.to_path_buf()))
             }
+            Origin::Empty => None,
         }
     }
 
@@ -193,7 +213,7 @@ impl Source {
         match &self.origin {
             Origin::Commit { id, .. } => Some(*id),
             Origin::Index { id, .. } => *id,
-            Origin::Disk { .. } => None,
+            Origin::Disk { .. } | Origin::Empty => None,
         }
     }
 
@@ -210,7 +230,7 @@ impl Source {
     /// Hash kind of the repository. SHA-1 for sources on disk.
     pub fn hash_kind(&self) -> gix::hash::Kind {
         match &self.origin {
-            Origin::Disk { .. } => gix::hash::Kind::Sha1,
+            Origin::Disk { .. } | Origin::Empty => gix::hash::Kind::Sha1,
             Origin::Commit { commit, .. } => commit.kind(),
             Origin::Index { repo, .. } => repo.to_thread_local().object_hash(),
         }

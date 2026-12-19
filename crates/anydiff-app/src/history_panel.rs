@@ -1,4 +1,4 @@
-//! The panel with the commits that changed a file.
+//! The panel with the commits that changed a file or a folder.
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -12,7 +12,7 @@ const MAX_ENTRIES: usize = 1000;
 /// Length of the commit ids in the locators of the comparisons, enough to be unique.
 const SHORT_ID: usize = 12;
 
-type Listed = Result<(Vec<HistoryEntry>, PathBuf), String>;
+type Listed = Result<(Vec<HistoryEntry>, PathBuf, bool), String>;
 
 /// What a click in the panel asks for.
 pub enum PanelAction {
@@ -23,8 +23,10 @@ pub enum PanelAction {
 }
 
 pub struct HistoryPanel {
-    /// The file whose history this is.
+    /// The file or folder whose history this is.
     pub locator: Locator,
+    /// The history is of a folder: an entry opens a comparison of folders.
+    pub folder: bool,
     loading: Option<Receiver<Listed>>,
     pub entries: Vec<HistoryEntry>,
     /// The working tree that the paths of the entries are relative to.
@@ -45,6 +47,7 @@ impl HistoryPanel {
         });
         HistoryPanel {
             locator,
+            folder: false,
             loading: Some(receiver),
             entries: Vec::new(),
             root: PathBuf::new(),
@@ -64,9 +67,10 @@ impl HistoryPanel {
         {
             self.loading = None;
             match result {
-                Ok((entries, root)) => {
+                Ok((entries, root, folder)) => {
                     self.entries = entries;
                     self.root = root;
+                    self.folder = folder;
                 }
                 Err(error) => self.error = Some(error),
             }
@@ -79,11 +83,19 @@ impl HistoryPanel {
     pub fn sides(&self, index: usize) -> Option<[Locator; 2]> {
         let entry = self.entries.get(index)?;
         let path = self.root.join(&entry.path);
-        let old_path = entry
-            .changes
-            .first()
-            .and_then(|change| change.left.as_ref())
-            .map_or_else(|| path.clone(), |old| self.root.join(&old.path));
+        // Before a rename: the old path of the file, or the path of the folder in the entry
+        // before it in time.
+        let old_path = if self.folder {
+            self.entries
+                .get(index + 1)
+                .map_or_else(|| path.clone(), |older| self.root.join(&older.path))
+        } else {
+            entry
+                .changes
+                .first()
+                .and_then(|change| change.left.as_ref())
+                .map_or_else(|| path.clone(), |old| self.root.join(&old.path))
+        };
         Some(match &entry.commit {
             Some(commit) => {
                 let id = short(&commit.id.to_string());
@@ -201,7 +213,7 @@ fn list(locator: &Locator) -> Listed {
     let root = source
         .repository_root()
         .ok_or_else(|| format!("{locator} is not in a Git repository"))?;
-    Ok((entries, root))
+    Ok((entries, root, source.kind() == anydiff_core::NodeKind::Dir))
 }
 
 fn short(id: &str) -> String {

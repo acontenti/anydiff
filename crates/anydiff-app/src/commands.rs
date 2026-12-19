@@ -149,7 +149,7 @@ impl Command {
             SwapSides => "Swap the left and right sides",
             ChangeLeft => "Compare another file or folder as the left side",
             ChangeRight => "Compare another file or folder as the right side",
-            History => "History of the right file",
+            History => "History of the right file or folder",
             FilesPanel => "Show or hide the list of files",
             NextFile => "Next file of the folders",
             PreviousFile => "Previous file of the folders",

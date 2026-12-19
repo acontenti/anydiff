@@ -124,7 +124,7 @@ Choosing what to compare:
 - In a file comparison the same dialog has a "Pasted text" tab: the text pasted or typed there replaces the side, read-only, with the syntax colors of the file on the other side. It is not added to the recent list.
 - Files dropped on the start screen fill the fields. Two files or folders dropped on a comparison open a new comparison of them. One file asks which side it replaces.
 - On Linux the buttons that choose a file use the file dialog of the desktop through `xdg-desktop-portal`. Without it they do nothing, and the path can be typed.
-- The clock button of the title bar opens the history of the right file at the side of the window, with the same commits as `--history`. Click a commit to compare the file before and after it, following renames. The first commit of the file is compared with no file. The staged changes, for a file at `index`, compare `HEAD` with the index. The comparisons of the history are not added to the recent list.
+- The clock button of the title bar opens the history of the right file at the side of the window, with the same commits as `--history`. Click a commit to compare the file before and after it, following renames. The first commit of the file is compared with no file. The staged changes, for a file at `index`, compare `HEAD` with the index. The comparisons of the history are not added to the recent list. With only folders on the screen, the button lists the commits of the right folder instead, and a commit opens the comparison of the folder before and after it, following a renamed folder; the commit that added the folder compares it with an empty folder.
 
 Preferences:
 

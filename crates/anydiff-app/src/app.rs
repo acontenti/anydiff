@@ -970,13 +970,15 @@ impl Session {
             PanelAction::Close => self.history = None,
             PanelAction::Open(index) => {
                 if let Some(sides) = panel.sides(index) {
-                    let over_folders = matches!(
-                        self.screen,
-                        Screen::Ready {
-                            folders: Some(_),
-                            ..
-                        }
-                    );
+                    // A commit of a folder replaces the folders on the screen.
+                    let over_folders = !panel.folder
+                        && matches!(
+                            self.screen,
+                            Screen::Ready {
+                                folders: Some(_),
+                                ..
+                            }
+                        );
                     self.request(
                         Request {
                             sides: sides.to_vec(),
@@ -1160,10 +1162,29 @@ impl Session {
 
     /// Shows the history of the right file of the comparison, or closes it.
     fn toggle_history(&mut self, ctx: &egui::Context) {
-        self.history = match (&self.history, &self.file_sides) {
-            (None, Some([_, right])) => Some(HistoryPanel::load(right.clone(), ctx)),
+        self.history = match (&self.history, self.history_target()) {
+            (None, Some(right)) => Some(HistoryPanel::load(right, ctx)),
             _ => None,
         };
+    }
+
+    /// What the history button lists: the right file of the comparison shown, or the right
+    /// folder when only folders are on the screen. None for pasted text.
+    fn history_target(&self) -> Option<Locator> {
+        match (&self.screen, &self.file_sides, self.sides.as_slice()) {
+            (Screen::Ready { file: Some(_), .. }, Some([_, right]), _) => {
+                self.file_texts[1].is_none().then(|| right.clone())
+            }
+            (
+                Screen::Ready {
+                    folders: Some(_),
+                    file: None,
+                },
+                _,
+                [_, right],
+            ) => Some(right.clone()),
+            _ => None,
+        }
     }
 
     /// What is on the screen, for the commands that can run.
@@ -1182,8 +1203,8 @@ impl Session {
             text: file.is_some_and(FileView::is_text),
             sides: !loading && self.shown_sides().is_some(),
             history: free
-                && ((self.file_sides.is_some() && self.file_texts[1].is_none())
-                    || self.history.is_some()),
+                && !loading
+                && (self.history_target().is_some() || self.history.is_some()),
             ..Context::default()
         }
     }
@@ -1470,8 +1491,12 @@ impl Session {
         let free = self.merge_outcome.is_none();
         let can_swap = free && self.loading.is_none() && self.shown_sides().is_some();
         let can_list = free
-            && ((self.file_sides.is_some() && self.file_texts[1].is_none())
-                || self.history.is_some());
+            && self.loading.is_none()
+            && (self.history_target().is_some() || self.history.is_some());
+        let history_tip = match &self.screen {
+            Screen::Ready { file: None, .. } => "History of the right folder",
+            _ => "History of the right file",
+        };
         let listing = self.history.is_some();
         let on_start = !free || matches!(self.screen, Screen::Start(_));
         let can_list_files = self.shows_files_panel_button();
@@ -1514,7 +1539,7 @@ impl Session {
                     if can_list
                         && ui
                             .selectable_label(listing, icon::CLOCK_COUNTER_CLOCKWISE)
-                            .on_hover_text("History of the right file")
+                            .on_hover_text(history_tip)
                             .clicked()
                     {
                         action = TitleAction::History;
@@ -1756,6 +1781,17 @@ fn describe_action(folders: &Folders, action: &FolderAction) -> String {
 }
 
 /// Copies or deletes files of the folder view on disk.
+/// Compares two folders.
+fn compare_folders(left: Source, right: Source) -> Result<Loaded, String> {
+    let comparison =
+        compare(&left, &right, &CompareOptions::default()).map_err(|e| e.to_string())?;
+    Ok(Loaded::Folders(Box::new(FolderInput {
+        left,
+        right,
+        comparison,
+    })))
+}
+
 /// Moves a file or folder to the Trash or Recycle Bin of the system.
 fn to_trash(path: &Path) -> Result<(), String> {
     trash::delete(path).map_err(|e| format!("{}: cannot move it to the Trash: {e}", path.display()))
@@ -1920,6 +1956,22 @@ fn load(
     }
     if missing_ok {
         let (left_source, right_source) = (Source::open(left), Source::open(right));
+        // A folder that does not exist on a side, as before the commit that added it,
+        // is an empty folder there.
+        let is_dir = |source: &anydiff_core::Result<Source>| {
+            source.as_ref().is_ok_and(|s| s.kind() == NodeKind::Dir)
+        };
+        match (&left_source, &right_source) {
+            (Err(_), right_dir) if is_dir(right_dir) => {
+                let right_source = right_source.map_err(|e| e.to_string())?;
+                return compare_folders(Source::empty_folder(left), right_source);
+            }
+            (left_dir, Err(_)) if is_dir(left_dir) => {
+                let left_source = left_source.map_err(|e| e.to_string())?;
+                return compare_folders(left_source, Source::empty_folder(right));
+            }
+            _ => {}
+        }
         if left_source.is_err() || right_source.is_err() {
             let input = |locator: &Locator, source: anydiff_core::Result<Source>| match source {
                 Ok(source) if source.kind() == NodeKind::Dir => {
@@ -1946,15 +1998,7 @@ fn load(
     let left = Source::open(left).map_err(|e| e.to_string())?;
     let right = Source::open(right).map_err(|e| e.to_string())?;
     match (left.kind(), right.kind()) {
-        (NodeKind::Dir, NodeKind::Dir) => {
-            let comparison =
-                compare(&left, &right, &CompareOptions::default()).map_err(|e| e.to_string())?;
-            Ok(Loaded::Folders(Box::new(FolderInput {
-                left,
-                right,
-                comparison,
-            })))
-        }
+        (NodeKind::Dir, NodeKind::Dir) => compare_folders(left, right),
         (NodeKind::Dir, _) | (_, NodeKind::Dir) => Err(format!(
             "{} and {} are a folder and a file",
             left.locator(),

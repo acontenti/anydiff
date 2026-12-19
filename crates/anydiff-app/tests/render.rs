@@ -2055,3 +2055,77 @@ fn the_tabs_of_the_last_session_open_again() {
     let mut app = App::start().with_session("active 0\n", &egui::Context::default());
     assert!(app.start_screen().is_some());
 }
+
+#[test]
+fn history_panel_of_a_folder() {
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("lib/one.rs", "1\n").write("other.txt", "o\n");
+    let added = repo.commit("Add lib");
+    repo.write("lib/one.rs", "one\n").write("lib/two.rs", "2\n");
+    repo.commit("Change lib");
+    repo.rename("lib/one.rs", "src/one.rs");
+    repo.rename("lib/two.rs", "src/two.rs");
+    repo.write("src/three.rs", "3\n");
+    let renamed = repo.commit("Rename lib to src");
+    repo.write("other.txt", "not in the folder\n");
+    repo.commit("Change another file");
+    let src = repo.path().join("src").display().to_string();
+
+    let mut harness = start_harness(App::start(), [1300.0, 460.0]);
+    open_from_start(&mut harness, &format!("{src}@HEAD~1"), &src);
+    harness.get_by_label(icon::CLOCK_COUNTER_CLOCKWISE).click();
+    for _ in 0..250 {
+        harness.step();
+        if !harness.state_mut().history().unwrap().is_loading() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.run();
+    let panel = harness.state_mut().history().unwrap();
+    assert!(panel.error.is_none(), "{:?}", panel.error);
+    assert!(panel.folder);
+    // The commits of the folder, followed to its old name, and not the other file.
+    assert_eq!(panel.entries.len(), 3);
+
+    // The rename compares the old folder before it with the new folder.
+    harness.get_by_label_contains("Rename lib to src").click();
+    wait_until_loaded(&mut harness);
+    assert!(harness.state().message().is_none());
+    let lib = repo.path().join("lib").display().to_string();
+    assert!(
+        folders_title(&mut harness).starts_with(&format!("{lib}@")),
+        "{}",
+        folders_title(&mut harness)
+    );
+    assert!(folders_title(&mut harness).ends_with(&format!("{src}@{}", &renamed[..12])));
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().visible_paths(),
+        ["three.rs"]
+    );
+    save(&mut harness, "history_folder");
+
+    // The commit that added the folder is compared with no folder.
+    harness.get_by_label_contains("Add lib").click();
+    wait_until_loaded(&mut harness);
+    assert!(
+        harness.state().message().is_none(),
+        "{:?}",
+        harness.state().message()
+    );
+    assert!(folders_title(&mut harness).ends_with(&format!("{lib}@{}", &added[..12])));
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().visible_paths(),
+        ["one.rs"]
+    );
+}
+
+/// The two folders of the folder view on the screen.
+fn folders_title(harness: &mut Harness<'_, App>) -> String {
+    harness
+        .state_mut()
+        .folder_view()
+        .expect("a folder view")
+        .title()
+}
