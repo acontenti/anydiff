@@ -418,7 +418,7 @@ fn index_against_commit_skips_equal_folders() {
     repo.commit("first");
     repo.write("edit/c.txt", &(lines("c", 10) + "more\n"))
         .write("edit/new.txt", "new\n");
-    // Adding single files keeps the cache tree of the other folders. git add -A clears all of it.
+    // Adding single files keeps the cache tree of the other folders.
     repo.git(&["add", "edit/c.txt", "edit/new.txt"]);
 
     let options = CompareOptions::default();
@@ -475,8 +475,9 @@ fn index_without_cache_tree_is_listed_in_full() {
     let repo = TestRepo::new();
     repo.write("keep/a.txt", "a\n").write("x.txt", "x\n");
     repo.commit("first");
-    // git add -A clears the cache tree of every folder.
+    // An index read from an empty tree has no cache tree, and git add does not write one.
     repo.write("x.txt", "y\n");
+    repo.git(&["read-tree", "--empty"]);
     repo.git(&["add", "-A"]);
     let comparison = compare(
         &open(&repo, "", Some("HEAD")),
