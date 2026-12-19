@@ -702,7 +702,11 @@ impl FolderView {
                 let full = self.roots[side]
                     .as_ref()
                     .zip(path_on(side))
-                    .map(|(root, path)| root.join(path).display().to_string());
+                    .map(|(root, path)| {
+                        // The separators of the system, also inside the relative path.
+                        let path = path.replace('/', std::path::MAIN_SEPARATOR_STR);
+                        root.join(path).display().to_string()
+                    });
                 if let Some(full) = full
                     && ui
                         .button(format!("{}  Copy the {name} path", icon::COPY))

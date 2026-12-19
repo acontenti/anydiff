@@ -929,7 +929,7 @@ fn history_panel_compares_each_commit_with_its_parent() {
     );
     let renamed = repo.commit("Rename to b");
     repo.write("b.txt", "local\n");
-    let b = repo.path().join("b.txt").display().to_string();
+    let b = real(repo.path()).join("b.txt").display().to_string();
 
     let mut harness = start_harness(App::start(), [1300.0, 460.0]);
     open_from_start(&mut harness, &format!("{b}@HEAD"), &b);
@@ -948,7 +948,7 @@ fn history_panel_compares_each_commit_with_its_parent() {
 
     harness.get_by_label_contains("Rename to b").click();
     wait_until_loaded(&mut harness);
-    let a = repo.path().join("a.txt").display().to_string();
+    let a = real(repo.path()).join("a.txt").display().to_string();
     assert_eq!(
         labels(&mut harness),
         format!("{a}@{}  vs  {b}@{}", &modified[..12], &renamed[..12])
@@ -1873,7 +1873,11 @@ fn paths_are_copied_from_the_menus() {
     );
     row_menu(&mut harness, "src/one.rs");
     let right = format!("{}  Copy the right path", icon::COPY);
-    let expected = dir("b").join("src/one.rs").display().to_string();
+    let expected = real(dir("b"))
+        .join("src")
+        .join("one.rs")
+        .display()
+        .to_string();
     assert_eq!(copied_by(&mut harness, &right), Some(expected.clone()));
 
     // The name of an open file has the same in its menu.
@@ -2073,7 +2077,7 @@ fn history_panel_of_a_folder() {
     let renamed = repo.commit("Rename lib to src");
     repo.write("other.txt", "not in the folder\n");
     repo.commit("Change another file");
-    let src = repo.path().join("src").display().to_string();
+    let src = real(repo.path()).join("src").display().to_string();
 
     let mut harness = start_harness(App::start(), [1300.0, 460.0]);
     open_from_start(&mut harness, &format!("{src}@HEAD~1"), &src);
@@ -2099,7 +2103,7 @@ fn history_panel_of_a_folder() {
     harness.get_by_label_contains("Rename lib to src").click();
     wait_until_loaded(&mut harness);
     assert!(harness.state().message().is_none());
-    let lib = repo.path().join("lib").display().to_string();
+    let lib = real(repo.path()).join("lib").display().to_string();
     assert!(
         folders_title(&mut harness).starts_with(&format!("{lib}@")),
         "{}",
@@ -2280,4 +2284,10 @@ fn no_history_button_outside_git() {
             .is_none()
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A path as anydiff shows it: without links on the way, as /var on macOS, and with long names,
+/// as on Windows.
+fn real(path: impl AsRef<std::path::Path>) -> std::path::PathBuf {
+    dunce::canonicalize(path).unwrap()
 }

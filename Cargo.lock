@@ -247,6 +247,7 @@ dependencies = [
  "anydiff-core",
  "anydiff-testutil",
  "dirs",
+ "dunce",
  "eframe",
  "egui",
  "egui-phosphor",

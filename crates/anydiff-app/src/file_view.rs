@@ -3733,7 +3733,10 @@ impl FileView {
                 text_painter.text(
                     pos2(text_rect.left(), y),
                     Align2::LEFT_TOP,
-                    format!("⋯  {hidden} unchanged {lines}"),
+                    format!(
+                        "{}  {hidden} unchanged {lines}",
+                        egui_phosphor::regular::DOTS_THREE
+                    ),
                     egui::FontId::proportional(font.size),
                     palette.line_number,
                 );

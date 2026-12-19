@@ -24,3 +24,4 @@ two-face = { version = "0.5.3", default-features = false, features = ["syntect-f
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["snapshot", "wgpu"] }
 anydiff-testutil = { path = "../anydiff-testutil" }
+dunce = "1.0.5"
