@@ -644,7 +644,12 @@ impl Session {
         let mut step_file = None;
         let mut refresh = false;
         let loading = self.loading.is_some();
-        egui::CentralPanel::default().show(ui, |ui| {
+        // A file comparison uses the width of the window: a thin margin around it.
+        let mut frame = egui::Frame::central_panel(ui.style());
+        if self.shows_file() && !loading {
+            frame = frame.inner_margin(egui::Margin::same(4));
+        }
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             if loading {
                 ui.centered_and_justified(|ui| ui.spinner());
                 return;

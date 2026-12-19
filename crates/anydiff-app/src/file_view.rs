@@ -253,9 +253,9 @@ fn count_text(count: usize, one: &str, many: &str) -> String {
 }
 
 /// Width of the strip with change markers at the right edge.
-const OVERVIEW_WIDTH: f32 = 14.0;
+const OVERVIEW_WIDTH: f32 = 10.0;
 /// Height of the horizontal scroll bars.
-const SCROLL_BAR_HEIGHT: f32 = 10.0;
+const SCROLL_BAR_HEIGHT: f32 = 8.0;
 /// Width of the band between two panes.
 const MIDDLE_WIDTH: f32 = 64.0;
 /// Width of the straight part of each band next to each pane, which holds the copy buttons.
@@ -268,15 +268,19 @@ const MERGE_BUTTON_WIDTH: f32 = 16.0;
 const MERGE_BAND_FLAT: f32 = 2.0 * MERGE_BUTTON_WIDTH + 4.0;
 /// Width of the straight part of a merge band next to the result, which holds no button:
 /// the margin of the line numbers already keeps the band apart from them.
-const MERGE_RESULT_FLAT: f32 = 2.0;
+const MERGE_RESULT_FLAT: f32 = 0.0;
 /// Width of the curve of a band: the same as between the two sides of a comparison.
 const BAND_CURVE: f32 = MIDDLE_WIDTH - 2.0 * BAND_FLAT;
 /// Width between the panes of a merge. Its buttons are all next to the left or right side.
 const MERGE_MIDDLE_WIDTH: f32 = MERGE_BAND_FLAT + BAND_CURVE + MERGE_RESULT_FLAT;
 /// Radius of the corners where a block ends.
 const BLOCK_RADIUS: f32 = 4.0;
-/// Space between the line numbers and the text.
-const GUTTER_PADDING: f32 = 8.0;
+/// Margin of the line numbers in their column, on the side of the text.
+const GUTTER_PADDING: f32 = 6.0;
+/// Margin of the text inside its pane: next to the line numbers and at the edges.
+const TEXT_MARGIN: f32 = 4.0;
+/// Margin of the line numbers on the side of the band, where a smaller one suffices.
+const GUTTER_EDGE: f32 = 4.0;
 /// Texts up to this size together are compared again at once after an edit.
 /// Larger texts are compared on a background thread.
 const SYNC_DIFF_BYTES: usize = 256 * 1024;
@@ -1686,7 +1690,7 @@ impl FileView {
         let font = text_font(ui);
         let line_height = ui.fonts_mut(|f| f.row_height(&font));
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
-        let header_height = line_height + 14.0;
+        let header_height = line_height + 8.0;
         let body = Rect::from_min_max(
             pos2(rect.left(), rect.top() + header_height),
             pos2(rect.right(), rect.bottom() - SCROLL_BAR_HEIGHT),
@@ -1723,7 +1727,7 @@ impl FileView {
             Rect::from_min_size(pos2(x, body.top()), vec2(OVERVIEW_WIDTH, body.height()));
         let gutter_width = |pane: &Pane| {
             let digits = pane.editor.lines().len().max(1).to_string().len() as f32;
-            digits * digit_width + 2.0 * GUTTER_PADDING
+            digits * digit_width + GUTTER_PADDING + GUTTER_EDGE
         };
         // The first pane has its line numbers on the right, next to the band. The others on the left.
         let gutters: Vec<Rect> = panes
@@ -1757,16 +1761,16 @@ impl FileView {
             .map(|(i, (rect, gutter))| {
                 if i == 0 {
                     Rect::from_min_max(
-                        pos2(rect.left() + GUTTER_PADDING, rect.top()),
-                        pos2(gutter.left() - GUTTER_PADDING, rect.bottom()),
+                        pos2(rect.left() + TEXT_MARGIN, rect.top()),
+                        pos2(gutter.left() - TEXT_MARGIN, rect.bottom()),
                     )
                 } else {
                     let right = match right_gutters[i] {
-                        Some(right_gutter) => right_gutter.left() - GUTTER_PADDING,
+                        Some(right_gutter) => right_gutter.left() - TEXT_MARGIN,
                         None => rect.right(),
                     };
                     Rect::from_min_max(
-                        pos2(gutter.right() + GUTTER_PADDING, rect.top()),
+                        pos2(gutter.right() + TEXT_MARGIN, rect.top()),
                         pos2(right, rect.bottom()),
                     )
                 }
@@ -1866,7 +1870,7 @@ impl FileView {
             ui.painter().rect_filled(header, 0.0, palette.gutter);
             let mut header_ui = ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(header.shrink2(vec2(8.0, 0.0)))
+                    .max_rect(header.shrink2(vec2(TEXT_MARGIN, 0.0)))
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
             let (change, external) = self.header(&mut header_ui, side);
@@ -2428,9 +2432,20 @@ impl FileView {
             if focused && line == cursor_line && selection.is_empty() {
                 painter.rect_filled(line_rect, 0.0, current_line_color);
             }
-            for column in std::iter::once(gutter).chain(right_gutter) {
+            // The numbers are next to the text. Where the band is at the right of the numbers,
+            // only the small margin is between them.
+            let band_at_right = [side == 0, true];
+            for (column, band_right) in std::iter::once(gutter)
+                .chain(right_gutter)
+                .zip(band_at_right)
+            {
+                let margin = if band_right {
+                    GUTTER_EDGE
+                } else {
+                    GUTTER_PADDING
+                };
                 painter.text(
-                    pos2(column.right() - GUTTER_PADDING, y),
+                    pos2(column.right() - margin, y),
                     Align2::RIGHT_TOP,
                     (line + 1).to_string(),
                     font.clone(),
@@ -2924,7 +2939,7 @@ impl FileView {
             let top = y(range.start as f32);
             let bottom = y(range.end as f32).max(top + 2.0);
             let marker =
-                Rect::from_x_y_ranges(rect.left() + 3.0..=rect.right() - 3.0, top..=bottom);
+                Rect::from_x_y_ranges(rect.left() + 2.0..=rect.right() - 2.0, top..=bottom);
             painter.rect_filled(marker, 1.0, palette.word(self.links[link].kinds[h]));
             if self.current == Some(h) {
                 painter.rect_stroke(
@@ -2969,7 +2984,7 @@ impl FileView {
             }
             let start = bar.left() + self.horizontal / content * bar.width();
             let end = (start + width / content * bar.width()).min(bar.right());
-            let thumb = Rect::from_x_y_ranges(start..=end, bar.top() + 2.0..=bar.bottom() - 2.0);
+            let thumb = Rect::from_x_y_ranges(start..=end, bar.top() + 1.5..=bar.bottom() - 1.5);
             painter.rect_filled(thumb, 3.0, frame_color.gamma_multiply(0.3));
         }
     }
@@ -3070,7 +3085,7 @@ impl FileView {
             vec2(2.0 * number_width + GUTTER_PADDING, rect.height()),
         );
         let text_rect =
-            Rect::from_min_max(pos2(gutter.right() + GUTTER_PADDING, rect.top()), rect.max);
+            Rect::from_min_max(pos2(gutter.right() + TEXT_MARGIN, rect.top()), rect.max);
         painter.rect_filled(gutter, 0.0, palette.gutter);
         let text_painter = ui.painter_at(text_rect);
 
