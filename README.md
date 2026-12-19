@@ -125,7 +125,7 @@ Choosing what to compare:
 Preferences:
 
 - Ctrl+Plus and Ctrl+Minus make the text larger and smaller, and Ctrl+0 sets the normal size.
-- The window keeps its size, position, theme, text size, view mode and comparison options for the next time, in `app.ron` in the same `anydiff` folder as the recent list. On Windows that file is in `anydiff\data`.
+- The window keeps its size, position, theme, text size, view mode, the hiding of unchanged lines and comparison options for the next time, in `app.ron` in the same `anydiff` folder as the recent list. On Windows that file is in `anydiff\data`.
 - `--trim-whitespace`, `-w` and `--strict-eol` on the command line replace the saved comparison options for that window.
 
 Files:
@@ -137,6 +137,7 @@ Files:
 - The status bar shows the line and column of the cursor, the selection, the encoding and the line breaks.
 - F7 and Shift+F7 go to the next and previous change. Page Up, Page Down, Ctrl+Home and Ctrl+End scroll.
 - The toolbar sets whitespace comparison, line endings, and side by side or unified view.
+- The unified view hides unchanged lines that are more than 3 lines away from a change, as one row that says how many they are. Click the row to show them. The button next to the view buttons turns this off and on.
 
 Merge:
 

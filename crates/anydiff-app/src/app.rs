@@ -124,6 +124,8 @@ pub struct App {
     /// Options of every file comparison that opens. They follow the toolbar of the file view.
     options: DiffOptions,
     mode: ViewMode,
+    /// Hide unchanged lines of the unified view away from changes.
+    collapse: bool,
     /// Set every frame to whether the merge succeeded, for the process that waits for the window.
     merge_outcome: Option<Arc<AtomicBool>>,
     recents: Recents,
@@ -156,6 +158,7 @@ impl App {
             logo: None,
             options: DiffOptions::default(),
             mode: ViewMode::SideBySide,
+            collapse: true,
             merge_outcome: None,
             recents: Recents::default(),
             sides: Vec::new(),
@@ -212,7 +215,7 @@ impl App {
     /// An app with both sides already loaded.
     pub fn from_loaded(loaded: Loaded) -> App {
         let mut app = App::start();
-        app.screen = screen_for(loaded, app.options, app.mode);
+        app.screen = screen_for(loaded, app.options, app.mode, app.collapse);
         app
     }
 
@@ -226,6 +229,7 @@ impl App {
     /// The comparison options are given to the constructor, which may take them from the command line.
     pub fn with_settings(mut self, settings: &Settings, ctx: &egui::Context) -> App {
         self.mode = settings.mode;
+        self.collapse = settings.collapse;
         self.theme = settings.theme;
         self.zoom = settings.zoom;
         ctx.set_theme(settings.theme);
@@ -242,6 +246,7 @@ impl App {
             theme: self.theme,
             options: self.options,
             mode: self.mode,
+            collapse: self.collapse,
             zoom: self.zoom,
         }
     }
@@ -388,7 +393,7 @@ impl App {
                 }
             }
         } else {
-            self.screen = screen_for(loaded, self.options, self.mode);
+            self.screen = screen_for(loaded, self.options, self.mode, self.collapse);
             if request.remember && request.texts.iter().all(Option::is_none) {
                 self.recents.add(&request.sides);
             }
@@ -406,6 +411,7 @@ impl App {
     fn file_view_for(&self, left: FileInput, right: FileInput) -> FileView {
         let mut view = FileView::new(left, right).with_options(self.options);
         view.mode = self.mode;
+        view.set_collapse(self.collapse);
         view
     }
 
@@ -527,6 +533,7 @@ impl App {
             if !view.is_merge() {
                 self.options = view.options();
                 self.mode = view.mode;
+                self.collapse = view.collapse;
             }
         }
         self.take_dropped_files(&ctx);
@@ -592,6 +599,7 @@ impl App {
                                 Ok((view, sides)) => {
                                     let mut view = view;
                                     view.mode = self.mode;
+                                    view.set_collapse(self.collapse);
                                     *file = Some(Box::new(view));
                                     self.file_sides = Some(sides);
                                     self.message = None;
@@ -1099,7 +1107,7 @@ impl eframe::App for App {
     }
 }
 
-fn screen_for(loaded: Loaded, options: DiffOptions, mode: ViewMode) -> Screen {
+fn screen_for(loaded: Loaded, options: DiffOptions, mode: ViewMode, collapse: bool) -> Screen {
     match loaded {
         Loaded::Merge(input) => {
             let MergeInput {
@@ -1118,6 +1126,7 @@ fn screen_for(loaded: Loaded, options: DiffOptions, mode: ViewMode) -> Screen {
         Loaded::Files(left, right) => {
             let mut view = FileView::new(left, right).with_options(options);
             view.mode = mode;
+            view.set_collapse(collapse);
             Screen::Ready {
                 folders: None,
                 file: Some(Box::new(view)),

@@ -15,6 +15,8 @@ pub struct Settings {
     pub theme: ThemePreference,
     pub options: DiffOptions,
     pub mode: ViewMode,
+    /// Hide unchanged lines of the unified view away from changes.
+    pub collapse: bool,
     pub zoom: f32,
 }
 
@@ -24,6 +26,7 @@ impl Default for Settings {
             theme: ThemePreference::System,
             options: DiffOptions::default(),
             mode: ViewMode::SideBySide,
+            collapse: true,
             zoom: 1.0,
         }
     }
@@ -47,8 +50,8 @@ impl Settings {
             ViewMode::Unified => "unified",
         };
         format!(
-            "theme={theme}\nwhitespace={whitespace}\nignore_line_endings={}\nview={mode}\nzoom={}\n",
-            self.options.ignore_line_endings, self.zoom
+            "theme={theme}\nwhitespace={whitespace}\nignore_line_endings={}\nview={mode}\ncollapse_unchanged={}\nzoom={}\n",
+            self.options.ignore_line_endings, self.collapse, self.zoom
         )
     }
 
@@ -70,6 +73,11 @@ impl Settings {
                 }
                 ("view", "side-by-side") => settings.mode = ViewMode::SideBySide,
                 ("view", "unified") => settings.mode = ViewMode::Unified,
+                ("collapse_unchanged", value) => {
+                    if let Ok(value) = value.parse() {
+                        settings.collapse = value;
+                    }
+                }
                 ("zoom", value) => {
                     if let Ok(zoom) = value.parse::<f32>()
                         && crate::theme::ZOOM_RANGE.contains(&zoom)
@@ -104,6 +112,7 @@ mod tests {
                 ignore_line_endings: false,
             },
             mode: ViewMode::Unified,
+            collapse: false,
             zoom: 1.25,
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);

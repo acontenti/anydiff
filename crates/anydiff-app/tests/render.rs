@@ -1023,3 +1023,36 @@ fn pasted_text_replaces_a_side() {
         format!("{}  vs  {}", text("b.rs"), text("a.rs"))
     );
 }
+
+#[test]
+fn unified_view_folds_unchanged_lines() {
+    let left: String = (1..=300).map(|i| format!("line {i}\n")).collect();
+    let right = left
+        .replace("line 50\n", "line fifty\n")
+        .replace("line 250\n", "line two hundred fifty\n");
+    let mut app = App::from_loaded(Loaded::Files(
+        input("long.txt@HEAD", &left),
+        input("long.txt", &right),
+    ));
+    app.set_view_mode(anydiff_app::ViewMode::Unified);
+    let mut harness = start_harness(app, [900.0, 420.0]);
+    // Before the first change, between the changes and after the last one.
+    let (rows, folds) = harness.state_mut().file_view().unwrap().unified_rows();
+    assert_eq!(folds, 3);
+    // fold, 3 lines, change, 3 lines, fold, 3 lines, change, 3 lines, fold.
+    assert_eq!(rows, 1 + 3 + 2 + 3 + 1 + 3 + 2 + 3 + 1);
+    save(&mut harness, "unified_folded");
+
+    // A click on the first fold shows its lines.
+    click(&mut harness, egui::pos2(400.0, 93.0));
+    let (rows, folds) = harness.state_mut().file_view().unwrap().unified_rows();
+    assert_eq!(folds, 2);
+    assert_eq!(rows, 19 - 1 + 46);
+
+    harness
+        .get_by_label(egui_phosphor::regular::ARROWS_IN_LINE_VERTICAL)
+        .click();
+    harness.run();
+    let (rows, folds) = harness.state_mut().file_view().unwrap().unified_rows();
+    assert_eq!((rows, folds), (302, 0));
+}

@@ -30,7 +30,12 @@ enum RowKind {
     Context,
     Removed,
     Added,
+    /// Unchanged lines that are hidden, from `left` and `right` on. A click shows them.
+    Fold(u32),
 }
+
+/// Unchanged lines that the unified view keeps around each change when it hides the others.
+const FOLD_CONTEXT: u32 = 3;
 
 /// A line of the unified view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +228,10 @@ pub struct FileView {
     /// Editor version of the merge result that the links show.
     merge_version: u64,
     rows: Vec<Row>,
+    /// Hide unchanged lines of the unified view, except the ones around changes.
+    pub collapse: bool,
+    /// Hidden runs that the user opened, by their first left line.
+    unfolded: std::collections::HashSet<u32>,
     /// Row of the unified view where each hunk starts.
     hunk_rows: Vec<usize>,
     pub mode: ViewMode,
@@ -326,6 +335,8 @@ impl FileView {
             merge: None,
             merge_version: 0,
             rows: Vec::new(),
+            collapse: true,
+            unfolded: std::collections::HashSet::new(),
             hunk_rows: Vec::new(),
             mode: ViewMode::SideBySide,
             offsets: vec![0.0; count],
@@ -346,6 +357,23 @@ impl FileView {
             change_request: None,
             cursor_seen: (active, 0, 0.0),
         }
+    }
+
+    /// Hides or shows the unchanged lines of the unified view that are away from changes.
+    pub fn set_collapse(&mut self, collapse: bool) {
+        self.collapse = collapse;
+        self.unfolded.clear();
+        self.build_rows();
+    }
+
+    /// The number of rows of the unified view, and how many of them are folds of unchanged lines.
+    pub fn unified_rows(&self) -> (usize, usize) {
+        let folds = self
+            .rows
+            .iter()
+            .filter(|row| matches!(row.kind, RowKind::Fold(_)))
+            .count();
+        (self.rows.len(), folds)
     }
 
     /// The comparison options.
@@ -716,6 +744,15 @@ impl FileView {
                     .push(span.bytes.clone());
             }
         }
+        self.build_rows();
+        if self.current.is_some_and(|c| c >= self.diff.hunks.len()) {
+            self.current = None;
+        }
+    }
+
+    /// The rows of the unified view: unchanged lines, removed lines and added lines.
+    /// With `collapse`, a long run of unchanged lines is one fold row, except the lines next to changes.
+    fn build_rows(&mut self) {
         self.rows.clear();
         self.hunk_rows.clear();
         let (mut i, mut j) = (0, 0);
@@ -724,12 +761,43 @@ impl FileView {
             left: Some(i),
             right: Some(j),
         };
-        for (left_range, right_range) in &self.links[0].blocks.hunks {
-            while i < left_range.start {
-                self.rows.push(context(i, j));
-                i += 1;
-                j += 1;
-            }
+        let hunks = &self.links[0].blocks.hunks;
+        let left_len = self.links[0].blocks.left_len;
+        // Unchanged lines from `i` and `j` up to the left line `end`, folded in their middle.
+        let (collapse, unfolded) = (self.collapse, &self.unfolded);
+        let push_context =
+            |rows: &mut Vec<Row>, i: &mut u32, j: &mut u32, end: u32, first: bool, last: bool| {
+                let keep_before = if first { 0 } else { FOLD_CONTEXT };
+                let keep_after = if last { 0 } else { FOLD_CONTEXT };
+                let hidden = (end - *i).saturating_sub(keep_before + keep_after);
+                let fold_at = *i + keep_before;
+                // Folding fewer than two lines saves nothing.
+                let fold = collapse && hidden >= 2 && !unfolded.contains(&fold_at);
+                while *i < end {
+                    if fold && *i == fold_at {
+                        rows.push(Row {
+                            kind: RowKind::Fold(hidden),
+                            left: Some(*i),
+                            right: Some(*j),
+                        });
+                        *i += hidden;
+                        *j += hidden;
+                        continue;
+                    }
+                    rows.push(context(*i, *j));
+                    *i += 1;
+                    *j += 1;
+                }
+            };
+        for (index, (left_range, right_range)) in hunks.iter().enumerate() {
+            push_context(
+                &mut self.rows,
+                &mut i,
+                &mut j,
+                left_range.start,
+                index == 0,
+                false,
+            );
             self.hunk_rows.push(self.rows.len());
             self.rows.extend(left_range.clone().map(|l| Row {
                 kind: RowKind::Removed,
@@ -744,14 +812,14 @@ impl FileView {
             i = left_range.end;
             j = right_range.end;
         }
-        while i < self.links[0].blocks.left_len {
-            self.rows.push(context(i, j));
-            i += 1;
-            j += 1;
-        }
-        if self.current.is_some_and(|c| c >= self.diff.hunks.len()) {
-            self.current = None;
-        }
+        push_context(
+            &mut self.rows,
+            &mut i,
+            &mut j,
+            left_len,
+            hunks.is_empty(),
+            true,
+        );
     }
 
     /// Saves one pane. On a conflict or lossy text it opens a dialog and returns false.
@@ -1026,6 +1094,14 @@ impl FileView {
             ui.selectable_value(&mut self.mode, ViewMode::Unified, icon::ROWS)
                 .on_hover_text("Unified");
         });
+        if self.mode == ViewMode::Unified
+            && ui
+                .selectable_label(self.collapse, icon::ARROWS_IN_LINE_VERTICAL)
+                .on_hover_text("Hide unchanged lines away from changes")
+                .clicked()
+        {
+            self.set_collapse(!self.collapse);
+        }
         if self.diff.line_endings_differ && self.options.ignore_line_endings {
             ui.separator();
             ui.weak("Line endings differ");
@@ -2321,6 +2397,25 @@ impl FileView {
         let dark = ui.visuals().dark_mode;
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let visible = rect.height() / line_height;
+        let row_at = |offset: f32, y: f32| ((y - rect.top()) / line_height + offset).floor();
+        let fold_under = |rows: &[Row], offset: f32, pos: Option<egui::Pos2>| {
+            let index = row_at(offset, pos?.y);
+            let row = rows.get(usize::try_from(index as i64).ok()?)?;
+            matches!(row.kind, RowKind::Fold(_)).then_some(row.left?)
+        };
+        if fold_under(&self.rows, self.unified_offset, response.hover_pos()).is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if response.clicked()
+            && let Some(left) = fold_under(
+                &self.rows,
+                self.unified_offset,
+                response.interact_pointer_pos(),
+            )
+        {
+            self.unfolded.insert(left);
+            self.build_rows();
+        }
 
         if response.hovered() {
             let delta = ui.input(|i| i.smooth_scroll_delta);
@@ -2375,7 +2470,31 @@ impl FileView {
         for row_index in first..(first + count).min(self.rows.len()) {
             let row = self.rows[row_index];
             let y = rect.top() + (row_index as f32 - self.unified_offset) * line_height;
+            if let RowKind::Fold(hidden) = row.kind {
+                let band =
+                    Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), line_height));
+                let hovered = response.hover_pos().is_some_and(|p| band.contains(p));
+                painter.rect_filled(
+                    band,
+                    0.0,
+                    if hovered {
+                        ui.visuals().widgets.hovered.weak_bg_fill
+                    } else {
+                        palette.gutter
+                    },
+                );
+                let lines = if hidden == 1 { "line" } else { "lines" };
+                text_painter.text(
+                    pos2(text_rect.left(), y),
+                    Align2::LEFT_TOP,
+                    format!("⋯  {hidden} unchanged {lines}"),
+                    egui::FontId::proportional(font.size),
+                    palette.line_number,
+                );
+                continue;
+            }
             let (background, word_color) = match row.kind {
+                RowKind::Fold(_) => continue,
                 RowKind::Context => (Color32::TRANSPARENT, Color32::TRANSPARENT),
                 RowKind::Removed => (palette.deleted, palette.deleted_word),
                 RowKind::Added => (palette.inserted, palette.inserted_word),
