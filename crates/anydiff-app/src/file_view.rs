@@ -12,6 +12,7 @@ use egui::{
 };
 use regex::{Regex, RegexBuilder};
 
+use crate::binary_view::BinaryView;
 use crate::colors::Palette;
 use crate::editor::{Motion, Selection, TextChange};
 use crate::highlight::LineStyles;
@@ -251,6 +252,8 @@ pub struct FileView {
     diff_job: Option<Receiver<([u64; 2], TextDiff)>>,
     find: Option<FindBar>,
     go_to: Option<GoToBar>,
+    /// The view of files that are not text, shown in place of the panes.
+    binary: Option<BinaryView>,
     /// The text of the pattern of ignored lines, as typed, and why it is not a pattern.
     ignore_text: String,
     ignore_error: Option<String>,
@@ -277,9 +280,21 @@ impl FileView {
             }
         };
         let (left_format, right_format) = (format_of(&left), format_of(&right));
+        let raw = |input: &FileInput| -> Option<std::sync::Arc<[u8]>> {
+            match &input.content {
+                Some(anydiff_core::Content::Binary(bytes)) => Some(bytes.as_slice().into()),
+                Some(anydiff_core::Content::Text { text, .. }) => Some(text.as_bytes().into()),
+                None => None,
+            }
+        };
+        let is_binary =
+            |input: &FileInput| matches!(input.content, Some(anydiff_core::Content::Binary(_)));
+        let binary = (is_binary(&left) || is_binary(&right))
+            .then(|| BinaryView::new(raw(&left), raw(&right)));
         let panes = vec![Pane::new(left, right_format), Pane::new(right, left_format)];
         let active = usize::from(panes[1].writable() || !panes[0].writable());
         let mut view = FileView::with_panes(panes, active);
+        view.binary = binary;
         view.recompute_now();
         view
     }
@@ -353,6 +368,7 @@ impl FileView {
             diff_job: None,
             find: None,
             go_to: None,
+            binary: None,
             ignore_text: String::new(),
             ignore_error: None,
             focus_text: false,
@@ -428,6 +444,11 @@ impl FileView {
             .on_hover_text(
                 "Ignore lines: leave out changes of lines that match a regular expression",
             );
+    }
+
+    /// The view of files that are not text, if a side is not text.
+    pub fn binary(&mut self) -> Option<&mut BinaryView> {
+        self.binary.as_mut()
     }
 
     /// The comparison options.
@@ -921,6 +942,11 @@ impl FileView {
         // Ctrl+S saves also when the text does not have the focus, as after a click on a button.
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
             self.save_all();
+        }
+        if let Some(binary) = &mut self.binary {
+            let labels = [self.panes[0].label.clone(), self.panes[1].label.clone()];
+            binary.show(ui, [&labels[0], &labels[1]]);
+            return;
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G)) {
             self.open_go_to();

@@ -1356,3 +1356,73 @@ fn ignore_case_and_ignored_lines_in_the_toolbar() {
     // The window keeps the options for the next comparison.
     assert_eq!(harness.state().settings().options, options);
 }
+
+fn png_bytes(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
+    let image = image::RgbaImage::from_fn(width, height, |x, y| image::Rgba(pixel(x, y)));
+    let mut bytes = Vec::new();
+    image
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+    bytes
+}
+
+fn binary_input(label: &str, bytes: Vec<u8>) -> FileInput {
+    FileInput {
+        label: label.to_string(),
+        path: label.into(),
+        revision: None,
+        content: Some(decode(bytes)),
+        disk_path: None,
+    }
+}
+
+#[test]
+fn images_side_by_side_and_their_difference() {
+    let gradient = |x: u32, y: u32| [(x * 4) as u8, (y * 5) as u8, 160, 255];
+    let left = png_bytes(64, 48, gradient);
+    let right = png_bytes(64, 48, |x, y| {
+        if (20..36).contains(&x) && (10..22).contains(&y) {
+            [250, 220, 40, 255]
+        } else if x > 56 {
+            [0, 0, 0, 0]
+        } else {
+            gradient(x, y)
+        }
+    });
+    let app = App::from_loaded(Loaded::Files(
+        binary_input("logo.png@HEAD", left),
+        binary_input("logo.png", right),
+    ));
+    let mut harness = start_harness(app, [1000.0, 420.0]);
+    let binary = harness.state_mut().file_view().unwrap().binary().unwrap();
+    assert!(binary.has_images());
+    assert_eq!(binary.differing_pixels(), Some(16 * 12 + 7 * 48));
+    save(&mut harness, "images");
+    harness.get_by_label("Difference").click();
+    harness.run();
+    save(&mut harness, "image_difference");
+    harness.get_by_label("Hex").click();
+    harness.run();
+    save(&mut harness, "image_hex");
+}
+
+#[test]
+fn hex_view_of_binary_files() {
+    let left: Vec<u8> = (0..200u32).map(|i| (i * 7 % 256) as u8).collect();
+    let mut right = left.clone();
+    right[3] = 0xff;
+    right[40] = b'A';
+    right.extend_from_slice(b"\0tail");
+    let app = App::from_loaded(Loaded::Files(
+        binary_input("data.bin@HEAD", left),
+        binary_input("data.bin", right),
+    ));
+    let mut harness = start_harness(app, [1300.0, 300.0]);
+    let binary = harness.state_mut().file_view().unwrap().binary().unwrap();
+    assert_eq!(binary.mode, anydiff_app::binary_view::BinaryMode::Hex);
+    assert_eq!(binary.differing_bytes(), 2 + 5);
+    save(&mut harness, "hex");
+}

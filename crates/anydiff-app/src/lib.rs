@@ -1,4 +1,5 @@
 mod app;
+pub mod binary_view;
 mod colors;
 mod editor;
 mod external;

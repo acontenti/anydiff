@@ -138,6 +138,7 @@ Files:
 - The two sides scroll together and keep the middle line aligned. Each side has a scroll bar on its outer edge that marks every change. Click or drag it to jump.
 - The header of each side shows the file name, the folder, the revision, and a lock for a read-only side or a pencil for an editable one.
 - The status bar shows the line and column of the cursor, the selection, the encoding and the line breaks.
+- A file that is not text is shown as an image or as bytes. PNG, JPEG, GIF, BMP, ICO, WebP and TIFF images are shown side by side, with their format, size in pixels and size in bytes. Two images of the same size can also be shown as one image with the pixels that differ in red. Any other file, and any image with the Hex button, is shown in hexadecimal, 16 bytes a row, with the bytes that differ at the same offset marked. The bytes are compared offset by offset, so an inserted byte marks every byte after it.
 - F7 and Shift+F7 go to the next and previous change. Page Up, Page Down, Ctrl+Home and Ctrl+End scroll.
 - The toolbar sets whitespace comparison, line endings, letter case, and side by side or unified view. The `Aa` button ignores letter case, and the menu of the funnel button takes a regular expression of lines to ignore, as `-I` does.
 - The unified view hides unchanged lines that are more than 3 lines away from a change, as one row that says how many they are. Click the row to show them. The button next to the view buttons turns this off and on.
