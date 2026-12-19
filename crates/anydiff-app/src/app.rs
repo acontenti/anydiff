@@ -71,7 +71,16 @@ struct Request {
     missing_ok: bool,
     /// Add the comparison to the recent list.
     remember: bool,
+    /// Texts that replace the files of the left and right side, as pasted text.
+    /// The locator of such a side only names it.
+    texts: Texts,
 }
+
+/// Pasted texts of the left and right side of a file comparison.
+type Texts = [Option<Arc<str>>; 2];
+
+/// The name of a side that is pasted text.
+const PASTED: &str = "Pasted text";
 
 /// A comparison that loads on a background thread.
 struct Load {
@@ -93,7 +102,11 @@ enum Pending {
 struct ChangeSide {
     /// 0 for the left side, 1 for the right side.
     side: usize,
+    /// The locator of the new side.
     text: String,
+    /// Pasted text for the new side, if `paste` is set.
+    pasted: String,
+    paste: bool,
 }
 
 pub struct App {
@@ -118,6 +131,8 @@ pub struct App {
     sides: Vec<Locator>,
     /// The sides of the two files shown, if they are known and the view is not a merge.
     file_sides: Option<[Locator; 2]>,
+    /// Pasted texts of the two files shown.
+    file_texts: Texts,
     change: Option<ChangeSide>,
     /// A file dropped on a comparison, waiting for the side it replaces.
     dropped: Option<PathBuf>,
@@ -145,6 +160,7 @@ impl App {
             recents: Recents::default(),
             sides: Vec::new(),
             file_sides: None,
+            file_texts: Texts::default(),
             change: None,
             dropped: None,
             history: None,
@@ -163,6 +179,7 @@ impl App {
                 over_folders: false,
                 missing_ok: false,
                 remember: true,
+                texts: Texts::default(),
             },
             ctx,
         );
@@ -185,6 +202,7 @@ impl App {
                 over_folders: false,
                 missing_ok: false,
                 remember: true,
+                texts: Texts::default(),
             },
             ctx,
         );
@@ -315,7 +333,7 @@ impl App {
         let job = request.clone();
         std::thread::spawn(move || {
             let result = match job.sides.as_slice() {
-                [left, right] => load(left, right, job.missing_ok),
+                [left, right] => load(left, right, job.missing_ok, &job.texts),
                 [left, base, right] => load_merge(
                     &[left.clone(), base.clone(), right.clone()],
                     job.output,
@@ -371,12 +389,17 @@ impl App {
             }
         } else {
             self.screen = screen_for(loaded, self.options, self.mode);
-            if request.remember {
+            if request.remember && request.texts.iter().all(Option::is_none) {
                 self.recents.add(&request.sides);
             }
             self.sides = request.sides;
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(&self.sides)));
         }
+        self.file_texts = if file_sides.is_some() {
+            request.texts
+        } else {
+            Texts::default()
+        };
         self.file_sides = file_sides;
     }
 
@@ -423,6 +446,7 @@ impl App {
     /// Opens the comparison shown with its sides swapped.
     fn swap(&mut self, ctx: &egui::Context) {
         if let Some(([left, right], over_folders)) = self.shown_sides() {
+            let [left_text, right_text] = self.shown_texts();
             self.request(
                 Request {
                     sides: vec![right, left],
@@ -430,16 +454,34 @@ impl App {
                     over_folders,
                     missing_ok: false,
                     remember: true,
+                    texts: [right_text, left_text],
                 },
                 ctx,
             );
         }
     }
 
-    /// Opens the comparison shown with one side replaced.
-    fn replace_side(&mut self, side: usize, locator: Locator, ctx: &egui::Context) {
+    /// Pasted texts of the two sides that [`App::shown_sides`] gives.
+    fn shown_texts(&self) -> Texts {
+        match &self.screen {
+            Screen::Ready { file: Some(_), .. } => self.file_texts.clone(),
+            _ => Texts::default(),
+        }
+    }
+
+    /// Opens the comparison shown with one side replaced by a file or folder,
+    /// or by pasted text.
+    fn replace_side(
+        &mut self,
+        side: usize,
+        locator: Locator,
+        text: Option<Arc<str>>,
+        ctx: &egui::Context,
+    ) {
         if let Some((mut sides, over_folders)) = self.shown_sides() {
+            let mut texts = self.shown_texts();
             sides[side] = locator;
+            texts[side] = text;
             self.request(
                 Request {
                     sides: sides.to_vec(),
@@ -447,6 +489,7 @@ impl App {
                     over_folders,
                     missing_ok: false,
                     remember: true,
+                    texts,
                 },
                 ctx,
             );
@@ -566,9 +609,16 @@ impl App {
         if let Some(side) = change
             && let Some((sides, _)) = self.shown_sides()
         {
+            let pasted = self.shown_texts()[side].clone();
             self.change = Some(ChangeSide {
                 side,
-                text: sides[side].to_string(),
+                text: if pasted.is_some() {
+                    String::new()
+                } else {
+                    sides[side].to_string()
+                },
+                paste: pasted.is_some(),
+                pasted: pasted.map(|t| t.to_string()).unwrap_or_default(),
             });
         }
         if go_back {
@@ -612,6 +662,7 @@ impl App {
                             over_folders,
                             missing_ok: true,
                             remember: false,
+                            texts: Texts::default(),
                         },
                         ctx,
                     );
@@ -684,6 +735,7 @@ impl App {
                 over_folders: false,
                 missing_ok: false,
                 remember: true,
+                texts: Texts::default(),
             },
             ctx,
         );
@@ -722,6 +774,7 @@ impl App {
                             over_folders: false,
                             missing_ok: false,
                             remember: true,
+                            texts: Texts::default(),
                         },
                         ctx,
                     );
@@ -762,14 +815,38 @@ impl App {
         };
         let (mut confirm, mut cancel) = (false, false);
         let name = ["left", "right"][change.side];
+        let files =
+            self.file_sides.is_some() && matches!(self.screen, Screen::Ready { file: Some(_), .. });
         egui::Modal::new(egui::Id::unique("anydiff change side")).show(ctx, |ui| {
-            ui.set_width(560.0);
+            ui.set_width(640.0);
             ui.strong(format!("Compare another {name} side"));
-            ui.weak("A path on disk, or PATH@REV for a Git revision.");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                confirm |= crate::start::locator_field(ui, "change side", &mut change.text);
-            });
+            if files {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut change.paste, false, "File");
+                    ui.selectable_value(&mut change.paste, true, PASTED);
+                });
+            }
+            ui.add_space(4.0);
+            if change.paste && files {
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(&mut change.pasted)
+                                .id_salt("anydiff pasted text")
+                                .hint_text("Paste or type the text to compare")
+                                .code_editor()
+                                .desired_rows(14)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
+            } else {
+                ui.weak("A path on disk, or PATH@REV for a Git revision.");
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    confirm |= crate::start::locator_field(ui, "change side", &mut change.text);
+                });
+            }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 confirm |= ui.button("Replace").clicked();
@@ -777,11 +854,16 @@ impl App {
             });
             cancel |= ui.input(|i| i.key_pressed(Key::Escape));
         });
-        if confirm && !change.text.trim().is_empty() {
+        if confirm && change.paste && files {
+            let side = change.side;
+            let text: Arc<str> = std::mem::take(&mut change.pasted).into();
+            self.change = None;
+            self.replace_side(side, Locator::disk(PASTED), Some(text), ctx);
+        } else if confirm && !change.text.trim().is_empty() {
             let side = change.side;
             let locator = crate::start::parse_locator(&change.text);
             self.change = None;
-            self.replace_side(side, locator, ctx);
+            self.replace_side(side, locator, None, ctx);
         } else if cancel {
             self.change = None;
         }
@@ -811,7 +893,7 @@ impl App {
         if let Some(side) = choice {
             let locator = Locator::disk(path.clone());
             self.dropped = None;
-            self.replace_side(side, locator, ctx);
+            self.replace_side(side, locator, None, ctx);
         } else if cancel {
             self.dropped = None;
         }
@@ -827,7 +909,9 @@ impl App {
         // A window that a merge tool waits for stays on its merge.
         let free = self.merge_outcome.is_none();
         let can_swap = free && self.loading.is_none() && self.shown_sides().is_some();
-        let can_list = free && (self.file_sides.is_some() || self.history.is_some());
+        let can_list = free
+            && ((self.file_sides.is_some() && self.file_texts[1].is_none())
+                || self.history.is_some());
         let listing = self.history.is_some();
         let on_start = !free || matches!(self.screen, Screen::Start(_));
         egui::Panel::top("anydiff title bar")
@@ -1063,7 +1147,31 @@ fn screen_for(loaded: Loaded, options: DiffOptions, mode: ViewMode) -> Screen {
 
 /// Reads two files or compares two folders.
 /// With `missing_ok` a file that does not exist is a side without content.
-fn load(left: &Locator, right: &Locator, missing_ok: bool) -> Result<Loaded, String> {
+fn load(
+    left: &Locator,
+    right: &Locator,
+    missing_ok: bool,
+    texts: &Texts,
+) -> Result<Loaded, String> {
+    if texts.iter().any(Option::is_some) {
+        let other_path = |side: usize| [left, right][1 - side].path.clone();
+        let input = |side: usize| -> Result<FileInput, String> {
+            match &texts[side] {
+                Some(text) => Ok(pasted_input(text, &other_path(side))),
+                None => {
+                    let locator = [left, right][side];
+                    let source = Source::open(locator).map_err(|e| e.to_string())?;
+                    if source.kind() == NodeKind::Dir {
+                        return Err(format!(
+                            "{locator} is a folder, not a file to compare with text"
+                        ));
+                    }
+                    file_input(&source)
+                }
+            }
+        };
+        return Ok(Loaded::Files(input(0)?, input(1)?));
+    }
     if missing_ok {
         let (left_source, right_source) = (Source::open(left), Source::open(right));
         if left_source.is_err() || right_source.is_err() {
@@ -1107,6 +1215,22 @@ fn load(left: &Locator, right: &Locator, missing_ok: bool) -> Result<Loaded, Str
             right.locator()
         )),
         _ => Ok(Loaded::Files(file_input(&left)?, file_input(&right)?)),
+    }
+}
+
+/// A side made of pasted text. Its name takes the extension of the file on the other side,
+/// which selects the syntax colors.
+fn pasted_input(text: &str, other: &Path) -> FileInput {
+    let name = match other.extension() {
+        Some(extension) => format!("{PASTED}.{}", extension.to_string_lossy()),
+        None => PASTED.to_string(),
+    };
+    FileInput {
+        label: PASTED.to_string(),
+        path: PathBuf::from(name),
+        revision: None,
+        content: Some(decode(text.as_bytes().to_vec())),
+        disk_path: None,
     }
 }
 

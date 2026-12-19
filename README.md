@@ -117,6 +117,7 @@ Choosing what to compare:
 - The start screen lists the last 12 comparisons. Click one to open it again. The list is kept in `recent.txt` in the `anydiff` folder of the data folder of the user: `%APPDATA%` on Windows, `~/Library/Application Support` on macOS and `~/.local/share` on Linux.
 - The `+` button of the title bar goes back to the start screen with the sides of the comparison shown. The button with two arrows swaps the left and right sides.
 - The folder button in the header of a side replaces that side with another file or folder. A side that does not open leaves the comparison as it is and shows the error.
+- In a file comparison the same dialog has a "Pasted text" tab: the text pasted or typed there replaces the side, read-only, with the syntax colors of the file on the other side. It is not added to the recent list.
 - Files dropped on the start screen fill the fields. Two files or folders dropped on a comparison open a new comparison of them. One file asks which side it replaces.
 - On Linux the buttons that choose a file use the file dialog of the desktop through `xdg-desktop-portal`. Without it they do nothing, and the path can be typed.
 - The clock button of the title bar opens the history of the right file at the side of the window, with the same commits as `--history`. Click a commit to compare the file before and after it, following renames. The first commit of the file is compared with no file. The staged changes, for a file at `index`, compare `HEAD` with the index. The comparisons of the history are not added to the recent list.

@@ -942,3 +942,84 @@ fn history_panel_compares_each_commit_with_its_parent() {
     harness.run();
     assert!(harness.state_mut().history().is_none());
 }
+
+#[test]
+fn pasted_text_replaces_a_side() {
+    use anydiff_app::Side;
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a.rs", "fn a() {}\n")
+        .write("b.rs", "fn b() {}\n");
+    let text = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1100.0, 520.0]);
+    open_from_start(&mut harness, &text("a.rs"), &text("b.rs"));
+
+    harness
+        .get_all_by_label(icon::FOLDER_OPEN)
+        .next()
+        .unwrap()
+        .click();
+    harness.run();
+    harness.get_by_label("Pasted text").click();
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .click();
+    harness.run();
+    harness.event(egui::Event::Paste("fn pasted() {}\n".to_string()));
+    harness.run();
+    save(&mut harness, "paste_dialog");
+    harness.get_by_label("Replace").click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        labels(&mut harness),
+        format!("Pasted text  vs  {}", text("b.rs"))
+    );
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.text(Side::Left), "fn pasted() {}\n");
+    assert!(!view.is_writable(Side::Left));
+    save(&mut harness, "pasted");
+    // Pasted text is not a recent comparison.
+    assert_eq!(harness.state().recents().len(), 1);
+
+    harness.get_by_label(icon::ARROWS_LEFT_RIGHT).click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        labels(&mut harness),
+        format!("{}  vs  Pasted text", text("b.rs"))
+    );
+    assert_eq!(
+        harness.state_mut().file_view().unwrap().text(Side::Right),
+        "fn pasted() {}\n"
+    );
+    // A pasted right side has no history.
+    assert!(
+        harness
+            .query_by_label(icon::CLOCK_COUNTER_CLOCKWISE)
+            .is_none()
+    );
+
+    // The dialog of a pasted side starts with its text, and a file replaces it.
+    harness
+        .get_all_by_label(icon::FOLDER_OPEN)
+        .nth(1)
+        .unwrap()
+        .click();
+    harness.run();
+    harness.get_by_label("File").click();
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .click();
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text(&text("a.rs"));
+    harness.run();
+    harness.get_by_label("Replace").click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        labels(&mut harness),
+        format!("{}  vs  {}", text("b.rs"), text("a.rs"))
+    );
+}
