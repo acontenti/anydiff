@@ -100,8 +100,9 @@ enum Pending {
     /// Close this tab.
     CloseTab,
     Open(Request),
-    /// Open a pair of the folder view, revealing it in the panel of files if set.
-    OpenPair(usize, bool),
+    /// Open a pair of the folder view. With a step, it was the next file, or the previous one
+    /// if false: the panel of files shows it, and the file view goes to its first or last change.
+    OpenPair(usize, Option<bool>),
 }
 
 /// The dialog that replaces one side of the comparison shown.
@@ -596,11 +597,23 @@ impl Session {
         {
             self.files_panel = !self.files_panel;
         }
+        if self.shows_files_panel_button() {
+            let (next, previous) = ctx.input_mut(|i| {
+                (
+                    i.consume_key(egui::Modifiers::ALT, Key::ArrowDown),
+                    i.consume_key(egui::Modifiers::ALT, Key::ArrowUp),
+                )
+            });
+            if next || previous {
+                self.step_file(next, &ctx);
+            }
+        }
         self.history_panel(ui, &ctx);
         self.files_panel(ui);
         let mut open = None;
         let mut change = None;
         let mut go_back = false;
+        let mut step_file = None;
         let mut refresh = false;
         let loading = self.loading.is_some();
         egui::CentralPanel::default().show(ui, |ui| {
@@ -623,6 +636,7 @@ impl Session {
                         } else {
                             view.show(ui);
                             change = view.change_request.take();
+                            step_file = view.step_past_end.take().filter(|_| folders.is_some());
                         }
                         return;
                     }
@@ -655,6 +669,9 @@ impl Session {
         }
         if go_back {
             self.back();
+        }
+        if let Some(forward) = step_file {
+            self.step_file(forward, &ctx);
         }
         if self.folder_action_dialog(&ctx) {
             refresh = true;
@@ -707,6 +724,7 @@ impl Session {
             return;
         };
         let mut close = false;
+        let mut step = None;
         let response = egui::Panel::left("anydiff files")
             .resizable(true)
             .default_size(self.files_panel_width)
@@ -727,6 +745,20 @@ impl Session {
                             .add(egui::Button::new(icon::X).frame(false))
                             .on_hover_text("Close the list of files (Ctrl+B)")
                             .clicked();
+                        if ui
+                            .add(egui::Button::new(icon::CARET_DOWN).frame(false))
+                            .on_hover_text("Next file (Alt+Down)")
+                            .clicked()
+                        {
+                            step = Some(true);
+                        }
+                        if ui
+                            .add(egui::Button::new(icon::CARET_UP).frame(false))
+                            .on_hover_text("Previous file (Alt+Up)")
+                            .clicked()
+                        {
+                            step = Some(false);
+                        }
                     });
                 });
                 folders.view.show_compact(ui);
@@ -734,6 +766,9 @@ impl Session {
         self.files_panel_width = response.response.rect.width();
         if close {
             self.files_panel = false;
+        }
+        if let Some(forward) = step {
+            self.step_file(forward, ui.ctx());
         }
     }
 
@@ -772,16 +807,39 @@ impl Session {
         }
         if let Some(index) = folders.view.open_request.take() {
             if file.as_ref().is_some_and(|view| view.is_dirty()) {
-                self.pending = Some(Pending::OpenPair(index, false));
+                self.pending = Some(Pending::OpenPair(index, None));
             } else {
-                self.open_pair_at(index, false, ctx);
+                self.open_pair_at(index, None, ctx);
             }
         }
         (change, refresh)
     }
 
-    /// Opens a pair of the folder view over it. With `reveal`, the panel of files scrolls to it.
-    fn open_pair_at(&mut self, index: usize, reveal: bool, ctx: &egui::Context) {
+    /// Opens the next file of the folder comparison, or the previous one if not `forward`.
+    fn step_file(&mut self, forward: bool, ctx: &egui::Context) {
+        let Screen::Ready {
+            folders: Some(folders),
+            file: Some(view),
+        } = &self.screen
+        else {
+            return;
+        };
+        let Some(index) = folders
+            .view
+            .neighbour_pair(folders.view.selected_pair(), forward)
+        else {
+            return;
+        };
+        if view.is_dirty() {
+            self.pending = Some(Pending::OpenPair(index, Some(forward)));
+        } else {
+            self.open_pair_at(index, Some(forward), ctx);
+        }
+    }
+
+    /// Opens a pair of the folder view over it. With a step, as for [`Pending::OpenPair`],
+    /// the panel of files scrolls to it and the view goes to its first or last change.
+    fn open_pair_at(&mut self, index: usize, step: Option<bool>, ctx: &egui::Context) {
         let Screen::Ready {
             folders: Some(folders),
             file,
@@ -793,8 +851,11 @@ impl Session {
             Ok((mut view, sides)) => {
                 view.mode = self.mode;
                 view.set_collapse(self.collapse);
+                if let Some(forward) = step {
+                    view.go_to_end_change(forward);
+                }
                 *file = Some(Box::new(view));
-                folders.view.select_pair(index, reveal);
+                folders.view.select_pair(index, step.is_some());
                 if self.history.is_some() {
                     self.history = Some(HistoryPanel::load(sides[1].clone(), ctx));
                 }
@@ -1363,7 +1424,7 @@ impl Session {
                 }
                 Pending::CloseTab => self.close_tab = true,
                 Pending::Open(request) => self.open(request, ctx),
-                Pending::OpenPair(index, reveal) => self.open_pair_at(index, reveal, ctx),
+                Pending::OpenPair(index, step) => self.open_pair_at(index, step, ctx),
             }
         } else if cancel || save {
             self.pending = None;

@@ -243,6 +243,11 @@ pub struct FileView {
     current: Option<usize>,
     /// A change to scroll to in the next frame.
     pending_jump: Option<usize>,
+    /// F7 went past the last change, or Shift+F7 before the first: true for forward.
+    /// The app takes it, to go to the next or previous file.
+    pub step_past_end: Option<bool>,
+    /// Go to the first change, or the last one if false, once the texts are compared.
+    end_jump: Option<bool>,
     /// The pane that gets the keyboard.
     active: usize,
     /// Scroll the active pane to its cursor in the next frame.
@@ -362,6 +367,8 @@ impl FileView {
             horizontal: 0.0,
             current: None,
             pending_jump: None,
+            step_past_end: None,
+            end_jump: None,
             active,
             reveal_cursor: false,
             diff_versions: [u64::MAX; 2],
@@ -593,6 +600,22 @@ impl FileView {
             Side::Right => 1,
         };
         self.transfer_link(link, change, 1, append);
+    }
+
+    /// Moves to the first change, or to the last one if not `first`, once the texts are compared.
+    pub fn go_to_end_change(&mut self, first: bool) {
+        self.end_jump = Some(first);
+    }
+
+    /// True if the changes are those of the texts as they are, not of a comparison that runs.
+    fn diff_ready(&self) -> bool {
+        self.merge.is_some()
+            || (self.diff_job.is_none()
+                && self.diff_versions
+                    == [
+                        self.panes[0].editor.version(),
+                        self.panes[1].editor.version(),
+                    ])
     }
 
     /// Index of the current change, the one that F7 moved to or that contains the cursor.
@@ -955,6 +978,16 @@ impl FileView {
             pane.check_disk(&ctx);
         }
         self.refresh_diff(&ctx);
+        if self.diff_ready()
+            && let Some(first) = self.end_jump.take()
+        {
+            let count = self.change_count();
+            if count > 0 {
+                let target = if first { 0 } else { count - 1 };
+                self.current = Some(target);
+                self.pending_jump = Some(target);
+            }
+        }
         self.toolbar(ui);
         for side in 0..self.panes.len() {
             if self.panes[side].changed_on_disk {
@@ -1354,10 +1387,20 @@ impl FileView {
         }
     }
 
-    /// Moves to the next or previous change.
+    /// Moves to the next or previous change. Past the last or before the first, asks the app
+    /// for the next or previous file with `step_past_end`.
     fn step(&mut self, forward: bool) {
         let count = self.change_count();
-        if count == 0 {
+        let at_end = match self.current {
+            Some(i) => (forward && i + 1 >= count) || (!forward && i == 0),
+            None => false,
+        };
+        if !self.diff_ready() {
+            return;
+        }
+        if count == 0 || at_end {
+            self.step_past_end = Some(forward);
+            self.pending_jump = self.current;
             return;
         }
         let pane = self.nav_pane();

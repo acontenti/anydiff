@@ -175,6 +175,7 @@ Folders:
 - A folder with the same Git tree id on both sides is one row with its number of files. Click it, or select it and press Right or Enter, to list its files.
 - Double-click a file, or select it with the arrow keys and press Enter, to compare it. Esc goes back to the tree.
 - Beside a file of the folders, the list of files stays at the left, with its own filter field. A click on a file opens it, and its menu offers the same actions as the tree. Ctrl+B, or the panel button of the title bar, hides and shows the list. Its width, and whether it is shown, are kept between runs.
+- Alt+Down and Alt+Up, or the arrows of the list, open the next and previous file of the folders. F7 at the last change opens the next file at its first change, and Shift+F7 at the first change opens the previous file at its last change.
 - F5, or the button with a round arrow, compares the folders again, with the same filters, collapsed folders and selection.
 - The menu of a row, with a right click, copies its file, or the changed files of its folder, to the other side, or deletes them on one side. It works on sides that are folders on disk. A copy replaces the file it is paired with, also when it was moved. Each action asks first, the files are deleted for good, not moved to the trash, and the folders are compared again after it.
 - The same menu opens the file of a side with the default app of the system, or shows the file or folder in the file manager. A right click on the file name above a file comparison does the same. Both work for files on disk.

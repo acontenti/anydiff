@@ -1554,3 +1554,56 @@ fn files_panel_asks_about_unsaved_edits() {
         "one\n"
     );
 }
+
+#[test]
+fn next_and_previous_file_of_folders() {
+    use egui::{Key, Modifiers};
+    let (_repo, app) = folder_app();
+    let mut harness = start_harness(app, [1100.0, 360.0]);
+    open_main_rs(&mut harness);
+    let changes = harness.state_mut().file_view().unwrap().change_count();
+    assert!(changes > 1);
+
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowDown);
+    harness.run();
+    assert!(shown_file(&mut harness).contains("CHANGELOG.md"));
+    // The previous file opens at its last change.
+    harness.key_press_modifiers(Modifiers::ALT, Key::ArrowUp);
+    harness.run();
+    assert!(shown_file(&mut harness).contains("main.rs"));
+    assert_eq!(
+        harness.state_mut().file_view().unwrap().current_change(),
+        Some(changes - 1)
+    );
+    // F7 past the last change opens the next file, at its first change.
+    harness.key_press(Key::F7);
+    harness.run();
+    assert!(shown_file(&mut harness).contains("CHANGELOG.md"));
+    assert_eq!(
+        harness.state_mut().file_view().unwrap().current_change(),
+        Some(0)
+    );
+    // Shift+F7 before the first change opens the previous file.
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::F7);
+    harness.run();
+    assert!(shown_file(&mut harness).contains("main.rs"));
+    // The panel follows the open file.
+    let main = harness
+        .state_mut()
+        .folder_view()
+        .unwrap()
+        .comparison
+        .pairs
+        .iter()
+        .position(|p| p.path() == "src/main.rs");
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().selected_pair(),
+        main
+    );
+    // Before the first file, nothing changes.
+    for _ in 0..3 {
+        harness.key_press_modifiers(Modifiers::ALT, Key::ArrowUp);
+        harness.run();
+    }
+    assert!(shown_file(&mut harness).contains("new_name.rs"));
+}
