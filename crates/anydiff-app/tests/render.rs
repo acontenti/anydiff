@@ -1742,3 +1742,105 @@ fn whitespace_tabs_and_scrolling_apart() {
     let tops = harness.state_mut().file_view().unwrap().top_lines();
     assert_eq!(tops[0], tops[1]);
 }
+
+#[test]
+fn long_lines_wrap() {
+    use anydiff_app::Display;
+    let long = |word: &str| format!("let {} = 1;\n", vec![word; 40].join("_"));
+    let mut left = String::from("fn main() {\n");
+    let mut right = left.clone();
+    left.push_str(&long("left"));
+    right.push_str(&long("right"));
+    for i in 0..60 {
+        let line = format!("    line({i});\n");
+        left.push_str(&line);
+        right.push_str(&line);
+    }
+    left.push_str(&long("end"));
+    right.push_str("}\n");
+    let app = App::from_loaded(Loaded::Files(input("a.rs", &left), input("b.rs", &right)));
+    let mut harness = start_harness(app, [1000.0, 400.0]);
+    let display = Display {
+        wrap: true,
+        ..Display::default()
+    };
+    harness
+        .state_mut()
+        .file_view()
+        .unwrap()
+        .set_display(display);
+    for _ in 0..10 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.run();
+    save(&mut harness, "wrap");
+
+    // A click on the second row of a wrapped line puts the cursor in that row.
+    click(&mut harness, egui::pos2(60.0, 142.0));
+    let (line, column) = harness.state_mut().file_view().unwrap().cursor();
+    assert_eq!(line, 1);
+    assert!((40..60).contains(&column), "{column}");
+
+    // F7 brings the second change, at the end, into view on both sides.
+    harness.key_press(egui::Key::F7);
+    harness.run();
+    harness.key_press(egui::Key::F7);
+    harness.run();
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.current_change(), Some(1));
+    let tops = view.top_lines();
+    assert!(tops[0] > 50.0 && tops[1] > 50.0, "{tops:?}");
+    save(&mut harness, "wrap_end");
+
+    // Without wrap, the same lines stay at the top: a row of the first change counts 3 more.
+    let top = harness.state_mut().file_view().unwrap().top_lines()[1];
+    harness
+        .state_mut()
+        .file_view()
+        .unwrap()
+        .set_display(Display::default());
+    harness.run();
+    let unwrapped = harness.state_mut().file_view().unwrap().top_lines()[1];
+    assert!((unwrapped - (top - 4.0)).abs() <= 1.0, "{top} {unwrapped}");
+
+    // The unified view wraps too.
+    let view = harness.state_mut().file_view().unwrap();
+    view.set_display(display);
+    view.mode = anydiff_app::ViewMode::Unified;
+    view.set_collapse(false);
+    harness.run();
+    harness.key_press(egui::Key::F7);
+    harness.run();
+    save(&mut harness, "wrap_unified");
+}
+
+#[test]
+fn a_very_long_line_wraps_by_itself() {
+    let long = "x".repeat(3000);
+    let left = format!("first\n{long}\nlast\n");
+    let right = format!("first\n{long}y\nlast\n");
+    let app = App::from_loaded(Loaded::Files(input("a.txt", &left), input("b.txt", &right)));
+    let mut harness = start_harness(app, [1000.0, 400.0]);
+    harness.run();
+    assert!(harness.state_mut().file_view().unwrap().wraps());
+    // The preference stays as it was.
+    assert!(!harness.state().settings().display.wrap);
+    save(&mut harness, "auto_wrap");
+
+    // Down goes to the next row of the screen, in the same long line.
+    click(&mut harness, egui::pos2(60.0, 127.0));
+    let (line, column) = harness.state_mut().file_view().unwrap().cursor();
+    assert_eq!(line, 1, "{column}");
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    let (line, below) = harness.state_mut().file_view().unwrap().cursor();
+    assert_eq!(line, 1);
+    assert!(below > column + 20, "{column} {below}");
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    assert_eq!(
+        harness.state_mut().file_view().unwrap().cursor(),
+        (1, column)
+    );
+}

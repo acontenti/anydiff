@@ -105,7 +105,14 @@ pub struct Editor {
     line_break: &'static str,
     /// Changes since the last `take_changes`, once `track_changes` turned them on.
     changes: Option<Vec<TextChange>>,
+    /// The last changes, each with the version that it made, for `changes_since`.
+    log: std::collections::VecDeque<(u64, TextChange)>,
+    /// `changes_since` knows every change after this version.
+    log_from: u64,
 }
+
+/// How many changes `changes_since` remembers.
+const LOG_LEN: usize = 32;
 
 impl Editor {
     pub fn new(text: String) -> Editor {
@@ -123,6 +130,8 @@ impl Editor {
             version: 0,
             line_break,
             changes: None,
+            log: std::collections::VecDeque::new(),
+            log_from: 0,
         }
     }
 
@@ -143,6 +152,86 @@ impl Editor {
         if let Some(changes) = &mut self.changes {
             changes.push(change);
         }
+        // The change makes the next version.
+        let version = self.version + 1;
+        if self.log.len() == LOG_LEN
+            && let Some((dropped, _)) = self.log.pop_front()
+        {
+            self.log_from = self.log_from.max(dropped);
+        }
+        self.log.push_back((version, change));
+    }
+
+    /// The changes since `version`, oldest first, if they are still known.
+    pub fn changes_since(&self, version: u64) -> Option<Vec<TextChange>> {
+        if version > self.version || version < self.log_from {
+            return None;
+        }
+        Some(
+            self.log
+                .iter()
+                .filter(|(v, _)| *v > version)
+                .map(|(_, change)| *change)
+                .collect(),
+        )
+    }
+
+    /// A value of each line, as `value` gives it, from `old`, the values worked out at version
+    /// `since`: after one change only the lines around it are read again, and the others keep
+    /// their values. None if that is not possible, as after several changes.
+    pub fn update_per_line<T: Copy>(
+        &self,
+        old: &[T],
+        since: u64,
+        value: impl Fn(&str) -> T,
+    ) -> Option<Vec<T>> {
+        let changes = self.changes_since(since)?;
+        let (at, inserted) = match changes.as_slice() {
+            [] => return (old.len() == self.lines.len()).then(|| old.to_vec()),
+            [TextChange::Replace { at, inserted, .. }] => (*at, *inserted),
+            _ => return None,
+        };
+        let (lines, old_lines) = (self.lines.len(), old.len());
+        if lines == 0 || old_lines == 0 {
+            return None;
+        }
+        // A line more on each side, as `update_lines` reads them.
+        let first = self.line_of(at).saturating_sub(1);
+        let last = (self.line_of(at + inserted) + 1).min(lines - 1);
+        // The lines after `last` were the lines after `old_last` before the change.
+        let old_last = (last + old_lines).checked_sub(lines)?;
+        if old_last + 1 < first || old_last >= old_lines {
+            return None;
+        }
+        let mut values = Vec::with_capacity(lines);
+        values.extend_from_slice(&old[..first]);
+        values.extend((first..=last).map(|line| value(self.line(line))));
+        values.extend_from_slice(&old[old_last + 1..]);
+        Some(values)
+    }
+
+    /// Finds the lines again after `removed` bytes at `at` became `inserted` bytes. Only the lines
+    /// around the change are read: the others keep their place, moved by the change.
+    fn update_lines(&mut self, at: usize, removed: usize, inserted: usize) {
+        let old_len = self.text.len() + removed - inserted;
+        if self.lines.len() < 3 {
+            self.lines = line_ranges(&self.text);
+            return;
+        }
+        // A line more on each side: a CR and an LF next to the change can join or split.
+        let first = self.line_of(at).saturating_sub(1);
+        let last = (self.line_of(at + removed) + 1).min(self.lines.len() - 1);
+        let start = self.lines[first].start;
+        let old_end = self.lines.get(last + 1).map_or(old_len, |r| r.start);
+        let new_end = old_end + inserted - removed;
+        let middle = line_ranges(&self.text[start..new_end])
+            .into_iter()
+            .map(|r| r.start + start..r.end + start);
+        let shift = |r: &Range<usize>| r.start + inserted - removed..r.end + inserted - removed;
+        let tail: Vec<Range<usize>> = self.lines[last + 1..].iter().map(shift).collect();
+        self.lines.truncate(first);
+        self.lines.extend(middle);
+        self.lines.extend(tail);
     }
 
     pub fn text(&self) -> &str {
@@ -180,6 +269,9 @@ impl Editor {
         self.typing = false;
         self.version += 1;
         self.record(TextChange::Reset);
+        // The old text is gone: `changes_since` knows nothing before this version.
+        self.log.clear();
+        self.log_from = self.version;
     }
 
     /// The line that contains a byte. A byte in a line break belongs to the line before it.
@@ -286,8 +378,9 @@ impl Editor {
             removed: range.len(),
             inserted: inserted.len(),
         });
+        let (at, removed) = (range.start, range.len());
         self.text.replace_range(range, inserted);
-        self.lines = line_ranges(&self.text);
+        self.update_lines(at, removed, inserted.len());
         self.selection = after;
         self.redo.clear();
         self.version += 1;
@@ -377,8 +470,8 @@ impl Editor {
                 inserted: edit.removed.len(),
             });
             self.text.replace_range(range, &edit.removed);
+            self.update_lines(edit.at, edit.inserted.len(), edit.removed.len());
         }
-        self.lines = line_ranges(&self.text);
         self.selection = step[0].before;
         self.redo.push(step);
         self.typing = false;
@@ -399,8 +492,8 @@ impl Editor {
                 inserted: edit.inserted.len(),
             });
             self.text.replace_range(range, &edit.inserted);
+            self.update_lines(edit.at, edit.removed.len(), edit.inserted.len());
         }
-        self.lines = line_ranges(&self.text);
         self.selection = step[step.len() - 1].after;
         self.undo.push(step);
         self.typing = false;
@@ -529,6 +622,50 @@ impl Editor {
         ) {
             self.preferred_column = None;
         }
+        self.selection.head = new_head;
+        if !select {
+            self.selection.anchor = new_head;
+        }
+        self.typing = false;
+    }
+
+    /// Moves the cursor by rows of the screen, for lines that wrap at `cols` columns: down if
+    /// `rows` is positive. The column in the row stays, as Up and Down keep it in a line.
+    pub fn move_rows(&mut self, rows: isize, cols: usize, select: bool) {
+        let rows_of = |editor: &Editor, line: usize| -> isize {
+            crate::text::wrapped_rows(editor.line(line), Some(cols)) as isize
+        };
+        let (line, col) = self.line_col(self.selection.head);
+        let new_head = if self.lines.is_empty() {
+            0
+        } else {
+            let visual = self.visual_column(line, col);
+            // The end of a full row is in that row, not at the start of the next one.
+            let mut row = ((visual / cols) as isize).min(rows_of(self, line) - 1);
+            let column = self
+                .preferred_column
+                .unwrap_or(visual - row as usize * cols);
+            self.preferred_column = Some(column);
+            let (mut line, last) = (line as isize, self.lines.len() as isize - 1);
+            row += rows;
+            while row < 0 && line > 0 {
+                line -= 1;
+                row += rows_of(self, line as usize);
+            }
+            while line <= last && row >= rows_of(self, line as usize) {
+                row -= rows_of(self, line as usize);
+                line += 1;
+            }
+            if row < 0 {
+                0
+            } else if line > last {
+                self.text.len()
+            } else {
+                let line = line as usize;
+                let visual = row as usize * cols + column.min(cols);
+                self.pos(line, self.col_at_visual(line, visual))
+            }
+        };
         self.selection.head = new_head;
         if !select {
             self.selection.anchor = new_head;
@@ -683,6 +820,154 @@ mod tests {
         let mut e = Editor::new(text.to_string());
         e.selection = Selection::cursor(cursor);
         e
+    }
+
+    #[test]
+    fn lines_follow_every_kind_of_change() {
+        // Changes at the start, middle and end, that add and remove line breaks of every kind,
+        // and join or split a CR and an LF.
+        let mut e = Editor::new("one\r\ntwo\nthree\rfour\n\nsix\r\n".to_string());
+        let edits: [(usize, usize, &str); 12] = [
+            (0, 0, "zero\n"),
+            (3, 2, ""),
+            (8, 1, "\r"),
+            (9, 0, "\n"),
+            (12, 3, "a\nb\r\nc"),
+            (0, 4, ""),
+            (5, 0, "\r"),
+            (6, 0, "\n"),
+            (4, 6, "x"),
+            (2, 0, "\n\n\n"),
+            (0, 0, "\r"),
+            (1, 0, "\n"),
+        ];
+        for (at, removed, inserted) in edits {
+            let at = at.min(e.text().len());
+            let end = (at + removed).min(e.text().len());
+            e.selection = Selection {
+                anchor: at,
+                head: end,
+            };
+            e.insert(inserted);
+            assert_eq!(e.lines(), line_ranges(e.text()), "{:?}", e.text());
+        }
+        while e.undo() {
+            assert_eq!(e.lines(), line_ranges(e.text()), "{:?}", e.text());
+        }
+        while e.redo() {
+            assert_eq!(e.lines(), line_ranges(e.text()), "{:?}", e.text());
+        }
+    }
+
+    #[test]
+    fn lines_follow_many_random_changes() {
+        // A fixed sequence of pseudo-random changes, made of letters and line breaks.
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        let pieces = ["a", "\n", "\r", "\r\n", "bc", "\n\n", "", "x\ry"];
+        let mut e = Editor::new("start\r\nmiddle\nend".to_string());
+        for _ in 0..2000 {
+            let len = e.text().len();
+            let at = next(len + 1);
+            let end = (at + next(4)).min(len);
+            if !e.text().is_char_boundary(at) || !e.text().is_char_boundary(end) {
+                continue;
+            }
+            e.selection = Selection {
+                anchor: at,
+                head: end,
+            };
+            e.insert(pieces[next(pieces.len())]);
+            assert_eq!(e.lines(), line_ranges(e.text()), "{:?}", e.text());
+        }
+    }
+
+    #[test]
+    fn values_per_line_follow_changes() {
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        let pieces = ["a", "\n", "\r\n", "\r", "0123456789", "", "x\ny"];
+        let mut e = Editor::new("short\nlonger line\n\nend".to_string());
+        let lengths =
+            |e: &Editor| -> Vec<usize> { (0..e.lines().len()).map(|l| e.line(l).len()).collect() };
+        let mut values = lengths(&e);
+        let (mut edits, mut updated) = (0, 0);
+        for _ in 0..2000 {
+            let version = e.version();
+            let len = e.text().len();
+            let at = next(len + 1);
+            let end = (at + next(5)).min(len);
+            if !e.text().is_char_boundary(at) || !e.text().is_char_boundary(end) {
+                continue;
+            }
+            e.selection = Selection {
+                anchor: at,
+                head: end,
+            };
+            e.insert(pieces[next(pieces.len())]);
+            let full = lengths(&e);
+            edits += 1;
+            if let Some(values) = e.update_per_line(&values, version, str::len) {
+                assert_eq!(values, full, "{:?}", e.text());
+                updated += 1;
+            }
+            values = full;
+        }
+        // Nearly every change updates the values instead of reading every line again.
+        assert!(updated * 10 >= edits * 9, "{updated} of {edits}");
+    }
+
+    #[test]
+    fn up_and_down_by_rows_of_wrapped_lines() {
+        // At 4 columns: "abcdefghij" takes 3 rows, "xy" one, "klmnop" two.
+        let mut e = Editor::new("abcdefghij\nxy\nklmnop".to_string());
+        e.click(1, false);
+        e.move_rows(1, 4, false);
+        assert_eq!(e.line_col(e.selection.head), (0, 5));
+        e.move_rows(1, 4, false);
+        assert_eq!(e.line_col(e.selection.head), (0, 9));
+        // The short line takes the column at its end, and the next line gets it back.
+        e.move_rows(1, 4, false);
+        assert_eq!(e.line_col(e.selection.head), (1, 1));
+        e.move_rows(1, 4, false);
+        assert_eq!(e.line_col(e.selection.head), (2, 1));
+        e.move_rows(1, 4, true);
+        assert_eq!(e.line_col(e.selection.head), (2, 5));
+        assert_eq!(e.selected_text(), "lmno");
+        e.move_rows(1, 4, false);
+        assert_eq!(e.selection.head, e.text().len());
+        e.move_rows(-3, 4, false);
+        assert_eq!(e.line_col(e.selection.head), (0, 9));
+        e.move_rows(-10, 4, false);
+        assert_eq!(e.selection.head, 0);
+    }
+
+    #[test]
+    fn changes_since_a_version() {
+        let mut e = Editor::new("a\nb\n".to_string());
+        let start = e.version();
+        e.insert("x");
+        e.insert("y");
+        assert_eq!(e.changes_since(start).map(|c| c.len()), Some(2));
+        assert_eq!(e.changes_since(e.version()), Some(Vec::new()));
+        e.set_text("new".to_string());
+        assert_eq!(e.changes_since(start), None);
+        let start = e.version();
+        for _ in 0..LOG_LEN + 5 {
+            e.insert("z");
+        }
+        assert_eq!(e.changes_since(start), None);
+        assert_eq!(e.changes_since(e.version() - 3).map(|c| c.len()), Some(3));
     }
 
     #[test]

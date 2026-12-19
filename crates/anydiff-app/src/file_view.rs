@@ -18,7 +18,7 @@ use crate::editor::{Motion, Selection, TextChange};
 use crate::highlight::LineStyles;
 use crate::layout::{Blocks, HunkKind, Side, clamp_offset, follow_offset};
 use crate::pane::{FileInput, Pane, SaveError, SaveOptions};
-use crate::text::{byte_at_expanded, expanded_index, line_job};
+use crate::text::{byte_at_expanded, expanded_index, galley_index, line_job};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -293,6 +293,8 @@ const MERGE_BAND_FLAT: f32 = 2.0 * MERGE_BUTTON_WIDTH + 4.0;
 /// Width of the straight part of a merge band next to the result, which holds no button:
 /// the margin of the line numbers already keeps the band apart from them.
 const MERGE_RESULT_FLAT: f32 = 0.0;
+/// Lines wrap by themselves in a comparison with a line longer than this, in columns.
+const AUTO_WRAP_COLUMNS: usize = 1000;
 /// Width of the curve of a band: the same as between the two sides of a comparison.
 const BAND_CURVE: f32 = MIDDLE_WIDTH - 2.0 * BAND_FLAT;
 /// Width between the panes of a merge. Its buttons are all next to the left or right side.
@@ -366,19 +368,39 @@ pub struct FileView {
     /// Editor version of the merge result that the links show.
     merge_version: u64,
     rows: Vec<Row>,
+    /// Counts the times `rows` was built, for `unified_starts`.
+    rows_built: u64,
+    /// With line wrap: the first screen row of each row of the unified view, and the count of
+    /// screen rows at the end.
+    unified_starts: Option<Vec<u32>>,
+    /// What `unified_starts` was worked out for: `rows_built`, the versions of the texts,
+    /// the columns and the tab width.
+    unified_key: (u64, u64, u64, usize, usize),
     /// Hide unchanged lines of the unified view, except the ones around changes.
     pub collapse: bool,
     /// Whitespace marks, width of a tab, line wrap and scrolling together.
     display: Display,
     /// Align the other sides with the active one in the next frame.
     align_sides: bool,
+    /// Lines wrap without the option, as a line is longer than `AUTO_WRAP_COLUMNS`.
+    /// The option of the menu turns it off for this view.
+    auto_wrap: bool,
     /// Hidden runs that the user opened, by their first left line.
     unfolded: std::collections::HashSet<u32>,
     /// Row of the unified view where each hunk starts.
     hunk_rows: Vec<usize>,
     pub mode: ViewMode,
     /// First visible line of each pane, as a fraction.
+    /// The first visible row of each pane: a line, or with line wrap a row of a line.
     offsets: Vec<f32>,
+    /// With line wrap: the columns of a row, the same in every pane so that equal lines align.
+    wrap_cols: Option<usize>,
+    /// With line wrap: the first row of each line of each pane, and the count of rows at the end.
+    row_starts: Vec<Option<Vec<u32>>>,
+    /// With line wrap: the rows of each line of each pane.
+    row_counts: Vec<Option<Vec<u32>>>,
+    /// What `row_starts` was worked out for: the version of each text, the columns, the tab width.
+    rows_key: Vec<(u64, usize, usize)>,
     unified_offset: f32,
     horizontal: f32,
     current: Option<usize>,
@@ -491,6 +513,9 @@ impl FileView {
 
     fn with_panes(panes: Vec<Pane>, active: usize) -> FileView {
         let count = panes.len();
+        let auto_wrap = panes
+            .iter()
+            .any(|pane| pane.max_columns() > AUTO_WRAP_COLUMNS);
         FileView {
             panes,
             options: DiffOptions::default(),
@@ -502,13 +527,21 @@ impl FileView {
             merge: None,
             merge_version: 0,
             rows: Vec::new(),
+            rows_built: 0,
+            unified_starts: None,
+            unified_key: (u64::MAX, 0, 0, 0, 0),
             collapse: true,
             display: Display::default(),
             align_sides: false,
+            auto_wrap,
             unfolded: std::collections::HashSet::new(),
             hunk_rows: Vec::new(),
             mode: ViewMode::SideBySide,
             offsets: vec![0.0; count],
+            wrap_cols: None,
+            row_starts: vec![None; count],
+            row_counts: vec![None; count],
+            rows_key: vec![(u64::MAX, 0, 0); count],
             unified_offset: 0.0,
             horizontal: 0.0,
             current: None,
@@ -555,9 +588,18 @@ impl FileView {
     fn display_menu(&mut self, ui: &mut Ui) {
         use egui_phosphor::regular as icon;
         let mut display = self.display;
+        let mut wrap = self.wraps();
+        let auto = self.auto_wrap;
         egui::containers::menu::MenuButton::new(icon::SLIDERS_HORIZONTAL)
             .ui(ui, |ui| {
                 ui.checkbox(&mut display.whitespace, "Show spaces and tabs");
+                ui.checkbox(&mut wrap, "Wrap long lines")
+                    .on_hover_text(if auto {
+                        "On by itself: a line is longer than 1000 columns. \
+                     Turning it off keeps it off for this comparison."
+                    } else {
+                        "Long lines go on in rows under them"
+                    });
                 ui.checkbox(&mut display.sync_scroll, "Scroll the sides together")
                     .on_hover_text(
                         "Off: each side scrolls on its own. \
@@ -572,10 +614,19 @@ impl FileView {
                 });
             })
             .0
-            .on_hover_text("View: whitespace, tabs, scrolling");
+            .on_hover_text("View: whitespace, line wrap, tabs, scrolling");
+        if wrap != self.wraps() {
+            display.wrap = wrap;
+            self.auto_wrap = false;
+        }
         if display != self.display {
             self.set_display(display);
         }
+    }
+
+    /// True if long lines wrap: by the option, or by themselves in a text with a very long line.
+    pub fn wraps(&self) -> bool {
+        self.display.wrap || self.auto_wrap
     }
 
     /// The first visible line of each pane, with a fraction while scrolling.
@@ -686,6 +737,178 @@ impl FileView {
             (false, _) => [BAND_FLAT; 2],
             (true, 0) => [MERGE_BAND_FLAT, MERGE_RESULT_FLAT],
             (true, _) => [MERGE_RESULT_FLAT, MERGE_BAND_FLAT],
+        }
+    }
+
+    /// Works out the rows of each line for the width of the panes, when long lines wrap.
+    /// The panes keep their first visible line.
+    fn update_rows(&mut self, geometry: &Geometry) {
+        let cols = (self.wraps() && self.binary.is_none()).then(|| {
+            let narrowest = geometry
+                .texts
+                .iter()
+                .map(|t| t.width())
+                .fold(f32::INFINITY, f32::min);
+            ((narrowest / geometry.digit_width).floor() as usize).max(16)
+        });
+        let tops: Vec<(usize, u32)> = (0..self.panes.len())
+            .map(|pane| self.line_at_row(pane, self.offsets[pane]))
+            .collect();
+        let mut moved = cols != self.wrap_cols;
+        self.wrap_cols = cols;
+        if cols.is_some() {
+            self.horizontal = 0.0;
+        }
+        for (i, pane) in self.panes.iter().enumerate() {
+            let Some(cols) = cols else {
+                self.row_starts[i] = None;
+                self.row_counts[i] = None;
+                continue;
+            };
+            let key = (pane.editor.version(), cols, crate::text::tab_width());
+            if self.rows_key[i] == key && self.row_starts[i].is_some() {
+                continue;
+            }
+            // After one change of the text, only the rows of the lines around it are counted again.
+            let (version, old_cols, old_tab) = self.rows_key[i];
+            let rows = |line: &str| crate::text::wrapped_rows(line, Some(cols));
+            let counts = self.row_counts[i]
+                .as_deref()
+                .filter(|_| (old_cols, old_tab) == (key.1, key.2))
+                .and_then(|old| pane.editor.update_per_line(old, version, rows))
+                .unwrap_or_else(|| {
+                    (0..pane.editor.lines().len())
+                        .map(|line| rows(pane.editor.line(line)))
+                        .collect()
+                });
+            let starts = row_starts(&counts);
+            self.row_counts[i] = Some(counts);
+            self.row_starts[i] = Some(starts);
+            self.rows_key[i] = key;
+            moved = true;
+        }
+        if moved {
+            for (pane, (line, sub)) in tops.into_iter().enumerate() {
+                self.offsets[pane] = self.row_of(pane, line as u32) + sub as f32;
+            }
+        }
+    }
+
+    /// Works out the screen rows of each row of the unified view when long lines wrap at `wrap`
+    /// columns: a fold takes one, a line the rows of its text.
+    fn update_unified_rows(&mut self, wrap: Option<usize>) {
+        let Some(cols) = wrap else {
+            // Back to one screen row for each row of the view, with the same row at the top.
+            if let Some(starts) = self.unified_starts.take() {
+                self.unified_offset = starts
+                    .partition_point(|&s| s as f32 <= self.unified_offset.max(0.0).floor())
+                    .saturating_sub(1) as f32;
+            }
+            return;
+        };
+        let key = (
+            self.rows_built,
+            self.panes[0].editor.version(),
+            self.panes[1].editor.version(),
+            cols,
+            crate::text::tab_width(),
+        );
+        if self.unified_starts.is_some() && self.unified_key == key {
+            return;
+        }
+        // Keep the first visible row of the view.
+        let top = match &self.unified_starts {
+            Some(starts) => starts
+                .partition_point(|&s| s as f32 <= self.unified_offset.max(0.0).floor())
+                .saturating_sub(1),
+            None => self.unified_offset.max(0.0) as usize,
+        };
+        let counts: Vec<u32> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let (side, line) = match (row.kind, row.left, row.right) {
+                    (RowKind::Fold(_), ..) => return 1,
+                    (RowKind::Added, _, Some(r)) => (1, r as usize),
+                    (_, Some(l), _) => (0, l as usize),
+                    _ => return 1,
+                };
+                let editor = &self.panes[side].editor;
+                if line < editor.lines().len() {
+                    crate::text::wrapped_rows(editor.line(line), Some(cols))
+                } else {
+                    1
+                }
+            })
+            .collect();
+        let starts = row_starts(&counts);
+        self.unified_offset = starts[top.min(starts.len() - 1)] as f32;
+        self.unified_starts = Some(starts);
+        self.unified_key = key;
+    }
+
+    /// The first row of a line of a pane, or the end of the text after its last line.
+    fn row_of(&self, pane: usize, line: u32) -> f32 {
+        match &self.row_starts[pane] {
+            Some(starts) => starts[(line as usize).min(starts.len() - 1)] as f32,
+            None => line as f32,
+        }
+    }
+
+    /// Rows of the text of a pane.
+    fn total_rows(&self, pane: usize) -> u32 {
+        match &self.row_starts[pane] {
+            Some(starts) => starts.last().copied().unwrap_or(0),
+            None => self.panes[pane].editor.lines().len() as u32,
+        }
+    }
+
+    /// The line of a pane at a row, and the row inside the line.
+    fn line_at_row(&self, pane: usize, row: f32) -> (usize, u32) {
+        let row = row.max(0.0).floor() as u32;
+        match &self.row_starts[pane] {
+            Some(starts) if starts.len() > 1 => {
+                let line = starts.partition_point(|&s| s <= row).saturating_sub(1);
+                let line = line.min(starts.len() - 2);
+                (line, row.saturating_sub(starts[line]))
+            }
+            _ => (row as usize, 0),
+        }
+    }
+
+    /// The blocks of a link in rows instead of lines, to keep the panes aligned while lines wrap.
+    fn row_blocks(&self, link: usize) -> Blocks {
+        let blocks = &self.links[link].blocks;
+        if self.wrap_cols.is_none() {
+            return blocks.clone();
+        }
+        let rows = |pane: usize, range: &Range<u32>| {
+            (self.row_of(pane, range.start) as u32)..(self.row_of(pane, range.end) as u32)
+        };
+        Blocks {
+            left_len: self.total_rows(link),
+            right_len: self.total_rows(link + 1),
+            hunks: blocks
+                .hunks
+                .iter()
+                .map(|(left, right)| (rows(link, left), rows(link + 1, right)))
+                .collect(),
+        }
+    }
+
+    /// The row of the cursor of a pane.
+    fn cursor_row(&self, pane: usize) -> f32 {
+        let editor = &self.panes[pane].editor;
+        let (line, col) = editor.line_col(editor.selection.head);
+        let start = self.row_of(pane, line as u32);
+        match self.wrap_cols {
+            Some(cols) if !editor.lines().is_empty() => {
+                let text = editor.line(line);
+                let expanded = expanded_index(text, col);
+                let rows = crate::text::wrapped_rows(text, Some(cols));
+                start + ((expanded / cols) as u32).min(rows - 1) as f32
+            }
+            _ => start,
         }
     }
 
@@ -1150,6 +1373,7 @@ impl FileView {
     /// The rows of the unified view: unchanged lines, removed lines and added lines.
     /// With `collapse`, a long run of unchanged lines is one fold row, except the lines next to changes.
     fn build_rows(&mut self) {
+        self.rows_built += 1;
         self.rows.clear();
         self.hunk_rows.clear();
         let (mut i, mut j) = (0, 0);
@@ -1634,6 +1858,12 @@ impl FileView {
     }
 
     /// The line of the cursor of the active side, counted from 0.
+    /// The line and the byte in the line of the cursor of the active side.
+    pub fn cursor(&self) -> (usize, usize) {
+        let editor = &self.panes[self.active].editor;
+        editor.line_col(editor.selection.head)
+    }
+
     pub fn cursor_line(&self) -> usize {
         let editor = &self.panes[self.active].editor;
         editor.line_of(editor.selection.head)
@@ -1716,7 +1946,7 @@ impl FileView {
     /// Moves to the next or previous change of a merge that waits for a choice.
     fn step_merge(&mut self, forward: bool) {
         let waiting = self.waiting_changes();
-        let top = self.offsets[1].max(0.0) as u32;
+        let top = self.line_at_row(1, self.offsets[1]).0 as u32;
         let target = match (self.current, forward) {
             (Some(i), true) => waiting.iter().find(|&&w| w > i),
             (Some(i), false) => waiting.iter().rev().find(|&&w| w < i),
@@ -1758,7 +1988,7 @@ impl FileView {
         }
         let pane = self.nav_pane();
         let (blocks, side) = (&self.links[0].blocks, [Side::Left, Side::Right][pane]);
-        let top = self.offsets[pane].max(0.0) as u32;
+        let top = self.line_at_row(pane, self.offsets[pane]).0 as u32;
         let target = match (self.current, forward) {
             (Some(i), true) => (i + 1).min(count - 1),
             (Some(i), false) => i.saturating_sub(1),
@@ -1888,6 +2118,7 @@ impl FileView {
             response.request_focus();
         }
         let geometry = self.geometry(ui, rect);
+        self.update_rows(&geometry);
         if response.has_focus() {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -2119,21 +2350,30 @@ impl FileView {
             return 0;
         }
         let text_rect = geometry.texts[side];
-        let line = ((point.y - text_rect.top()) / geometry.line_height + self.offsets[side])
-            .floor()
-            .max(0.0) as usize;
-        if line >= editor.lines().len() {
+        let row = (point.y - text_rect.top()) / geometry.line_height + self.offsets[side];
+        if row >= self.total_rows(side) as f32 {
             return editor.text().len();
         }
+        let (line, sub) = self.line_at_row(side, row);
         let galley = self.line_galley(ui, side, line, font);
         let x = point.x - text_rect.left() + self.horizontal;
-        let index = galley.cursor_from_pos(vec2(x, 0.0)).index.0;
+        let y = (sub as f32 + 0.5) * geometry.line_height;
+        let index = galley.cursor_from_pos(vec2(x, y)).index.0;
+        let index = crate::text::expanded_from_galley(index, self.wrap_cols);
         editor.pos(line, byte_at_expanded(editor.line(line), index))
     }
 
     fn line_galley(&self, ui: &Ui, side: usize, line: usize, font: &FontId) -> Arc<Galley> {
         let text = self.panes[side].editor.line(line);
-        let job = line_job(text, &[], &[], Color32::TRANSPARENT, Color32::WHITE, font);
+        let job = line_job(
+            text,
+            &[],
+            &[],
+            Color32::TRANSPARENT,
+            Color32::WHITE,
+            font,
+            self.wrap_cols,
+        );
         ui.fonts_mut(|f| f.layout_job(job))
     }
 
@@ -2148,15 +2388,16 @@ impl FileView {
         let editor = &self.panes[side].editor;
         let (line, col) = editor.line_col(editor.selection.head);
         let text_rect = geometry.texts[side];
-        let y = text_rect.top() + (line as f32 - self.offsets[side]) * geometry.line_height;
+        let mut y = text_rect.top()
+            + (self.row_of(side, line as u32) - self.offsets[side]) * geometry.line_height;
         let x = if editor.lines().is_empty() {
             0.0
         } else {
             let galley = self.line_galley(ui, side, line, font);
-            galley
-                .pos_from_cursor(CCursor::new(expanded_index(editor.line(line), col)))
-                .min
-                .x
+            let index = galley_index(expanded_index(editor.line(line), col), self.wrap_cols);
+            let pos = galley.pos_from_cursor(CCursor::new(index)).min;
+            y += pos.y;
+            pos.x
         };
         let rect = Rect::from_min_size(
             pos2(text_rect.left() + x - self.horizontal, y),
@@ -2180,7 +2421,7 @@ impl FileView {
             for (bar, pane) in [(0, 0), (1, self.panes.len() - 1)] {
                 let rect = geometry.overviews[bar];
                 if rect.contains(point) {
-                    let total = self.panes[pane].editor.lines().len() as f32;
+                    let total = self.total_rows(pane) as f32;
                     let fraction = (point.y - rect.top()) / rect.height();
                     self.offsets[pane] = fraction * total - geometry.visible / 2.0;
                     self.follow(pane, geometry.visible);
@@ -2189,7 +2430,7 @@ impl FileView {
             }
             for i in 0..self.panes.len() {
                 let bar = geometry.horizontal_bars[i];
-                if bar.contains(point) {
+                if self.wrap_cols.is_none() && bar.contains(point) {
                     let content = self.content_width(geometry);
                     let fraction = (point.x - bar.left()) / bar.width();
                     let max = (content - geometry.texts[i].width()).max(0.0);
@@ -2241,7 +2482,7 @@ impl FileView {
             self.offsets[side] -= delta.y / geometry.line_height;
             self.follow(side, geometry.visible);
         }
-        if delta.x != 0.0 {
+        if delta.x != 0.0 && self.wrap_cols.is_none() {
             let narrowest = geometry
                 .texts
                 .iter()
@@ -2306,6 +2547,21 @@ impl FileView {
         let command = modifiers.command;
         let shift = modifiers.shift;
         let editor = &mut self.panes[self.active].editor;
+        // Lines that wrap: up and down go by rows of the screen.
+        if let Some(cols) = self.wrap_cols {
+            let rows = match key {
+                Key::ArrowUp if !modifiers.alt && !command => Some(-1),
+                Key::ArrowDown if !modifiers.alt && !command => Some(1),
+                Key::PageUp => Some(-(page as isize)),
+                Key::PageDown => Some(page as isize),
+                _ => None,
+            };
+            if let Some(rows) = rows {
+                editor.move_rows(rows, cols, shift);
+                self.reveal_cursor = true;
+                return;
+            }
+        }
         let motion = match key {
             Key::ArrowLeft if command => Some(Motion::WordLeft),
             Key::ArrowRight if command => Some(Motion::WordRight),
@@ -2380,7 +2636,8 @@ impl FileView {
         let visible = geometry.visible;
         if let Some(target) = self.pending_jump.take() {
             let pane = self.nav_pane();
-            self.offsets[pane] = self.range_in(pane, target).start as f32 - visible / 3.0;
+            self.offsets[pane] =
+                self.row_of(pane, self.range_in(pane, target).start) - visible / 3.0;
             self.sync(pane, visible);
             let line = self.range_in(self.active, target).start as usize;
             let editor = &mut self.panes[self.active].editor;
@@ -2392,8 +2649,8 @@ impl FileView {
             self.reveal_cursor = false;
             let i = self.active;
             let editor = &self.panes[i].editor;
-            let (line, col) = editor.line_col(editor.selection.head);
-            let line = line as f32;
+            let (_, col) = editor.line_col(editor.selection.head);
+            let line = self.cursor_row(i);
             if std::mem::take(&mut self.center_cursor) {
                 self.offsets[i] = line - visible / 3.0;
             } else if line < self.offsets[i] {
@@ -2401,10 +2658,13 @@ impl FileView {
             } else if line + 1.0 > self.offsets[i] + visible - 1.0 {
                 self.offsets[i] = line + 2.0 - visible;
             }
+            let editor = &self.panes[i].editor;
             let width = geometry.texts[i].width();
             let column = editor.visual_column(editor.line_of(editor.selection.head), col) as f32;
             let x = column * geometry.digit_width;
-            if x < self.horizontal {
+            if self.wrap_cols.is_some() {
+                self.horizontal = 0.0;
+            } else if x < self.horizontal {
                 self.horizontal = (x - 40.0).max(0.0);
             } else if x > self.horizontal + width - 40.0 {
                 self.horizontal = x - width + 80.0;
@@ -2422,7 +2682,7 @@ impl FileView {
         if self.display.sync_scroll {
             self.sync(master, visible);
         } else {
-            let len = self.panes[master].editor.lines().len() as u32;
+            let len = self.total_rows(master);
             self.offsets[master] = clamp_offset(self.offsets[master], len, visible);
         }
     }
@@ -2430,19 +2690,15 @@ impl FileView {
     /// Clamps the offset of pane `master` and sets the offsets of the other panes to follow it,
     /// one link after the other.
     fn sync(&mut self, master: usize, visible: f32) {
-        let lens: Vec<u32> = self
-            .panes
-            .iter()
-            .map(|pane| pane.editor.lines().len() as u32)
-            .collect();
+        let lens: Vec<u32> = (0..self.panes.len()).map(|p| self.total_rows(p)).collect();
         self.offsets[master] = clamp_offset(self.offsets[master], lens[master], visible);
         for k in master..self.links.len() {
-            let follow = follow_offset(&self.links[k].blocks, Side::Left, self.offsets[k], visible);
+            let follow = follow_offset(&self.row_blocks(k), Side::Left, self.offsets[k], visible);
             self.offsets[k + 1] = clamp_offset(follow, lens[k + 1], visible);
         }
         for k in (0..master).rev() {
             let follow = follow_offset(
-                &self.links[k].blocks,
+                &self.row_blocks(k),
                 Side::Right,
                 self.offsets[k + 1],
                 visible,
@@ -2496,7 +2752,8 @@ impl FileView {
         let offset = self.offsets[i];
         let ppp = painter.pixels_per_point();
         let snap = |v: f32| snap_line(v, 1.0, ppp);
-        let y_of = |line: u32| rect.top() + (line as f32 - offset) * line_height;
+        let y_of = |line: u32| rect.top() + (self.row_of(side, line) - offset) * line_height;
+        let wrap = self.wrap_cols;
         // The background of each block, with round corners where it ends.
         for h in 0..self.changes() {
             let Some((kind, closed_left, closed_right)) = self.block_ends(side, h) else {
@@ -2519,12 +2776,15 @@ impl FileView {
                 palette.block(kind),
             );
         }
-        let first = offset.floor().max(0.0) as usize;
-        let rows = (rect.height() / line_height).ceil() as usize + 1;
-        for line in first..(first + rows).min(editor.lines().len()) {
-            let y = rect.top() + (line as f32 - offset) * line_height;
-            let line_rect =
-                Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), line_height));
+        let first = self.line_at_row(side, offset).0;
+        for line in first..editor.lines().len() {
+            let y = y_of(line as u32);
+            if y > rect.bottom() {
+                break;
+            }
+            let text = editor.line(line);
+            let height = crate::text::wrapped_rows(text, wrap) as f32 * line_height;
+            let line_rect = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), height));
             let hunk = self.block_at(side, line as u32);
             if focused && line == cursor_line && selection.is_empty() {
                 painter.rect_filled(line_rect, 0.0, current_line_color);
@@ -2549,7 +2809,6 @@ impl FileView {
                     palette.line_number,
                 );
             }
-            let text = editor.line(line);
             let word_color = hunk.map_or(Color32::TRANSPARENT, |(_, kind)| palette.word(kind));
             let words = pane
                 .words
@@ -2564,29 +2823,35 @@ impl FileView {
                 Color32::TRANSPARENT,
                 palette.text,
                 font,
+                wrap,
             );
             let galley = text_painter.layout_job(job);
             let origin = pos2(text_rect.left() - self.horizontal, y);
-            let x_of = |byte: usize| {
-                origin.x
-                    + galley
-                        .pos_from_cursor(CCursor::new(expanded_index(text, byte)))
-                        .min
-                        .x
+            // Rects of the bytes `start..end` of the line, one for each row they are on.
+            let spans = |start: usize, end: usize| {
+                span_rects(
+                    &galley,
+                    origin,
+                    expanded_index(text, start),
+                    expanded_index(text, end),
+                    wrap,
+                    line_height,
+                )
             };
             let range = editor.lines()[line].clone();
             for word in words {
                 let (start, end) = (word.start as usize, (word.end as usize).min(text.len()));
                 if start < end && text.is_char_boundary(start) && text.is_char_boundary(end) {
-                    let r = Rect::from_x_y_ranges(x_of(start)..=x_of(end), y..=y + line_height);
-                    text_painter.rect_filled(r, 0.0, word_color);
+                    for r in spans(start, end) {
+                        text_painter.rect_filled(r, 0.0, word_color);
+                    }
                 }
             }
             if let Some(regex) = regex {
                 for m in regex.find_iter(text) {
-                    let r =
-                        Rect::from_x_y_ranges(x_of(m.start())..=x_of(m.end()), y..=y + line_height);
-                    text_painter.rect_filled(r, 2.0, match_color);
+                    for r in spans(m.start(), m.end()) {
+                        text_painter.rect_filled(r, 2.0, match_color);
+                    }
                 }
             }
             if selection.start <= range.end + 1
@@ -2595,20 +2860,35 @@ impl FileView {
             {
                 let start = selection.start.max(range.start) - range.start;
                 let end = selection.end.min(range.end) - range.start;
-                let mut right = x_of(end);
-                if selection.end > range.end {
-                    right += line_height * 0.4;
+                let mut rects = spans(start, end);
+                if rects.is_empty() {
+                    let index = galley_index(expanded_index(text, start), wrap);
+                    let pos = origin + galley.pos_from_cursor(CCursor::new(index)).min.to_vec2();
+                    rects.push(Rect::from_min_size(pos, vec2(0.0, line_height)));
                 }
-                let r = Rect::from_x_y_ranges(x_of(start)..=right, y..=y + line_height);
-                text_painter.rect_filled(r, 0.0, selection_color);
+                if selection.end > range.end
+                    && let Some(last) = rects.last_mut()
+                {
+                    last.max.x += line_height * 0.4;
+                }
+                for r in rects {
+                    text_painter.rect_filled(r, 0.0, selection_color);
+                }
             }
             if self.display.whitespace {
                 crate::text::paint_whitespace(
                     &text_painter,
                     text,
-                    x_of,
-                    y,
+                    |index| {
+                        origin
+                            + galley
+                                .pos_from_cursor(CCursor::new(galley_index(index, wrap)))
+                                .min
+                                .to_vec2()
+                    },
+                    geometry.digit_width,
                     line_height,
+                    wrap,
                     palette.line_number.gamma_multiply(0.7),
                 );
             }
@@ -2695,7 +2975,7 @@ impl FileView {
         let state = &self.links[link];
         let y = |side: Side, line: u32| {
             let pane = link + usize::from(side == Side::Right);
-            rect.top() + (line as f32 - self.offsets[pane]) * geometry.line_height
+            rect.top() + (self.row_of(pane, line) - self.offsets[pane]) * geometry.line_height
         };
         for h in 0..state.blocks.hunks.len() {
             if !state.shown[h] {
@@ -2762,7 +3042,7 @@ impl FileView {
         let ppp = painter.pixels_per_point();
         let snap = |y: f32| snap_line(y, 2.0, ppp);
         let y = |pane: usize, line: u32| {
-            snap(body.top() + (line as f32 - self.offsets[pane]) * geometry.line_height)
+            snap(body.top() + (self.row_of(pane, line) - self.offsets[pane]) * geometry.line_height)
         };
         let top = |pane: usize| y(pane, self.range_in(pane, current).start);
         let bottom = |pane: usize| y(pane, self.range_in(pane, current).end);
@@ -2858,7 +3138,8 @@ impl FileView {
                 };
                 let from_pane = link + usize::from(from_side == Side::Right);
                 let y = rect.top()
-                    + (from_line as f32 - self.offsets[from_pane]) * geometry.line_height;
+                    + (self.row_of(from_pane, from_line) - self.offsets[from_pane])
+                        * geometry.line_height;
                 let button = Rect::from_min_size(pos2(x, y), size);
                 if !rect.contains_rect(button) {
                     continue;
@@ -2927,7 +3208,7 @@ impl FileView {
         };
         let side_pane = if link == 0 { 0 } else { 2 };
         let y_of = |pane: usize, line: u32| {
-            rect.top() + (line as f32 - self.offsets[pane]) * geometry.line_height
+            rect.top() + (self.row_of(pane, line) - self.offsets[pane]) * geometry.line_height
         };
         let strong = ui.visuals().strong_text_color();
         let weak = ui.visuals().text_color().lerp_to_gamma(strong, 0.5);
@@ -3007,8 +3288,9 @@ impl FileView {
             }
             let rect = geometry.panes[pane];
             let range = self.range_in(pane, change);
-            let y =
-                |line: u32| rect.top() + (line as f32 - self.offsets[pane]) * geometry.line_height;
+            let y = |line: u32| {
+                rect.top() + (self.row_of(pane, line) - self.offsets[pane]) * geometry.line_height
+            };
             let painter = ui.painter().with_clip_rect(rect);
             let stroke = Stroke::new(1.0, palette.current);
             if range.is_empty() {
@@ -3036,15 +3318,15 @@ impl FileView {
         let link = if bar == 0 { 0 } else { self.links.len() - 1 };
         let rect = geometry.overviews[bar];
         painter.rect_filled(rect, 0.0, palette.gutter);
-        let total = self.panes[i].editor.lines().len().max(1) as f32;
-        let y = |line: f32| rect.top() + line / total * rect.height();
+        let total = self.total_rows(i).max(1) as f32;
+        let y = |row: f32| rect.top() + row / total * rect.height();
         for h in 0..self.changes() {
             if !self.links[link].shown[h] {
                 continue;
             }
             let range = self.range_in(i, h);
-            let top = y(range.start as f32);
-            let bottom = y(range.end as f32).max(top + 2.0);
+            let top = y(self.row_of(i, range.start));
+            let bottom = y(self.row_of(i, range.end)).max(top + 2.0);
             let marker =
                 Rect::from_x_y_ranges(rect.left() + 2.0..=rect.right() - 2.0, top..=bottom);
             painter.rect_filled(marker, 1.0, palette.word(self.links[link].kinds[h]));
@@ -3082,6 +3364,9 @@ impl FileView {
         geometry: &Geometry,
         frame_color: Color32,
     ) {
+        if self.wrap_cols.is_some() {
+            return;
+        }
         let content = self.content_width(geometry);
         for i in 0..self.panes.len() {
             let bar = geometry.horizontal_bars[i];
@@ -3141,10 +3426,48 @@ impl FileView {
         let dark = ui.visuals().dark_mode;
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let visible = rect.height() / line_height;
-        let row_at = |offset: f32, y: f32| ((y - rect.top()) / line_height + offset).floor();
+        let lines = self.panes[0]
+            .editor
+            .lines()
+            .len()
+            .max(self.panes[1].editor.lines().len());
+        let digits = lines.max(1).to_string().len() as f32;
+        let number_width = digits * digit_width + GUTTER_PADDING;
+        let gutter = Rect::from_min_size(
+            rect.min,
+            vec2(2.0 * number_width + GUTTER_PADDING, rect.height()),
+        );
+        let text_rect =
+            Rect::from_min_max(pos2(gutter.right() + TEXT_MARGIN, rect.top()), rect.max);
+        let wrap = self
+            .wraps()
+            .then(|| ((text_rect.width() / digit_width).floor() as usize).max(16));
+        self.update_unified_rows(wrap);
+        if wrap.is_some() {
+            self.horizontal = 0.0;
+        }
+        // The first screen row of a row of the view, or the end after the last row.
+        let starts = self.unified_starts.clone();
+        let start_of = |row: usize| -> f32 {
+            match &starts {
+                Some(starts) => starts[row.min(starts.len() - 1)] as f32,
+                None => row as f32,
+            }
+        };
+        let total = start_of(self.rows.len());
+        // The row of the view at a screen row.
+        let row_of_screen = |screen: f32| -> usize {
+            let screen = screen.max(0.0).floor();
+            match &starts {
+                Some(starts) => starts
+                    .partition_point(|&s| s as f32 <= screen)
+                    .saturating_sub(1),
+                None => screen as usize,
+            }
+        };
+        let row_at = |offset: f32, y: f32| row_of_screen((y - rect.top()) / line_height + offset);
         let fold_under = |rows: &[Row], offset: f32, pos: Option<egui::Pos2>| {
-            let index = row_at(offset, pos?.y);
-            let row = rows.get(usize::try_from(index as i64).ok()?)?;
+            let row = rows.get(row_at(offset, pos?.y))?;
             matches!(row.kind, RowKind::Fold(_)).then_some(row.left?)
         };
         if fold_under(&self.rows, self.unified_offset, response.hover_pos()).is_some() {
@@ -3159,51 +3482,42 @@ impl FileView {
         {
             self.unfolded.insert(left);
             self.build_rows();
+            // The screen rows of the view are worked out again in the next frame.
+            ui.ctx().request_repaint();
+            return;
         }
 
         if response.hovered() {
             let delta = ui.input(|i| i.smooth_scroll_delta);
             self.unified_offset -= delta.y / line_height;
-            self.horizontal = (self.horizontal - delta.x).max(0.0);
+            if wrap.is_none() {
+                self.horizontal = (self.horizontal - delta.x).max(0.0);
+            }
         }
         let (f7, shift) = ui.input(|i| (i.key_pressed(Key::F7), i.modifiers.shift));
         if f7 {
             self.step(!shift);
         }
         if let Some(target) = self.pending_jump.take() {
-            self.unified_offset = self.hunk_rows[target] as f32 - visible / 3.0;
+            self.unified_offset = start_of(self.hunk_rows[target]) - visible / 3.0;
         }
-        self.unified_offset = clamp_offset(self.unified_offset, self.rows.len() as u32, visible);
+        self.unified_offset = clamp_offset(self.unified_offset, total as u32, visible);
 
         let styles = [
             self.panes[0].styles(ui.ctx(), dark),
             self.panes[1].styles(ui.ctx(), dark),
         ];
         let painter = ui.painter_at(rect);
-        let lines = self.panes[0]
-            .editor
-            .lines()
-            .len()
-            .max(self.panes[1].editor.lines().len());
-        let digits = lines.max(1).to_string().len() as f32;
-        let number_width = digits * digit_width + GUTTER_PADDING;
-        let gutter = Rect::from_min_size(
-            rect.min,
-            vec2(2.0 * number_width + GUTTER_PADDING, rect.height()),
-        );
-        let text_rect =
-            Rect::from_min_max(pos2(gutter.right() + TEXT_MARGIN, rect.top()), rect.max);
         painter.rect_filled(gutter, 0.0, palette.gutter);
         let text_painter = ui.painter_at(text_rect);
 
-        let first = self.unified_offset.floor().max(0.0) as usize;
-        let count = (rect.height() / line_height).ceil() as usize + 1;
+        let first = row_of_screen(self.unified_offset);
+        let y_of = |row: usize| rect.top() + (start_of(row) - self.unified_offset) * line_height;
         if let Some(current) = self.current.filter(|&c| c < self.hunk_rows.len()) {
             let (left, right) = &self.links[0].blocks.hunks[current];
-            let start = self.hunk_rows[current] as f32;
-            let rows = (left.len() + right.len()) as f32;
-            let top = rect.top() + (start - self.unified_offset) * line_height;
-            let bottom = top + rows * line_height;
+            let start = self.hunk_rows[current];
+            let rows = left.len() + right.len();
+            let (top, bottom) = (y_of(start), y_of(start + rows));
             painter.rect_stroke(
                 Rect::from_x_y_ranges(rect.x_range(), top..=bottom),
                 0.0,
@@ -3211,9 +3525,13 @@ impl FileView {
                 egui::StrokeKind::Inside,
             );
         }
-        for row_index in first..(first + count).min(self.rows.len()) {
+        for row_index in first..self.rows.len() {
             let row = self.rows[row_index];
-            let y = rect.top() + (row_index as f32 - self.unified_offset) * line_height;
+            let y = y_of(row_index);
+            if y > rect.bottom() {
+                break;
+            }
+            let height = y_of(row_index + 1) - y;
             if let RowKind::Fold(hidden) = row.kind {
                 let band =
                     Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), line_height));
@@ -3244,7 +3562,7 @@ impl FileView {
                 RowKind::Added => (palette.inserted, palette.inserted_word),
             };
             painter.rect_filled(
-                Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), line_height)),
+                Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), height)),
                 0.0,
                 background,
             );
@@ -3275,33 +3593,42 @@ impl FileView {
                     .get(&(line as u32))
                     .map_or(&[][..], Vec::as_slice)
             };
+            let text = pane.editor.line(line);
             let job = line_job(
-                pane.editor.line(line),
+                text,
                 styles[side]
                     .as_ref()
                     .and_then(|s| s.get(line))
                     .map_or(&[][..], Vec::as_slice),
-                words,
-                word_color,
+                &[],
+                Color32::TRANSPARENT,
                 palette.text,
                 &font,
+                wrap,
             );
             let galley = text_painter.layout_job(job);
             let origin = pos2(text_rect.left() - self.horizontal, y);
+            // The changed words have a background behind the text, as side by side.
+            for word in words {
+                let (start, end) = (word.start as usize, (word.end as usize).min(text.len()));
+                if start < end && text.is_char_boundary(start) && text.is_char_boundary(end) {
+                    let (start, end) = (expanded_index(text, start), expanded_index(text, end));
+                    for r in span_rects(&galley, origin, start, end, wrap, line_height) {
+                        text_painter.rect_filled(r, 0.0, word_color);
+                    }
+                }
+            }
             if self.display.whitespace {
-                let text = pane.editor.line(line);
                 crate::text::paint_whitespace(
                     &text_painter,
                     text,
-                    |byte| {
-                        origin.x
-                            + galley
-                                .pos_from_cursor(CCursor::new(expanded_index(text, byte)))
-                                .min
-                                .x
+                    |index| {
+                        let index = galley_index(index, wrap);
+                        origin + galley.pos_from_cursor(CCursor::new(index)).min.to_vec2()
                     },
-                    y,
+                    digit_width,
                     line_height,
+                    wrap,
                     palette.line_number.gamma_multiply(0.7),
                 );
             }
@@ -3377,6 +3704,49 @@ fn band_curve(rect: Rect, from: f32, to: f32, flats: [f32; 2]) -> impl Iterator<
     std::iter::once(pos2(rect.left(), from))
         .chain(curve)
         .chain(std::iter::once(pos2(rect.right(), to)))
+}
+
+/// The first row of each line, from the rows of each line, and the count of rows at the end.
+fn row_starts(counts: &[u32]) -> Vec<u32> {
+    let mut starts = Vec::with_capacity(counts.len() + 1);
+    let mut row = 0;
+    for count in counts {
+        starts.push(row);
+        row += count;
+    }
+    starts.push(row);
+    starts
+}
+
+/// Rects of the characters `start..end` of a tab-expanded line laid out by `line_job` with
+/// `wrap`, one for each row that they are on. `origin` is the top left corner of the line.
+fn span_rects(
+    galley: &Galley,
+    origin: egui::Pos2,
+    start: usize,
+    end: usize,
+    wrap: Option<usize>,
+    height: f32,
+) -> Vec<Rect> {
+    let mut rects = Vec::new();
+    let mut from = start;
+    while from < end {
+        let to = wrap.map_or(end, |cols| end.min((from / cols + 1) * cols));
+        let left = galley
+            .pos_from_cursor(CCursor::new(galley_index(from, wrap)))
+            .min;
+        // After the last character of a row comes its line break, or the end of the text.
+        let right = galley
+            .pos_from_cursor(CCursor::new(galley_index(to - 1, wrap) + 1))
+            .min
+            .x;
+        rects.push(Rect::from_min_max(
+            origin + left.to_vec2(),
+            pos2(origin.x + right, origin.y + left.y + height),
+        ));
+        from = to;
+    }
+    rects
 }
 
 fn snap_line(y: f32, width: f32, pixels_per_point: f32) -> f32 {
@@ -3494,6 +3864,35 @@ mod tests {
     const BASE: &str = "a\nb\nc\nd\ne\nf\n";
     const LEFT: &str = "A\nb\nc\nL\ne\nf\n";
     const RIGHT: &str = "a\nb\nc\nR\nR2\ne\nf\nG\n";
+
+    /// Run with `cargo test --release -- --ignored --nocapture` to see the time of a keystroke.
+    #[test]
+    #[ignore]
+    fn time_of_a_keystroke_in_a_large_text() {
+        let text: String = (0..300_000)
+            .map(|i| format!("    let value_{i} = compute(\"some text\", {i}) + other(a, b);\n"))
+            .collect();
+        let mut editor = crate::editor::Editor::new(text);
+        let rows = |line: &str| crate::text::wrapped_rows(line, Some(80));
+        let mut counts: Vec<u32> = (0..editor.lines().len())
+            .map(|line| rows(editor.line(line)))
+            .collect();
+        let start = std::time::Instant::now();
+        for i in 0..100 {
+            let version = editor.version();
+            let at = editor.pos(150_000 + i, 4);
+            editor.selection = Selection::cursor(at);
+            editor.insert("x");
+            counts = editor.update_per_line(&counts, version, rows).unwrap();
+            let starts = row_starts(&counts);
+            assert_eq!(starts.len(), counts.len() + 1);
+        }
+        eprintln!(
+            "TIMING {} bytes: {:?} for each keystroke, with the lines and the wrapped rows",
+            editor.text().len(),
+            start.elapsed() / 100
+        );
+    }
 
     #[test]
     fn merge_starts_from_the_base() {

@@ -75,8 +75,9 @@ pub struct Pane {
     seen_version: u64,
     changed_at: Instant,
     /// Editor version and the visual width of the longest line.
-    /// Widest line, for the version of the text and the width of a tab it was measured with.
-    columns: std::cell::Cell<(u64, usize, usize)>,
+    /// The version of the text and the width of a tab that the widths of the lines were measured
+    /// for, the widths, and the widest.
+    columns: std::cell::RefCell<(u64, usize, Vec<u32>, usize)>,
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -143,7 +144,7 @@ impl Pane {
             styles: None,
             seen_version: 0,
             changed_at: Instant::now(),
-            columns: std::cell::Cell::new((u64::MAX, 0, 0)),
+            columns: std::cell::RefCell::new((u64::MAX, 0, Vec::new(), 0)),
         }
     }
 
@@ -180,19 +181,27 @@ impl Pane {
         format!("{}{bom} · {eol}", self.format.encoding.name())
     }
 
-    /// Visual width of the longest line in columns, with tabs expanded.
+    /// Visual width of the longest line in columns, with tabs expanded. After one change of the
+    /// text, only the widths of the lines around it are measured again.
     pub fn max_columns(&self) -> usize {
         let (version, tab) = (self.editor.version(), crate::text::tab_width());
-        let (cached, cached_tab, columns) = self.columns.get();
-        if (cached, cached_tab) == (version, tab) {
-            return columns;
+        let mut cache = self.columns.borrow_mut();
+        let (cached, cached_tab, widths, max) = &mut *cache;
+        if (*cached, *cached_tab) == (version, tab) {
+            return *max;
         }
-        let columns = (0..self.editor.lines().len())
-            .map(|line| crate::text::expanded_index(self.editor.line(line), usize::MAX))
-            .max()
-            .unwrap_or(0);
-        self.columns.set((version, tab, columns));
-        columns
+        let width = |line: &str| crate::text::expanded_index(line, usize::MAX) as u32;
+        let updated = (*cached_tab == tab)
+            .then(|| self.editor.update_per_line(widths, *cached, width))
+            .flatten();
+        *widths = updated.unwrap_or_else(|| {
+            (0..self.editor.lines().len())
+                .map(|line| width(self.editor.line(line)))
+                .collect()
+        });
+        *max = widths.iter().copied().max().unwrap_or(0) as usize;
+        (*cached, *cached_tab) = (version, tab);
+        *max
     }
 
     /// The syntax colors. They are computed again on a background thread
