@@ -11,6 +11,7 @@ use egui::{Key, Ui};
 use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
 use crate::pane::FileInput;
+use crate::start::{Recents, StartScreen};
 use crate::theme;
 use crate::window;
 
@@ -46,8 +47,8 @@ struct Folders {
 }
 
 enum Screen {
-    Loading(Receiver<Result<Loaded, String>>),
-    Error(String),
+    /// Choose what to compare.
+    Start(StartScreen),
     Ready {
         folders: Option<Box<Folders>>,
         /// A file comparison shown over the folder view.
@@ -55,16 +56,45 @@ enum Screen {
     },
 }
 
+/// A comparison to open.
+#[derive(Debug, Clone)]
+struct Request {
+    /// Left and right, or left, base and right for a merge.
+    sides: Vec<Locator>,
+    /// The file to save a merge to. Without it the base is the result, if it is a file on disk.
+    output: Option<PathBuf>,
+    /// Two files to show over the folder comparison, which stays.
+    over_folders: bool,
+}
+
+/// A comparison that loads on a background thread.
+struct Load {
+    receiver: Receiver<Result<Loaded, String>>,
+    request: Request,
+}
+
 /// An action that waits for an answer about unsaved edits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 enum Pending {
     Back,
     Close,
+    /// Go to the start screen.
+    Start,
+    Open(Request),
+}
+
+/// The dialog that replaces one side of the comparison shown.
+struct ChangeSide {
+    /// 0 for the left side, 1 for the right side.
+    side: usize,
+    text: String,
 }
 
 pub struct App {
     screen: Screen,
-    /// Error from opening a file of the folder view.
+    /// A comparison that is loading. The screen stays until it is loaded.
+    loading: Option<Load>,
+    /// Error from opening a comparison, a side or a file of the folder view.
     message: Option<String>,
     pending: Option<Pending>,
     /// The user chose to close the window.
@@ -72,16 +102,55 @@ pub struct App {
     /// Fonts and style are set.
     styled: bool,
     logo: Option<egui::TextureHandle>,
-    /// Options of every file comparison that opens.
+    /// Options of every file comparison that opens. They follow the toolbar of the file view.
     options: DiffOptions,
+    mode: ViewMode,
     /// Set every frame to whether the merge succeeded, for the process that waits for the window.
     merge_outcome: Option<Arc<AtomicBool>>,
+    recents: Recents,
+    /// The sides of the comparison on the screen. Empty if they are not known.
+    sides: Vec<Locator>,
+    /// The sides of the two files shown, if they are known and the view is not a merge.
+    file_sides: Option<[Locator; 2]>,
+    change: Option<ChangeSide>,
+    /// A file dropped on a comparison, waiting for the side it replaces.
+    dropped: Option<PathBuf>,
 }
 
 impl App {
+    /// The start screen, with an empty list of recent comparisons.
+    pub fn start() -> App {
+        App {
+            screen: Screen::Start(StartScreen::default()),
+            loading: None,
+            message: None,
+            pending: None,
+            closing: false,
+            styled: false,
+            logo: None,
+            options: DiffOptions::default(),
+            mode: ViewMode::SideBySide,
+            merge_outcome: None,
+            recents: Recents::default(),
+            sides: Vec::new(),
+            file_sides: None,
+            change: None,
+            dropped: None,
+        }
+    }
+
     /// Starts loading both sides on a background thread.
     pub fn new(left: Locator, right: Locator, options: DiffOptions, ctx: &egui::Context) -> App {
-        App::loading(options, ctx, move || load(&left, &right))
+        let mut app = App::start().with_options(options);
+        app.open(
+            Request {
+                sides: vec![left, right],
+                output: None,
+                over_folders: false,
+            },
+            ctx,
+        );
+        app
     }
 
     /// Starts loading the three sides of a merge on a background thread.
@@ -92,44 +161,35 @@ impl App {
         options: DiffOptions,
         ctx: &egui::Context,
     ) -> App {
-        App::loading(options, ctx, move || load_merge(&sides, output, &options))
-    }
-
-    fn loading(
-        options: DiffOptions,
-        ctx: &egui::Context,
-        load: impl FnOnce() -> Result<Loaded, String> + Send + 'static,
-    ) -> App {
-        let (sender, receiver) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = sender.send(load());
-            ctx.request_repaint();
-        });
-        App {
-            screen: Screen::Loading(receiver),
-            message: None,
-            pending: None,
-            closing: false,
-            styled: false,
-            logo: None,
-            options,
-            merge_outcome: None,
-        }
+        let mut app = App::start().with_options(options);
+        app.open(
+            Request {
+                sides: sides.to_vec(),
+                output: Some(output),
+                over_folders: false,
+            },
+            ctx,
+        );
+        app
     }
 
     /// An app with both sides already loaded.
     pub fn from_loaded(loaded: Loaded) -> App {
-        App {
-            screen: screen_for(loaded, DiffOptions::default()),
-            message: None,
-            pending: None,
-            closing: false,
-            styled: false,
-            logo: None,
-            options: DiffOptions::default(),
-            merge_outcome: None,
-        }
+        let mut app = App::start();
+        app.screen = screen_for(loaded, app.options, app.mode);
+        app
+    }
+
+    /// Sets the options of the comparisons that open.
+    pub fn with_options(mut self, options: DiffOptions) -> App {
+        self.options = options;
+        self
+    }
+
+    /// Keeps the recent comparisons in a file.
+    pub fn with_recents(mut self, recents: Recents) -> App {
+        self.recents = recents;
+        self
     }
 
     /// Sets the view mode of the file view, if a file view is open.
@@ -163,6 +223,29 @@ impl App {
         }
     }
 
+    /// The start screen, if it is shown.
+    pub fn start_screen(&mut self) -> Option<&mut StartScreen> {
+        match &mut self.screen {
+            Screen::Start(start) => Some(start),
+            _ => None,
+        }
+    }
+
+    /// The recent comparisons.
+    pub fn recents(&self) -> &[Vec<String>] {
+        &self.recents.list
+    }
+
+    /// True while a comparison loads.
+    pub fn is_loading(&self) -> bool {
+        self.loading.is_some()
+    }
+
+    /// The error of the last comparison or side that did not open.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
     /// True if the file view has edits that are not saved.
     pub fn has_unsaved_edits(&self) -> bool {
         matches!(&self.screen, Screen::Ready { file: Some(view), .. } if view.is_dirty())
@@ -173,16 +256,162 @@ impl App {
         matches!(self.screen, Screen::Ready { file: Some(_), .. })
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
-        if let Screen::Loading(receiver) = &self.screen
-            && let Ok(result) = receiver.try_recv()
-        {
-            self.screen = match result {
-                Ok(loaded) => screen_for(loaded, self.options),
-                Err(message) => Screen::Error(message),
-            };
+    /// Opens a comparison, after asking about unsaved edits that it would close.
+    fn request(&mut self, request: Request, ctx: &egui::Context) {
+        if self.has_unsaved_edits() {
+            self.pending = Some(Pending::Open(request));
+        } else {
+            self.open(request, ctx);
         }
+    }
+
+    /// Starts loading a comparison on a background thread.
+    fn open(&mut self, request: Request, ctx: &egui::Context) {
+        let (sender, receiver) = channel();
+        let ctx = ctx.clone();
+        let options = self.options;
+        let job = request.clone();
+        std::thread::spawn(move || {
+            let result = match job.sides.as_slice() {
+                [left, right] => load(left, right),
+                [left, base, right] => load_merge(
+                    &[left.clone(), base.clone(), right.clone()],
+                    job.output,
+                    &options,
+                ),
+                _ => Err("give two files or folders to compare, or three files to merge".into()),
+            };
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.loading = Some(Load { receiver, request });
+    }
+
+    /// Shows a comparison that finished loading, or its error.
+    fn finish_loading(
+        &mut self,
+        request: Request,
+        result: Result<Loaded, String>,
+        ctx: &egui::Context,
+    ) {
+        let loaded = match result {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                match &mut self.screen {
+                    Screen::Start(start) => start.error = Some(error),
+                    Screen::Ready { .. } => self.message = Some(error),
+                }
+                return;
+            }
+        };
+        self.message = None;
+        let over_folders = request.over_folders
+            && matches!(loaded, Loaded::Files(..))
+            && matches!(
+                self.screen,
+                Screen::Ready {
+                    folders: Some(_),
+                    ..
+                }
+            );
+        let file_sides = match request.sides.as_slice() {
+            [left, right] if matches!(loaded, Loaded::Files(..)) => {
+                Some([left.clone(), right.clone()])
+            }
+            _ => None,
+        };
+        if over_folders {
+            if let Loaded::Files(left, right) = loaded {
+                let view = self.file_view_for(left, right);
+                if let Screen::Ready { file, .. } = &mut self.screen {
+                    *file = Some(Box::new(view));
+                }
+            }
+        } else {
+            self.screen = screen_for(loaded, self.options, self.mode);
+            self.recents.add(&request.sides);
+            self.sides = request.sides;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(window_title(&self.sides)));
+        }
+        self.file_sides = file_sides;
+    }
+
+    fn file_view_for(&self, left: FileInput, right: FileInput) -> FileView {
+        let mut view = FileView::new(left, right).with_options(self.options);
+        view.mode = self.mode;
+        view
+    }
+
+    /// Shows the start screen with the sides of the comparison on the screen.
+    fn go_to_start(&mut self, ctx: &egui::Context) {
+        let sides: Vec<String> = self.sides.iter().map(ToString::to_string).collect();
+        self.screen = Screen::Start(StartScreen::with_sides(&sides));
+        self.sides.clear();
+        self.file_sides = None;
+        self.message = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title("anydiff".into()));
+    }
+
+    /// The two sides that the swap button and the side headers change:
+    /// those of the files shown, or of the folders if no file is shown.
+    /// The flag is true for files over a folder comparison.
+    fn shown_sides(&self) -> Option<([Locator; 2], bool)> {
+        match &self.screen {
+            Screen::Ready {
+                folders,
+                file: Some(_),
+            } => self
+                .file_sides
+                .clone()
+                .map(|sides| (sides, folders.is_some())),
+            Screen::Ready {
+                folders: Some(_),
+                file: None,
+            } => match self.sides.as_slice() {
+                [left, right] => Some(([left.clone(), right.clone()], false)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Opens the comparison shown with its sides swapped.
+    fn swap(&mut self, ctx: &egui::Context) {
+        if let Some(([left, right], over_folders)) = self.shown_sides() {
+            self.request(
+                Request {
+                    sides: vec![right, left],
+                    output: None,
+                    over_folders,
+                },
+                ctx,
+            );
+        }
+    }
+
+    /// Opens the comparison shown with one side replaced.
+    fn replace_side(&mut self, side: usize, locator: Locator, ctx: &egui::Context) {
+        if let Some((mut sides, over_folders)) = self.shown_sides() {
+            sides[side] = locator;
+            self.request(
+                Request {
+                    sides: sides.to_vec(),
+                    output: None,
+                    over_folders,
+                },
+                ctx,
+            );
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        if let Some(load) = &self.loading
+            && let Ok(result) = load.receiver.try_recv()
+        {
+            let request = self.loading.take().expect("a load").request;
+            self.finish_loading(request, result, &ctx);
+        }
         if !self.styled {
             theme::setup(&ctx);
             self.styled = true;
@@ -194,77 +423,276 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Close);
         }
-        if let (
-            Some(outcome),
-            Screen::Ready {
-                file: Some(view), ..
-            },
-        ) = (&self.merge_outcome, &self.screen)
+        if let Screen::Ready {
+            file: Some(view), ..
+        } = &self.screen
         {
-            outcome.store(view.merge_succeeded(), Ordering::Relaxed);
+            if let Some(outcome) = &self.merge_outcome {
+                outcome.store(view.merge_succeeded(), Ordering::Relaxed);
+            }
+            if !view.is_merge() {
+                self.options = view.options();
+                self.mode = view.mode;
+            }
         }
+        self.take_dropped_files(&ctx);
         let window = ui.max_rect();
-        let back = self.title_bar(ui);
-        let message = &mut self.message;
-        let pending = &mut self.pending;
-        let options = self.options;
-        egui::CentralPanel::default().show(ui, |ui| match &mut self.screen {
-            Screen::Loading(_) => {
-                ui.centered_and_justified(|ui| ui.spinner());
-            }
-            Screen::Error(text) => {
-                ui.centered_and_justified(|ui| {
-                    ui.colored_label(ui.visuals().error_fg_color, text.as_str())
-                });
-            }
-            Screen::Ready { folders, file } => {
-                if let Some(view) = file {
-                    let back = folders.is_some()
-                        && (back
-                            || (!view.uses_escape() && ui.input(|i| i.key_pressed(Key::Escape))));
-                    if back && view.is_dirty() {
-                        *pending = Some(Pending::Back);
-                    } else if back {
-                        *file = None;
-                    } else {
-                        view.show(ui);
-                    }
-                    return;
+        let action = self.title_bar(ui);
+        match action {
+            TitleAction::None => {}
+            TitleAction::Back => self.back(),
+            TitleAction::Swap => self.swap(&ctx),
+            TitleAction::Start => {
+                if self.has_unsaved_edits() {
+                    self.pending = Some(Pending::Start);
+                } else {
+                    self.go_to_start(&ctx);
                 }
-                if let Some(folders) = folders {
-                    if let Some(text) = message.as_ref() {
+            }
+        }
+        let mut open = None;
+        let mut change = None;
+        let mut go_back = false;
+        let loading = self.loading.is_some();
+        egui::CentralPanel::default().show(ui, |ui| {
+            if loading {
+                ui.centered_and_justified(|ui| ui.spinner());
+                return;
+            }
+            match &mut self.screen {
+                Screen::Start(start) => open = start.show(ui, &mut self.recents),
+                Screen::Ready { folders, file } => {
+                    if let Some(text) = self.message.as_ref() {
                         ui.colored_label(ui.visuals().error_fg_color, text.as_str());
                     }
-                    folders.view.show(ui);
-                    if let Some(index) = folders.view.expand_request.take() {
-                        match equal_folder_files(folders, index) {
-                            Ok(files) => folders.view.expand_equal_folder(index, files),
-                            Err(error) => *message = Some(error),
+                    if let Some(view) = file {
+                        if folders.is_some()
+                            && !view.uses_escape()
+                            && ui.input(|i| i.key_pressed(Key::Escape))
+                        {
+                            go_back = true;
+                        } else {
+                            view.show(ui);
+                            change = view.change_request.take();
                         }
+                        return;
                     }
-                    if let Some(index) = folders.view.open_request.take() {
-                        match open_pair(folders, index, options) {
-                            Ok(view) => {
-                                *file = Some(Box::new(view));
-                                *message = None;
+                    if let Some(folders) = folders {
+                        folders.view.show(ui);
+                        change = folders.view.change_request.take();
+                        if let Some(index) = folders.view.expand_request.take() {
+                            match equal_folder_files(folders, index) {
+                                Ok(files) => folders.view.expand_equal_folder(index, files),
+                                Err(error) => self.message = Some(error),
                             }
-                            Err(error) => *message = Some(error),
+                        }
+                        if let Some(index) = folders.view.open_request.take() {
+                            match open_pair(folders, index, self.options) {
+                                Ok((view, sides)) => {
+                                    let mut view = view;
+                                    view.mode = self.mode;
+                                    *file = Some(Box::new(view));
+                                    self.file_sides = Some(sides);
+                                    self.message = None;
+                                }
+                                Err(error) => self.message = Some(error),
+                            }
                         }
                     }
                 }
             }
         });
+        if let Some(sides) = open {
+            self.open_start_sides(&sides, &ctx);
+        }
+        if let Some(side) = change
+            && let Some((sides, _)) = self.shown_sides()
+        {
+            self.change = Some(ChangeSide {
+                side,
+                text: sides[side].to_string(),
+            });
+        }
+        if go_back {
+            self.back();
+        }
+        self.change_side_dialog(&ctx);
+        self.dropped_file_dialog(&ctx);
         self.ask_about_unsaved_edits(&ctx);
+        self.paint_drop_hint(ui, window);
         window::resize_edges(ui, window);
     }
 
+    /// Leaves the file comparison for the folder comparison under it.
+    fn back(&mut self) {
+        if self.has_unsaved_edits() {
+            self.pending = Some(Pending::Back);
+        } else if let Screen::Ready {
+            folders: Some(_),
+            file,
+        } = &mut self.screen
+        {
+            *file = None;
+            self.file_sides = None;
+        }
+    }
+
+    /// Opens the sides that the start screen gives.
+    fn open_start_sides(&mut self, texts: &[String], ctx: &egui::Context) {
+        let sides: Vec<Locator> = texts
+            .iter()
+            .map(|t| crate::start::parse_locator(t))
+            .collect();
+        if let Screen::Start(start) = &mut self.screen {
+            start.error = None;
+        }
+        self.open(
+            Request {
+                sides,
+                output: None,
+                over_folders: false,
+            },
+            ctx,
+        );
+    }
+
+    /// Puts dropped files on the start screen, opens two or three dropped files,
+    /// or asks which side one dropped file replaces.
+    fn take_dropped_files(&mut self, ctx: &egui::Context) {
+        let paths: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect()
+        });
+        if paths.is_empty() || self.loading.is_some() {
+            return;
+        }
+        match &mut self.screen {
+            Screen::Start(start) => start.drop_paths(&paths),
+            Screen::Ready { .. } => match paths.as_slice() {
+                [one] => {
+                    if self.shown_sides().is_some() {
+                        self.dropped = Some(one.clone());
+                    } else {
+                        self.message =
+                            Some("Drop two files or folders to compare them".to_string());
+                    }
+                }
+                _ => {
+                    let sides = paths.iter().take(3).map(Locator::disk).collect();
+                    self.request(
+                        Request {
+                            sides,
+                            output: None,
+                            over_folders: false,
+                        },
+                        ctx,
+                    );
+                }
+            },
+        }
+    }
+
+    /// Darkens the window and says what a drop does while files are dragged over it.
+    fn paint_drop_hint(&self, ui: &Ui, window: egui::Rect) {
+        let count = ui.input(|i| i.raw.hovered_files.len());
+        if count == 0 {
+            return;
+        }
+        let text = match (&self.screen, count) {
+            (Screen::Start(_), _) => "Drop to fill the fields",
+            (_, 1) => "Drop to replace a side",
+            _ => "Drop to compare",
+        };
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("anydiff drop hint"),
+        ));
+        painter.rect_filled(window, 0.0, egui::Color32::from_black_alpha(140));
+        painter.text(
+            window.center(),
+            egui::Align2::CENTER_CENTER,
+            text,
+            egui::FontId::proportional(22.0),
+            egui::Color32::WHITE,
+        );
+    }
+
+    /// Asks for the file or folder that replaces one side.
+    fn change_side_dialog(&mut self, ctx: &egui::Context) {
+        let Some(change) = &mut self.change else {
+            return;
+        };
+        let (mut confirm, mut cancel) = (false, false);
+        let name = ["left", "right"][change.side];
+        egui::Modal::new(egui::Id::unique("anydiff change side")).show(ctx, |ui| {
+            ui.set_width(560.0);
+            ui.strong(format!("Compare another {name} side"));
+            ui.weak("A path on disk, or PATH@REV for a Git revision.");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                confirm |= crate::start::locator_field(ui, "change side", &mut change.text);
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                confirm |= ui.button("Replace").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+            cancel |= ui.input(|i| i.key_pressed(Key::Escape));
+        });
+        if confirm && !change.text.trim().is_empty() {
+            let side = change.side;
+            let locator = crate::start::parse_locator(&change.text);
+            self.change = None;
+            self.replace_side(side, locator, ctx);
+        } else if cancel {
+            self.change = None;
+        }
+    }
+
+    /// Asks which side a dropped file replaces.
+    fn dropped_file_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = &self.dropped else {
+            return;
+        };
+        let mut choice = None;
+        let mut cancel = false;
+        egui::Modal::new(egui::Id::unique("anydiff dropped file")).show(ctx, |ui| {
+            ui.strong("Compare the dropped file");
+            ui.label(path.display().to_string());
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if ui.button("Replace the left side").clicked() {
+                    choice = Some(0);
+                }
+                if ui.button("Replace the right side").clicked() {
+                    choice = Some(1);
+                }
+                cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+            });
+        });
+        if let Some(side) = choice {
+            let locator = Locator::disk(path.clone());
+            self.dropped = None;
+            self.replace_side(side, locator, ctx);
+        } else if cancel {
+            self.dropped = None;
+        }
+    }
+
     /// Draws the title bar, which replaces the bar of the system: the logo, the way back to
-    /// the folders, the title, the theme button and the window buttons.
-    /// Returns true if the back button was clicked.
-    fn title_bar(&mut self, ui: &mut Ui) -> bool {
+    /// the folders, the title, the buttons for a new comparison, the swap and the theme,
+    /// and the window buttons.
+    fn title_bar(&mut self, ui: &mut Ui) -> TitleAction {
         use egui_phosphor::regular as icon;
-        let mut back = false;
+        let mut action = TitleAction::None;
         let logo = window::logo(ui.ctx(), &mut self.logo);
+        // A window that a merge tool waits for stays on its merge.
+        let free = self.merge_outcome.is_none();
+        let can_swap = free && self.loading.is_none() && self.shown_sides().is_some();
+        let on_start = !free || matches!(self.screen, Screen::Start(_));
         egui::Panel::top("anydiff title bar")
             .exact_size(window::TITLE_BAR_HEIGHT)
             .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
@@ -285,6 +713,22 @@ impl App {
                     {
                         ui.ctx().set_theme(theme::next(preference));
                     }
+                    if !on_start
+                        && ui
+                            .button(icon::PLUS)
+                            .on_hover_text("New comparison")
+                            .clicked()
+                    {
+                        action = TitleAction::Start;
+                    }
+                    if can_swap
+                        && ui
+                            .button(icon::ARROWS_LEFT_RIGHT)
+                            .on_hover_text("Swap the left and right sides")
+                            .clicked()
+                    {
+                        action = TitleAction::Swap;
+                    }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add_space(10.0);
                         if let Some(logo) = &logo {
@@ -297,13 +741,16 @@ impl App {
                                 folders: Some(folders),
                                 file: Some(view),
                             } => {
-                                back = ui
+                                if ui
                                     .button(format!("{}  Folders", icon::ARROW_LEFT))
                                     .on_hover_text(format!(
                                         "Back to the folder comparison (Esc)\n{}",
                                         folders.view.title()
                                     ))
-                                    .clicked();
+                                    .clicked()
+                                {
+                                    action = TitleAction::Back;
+                                }
                                 egui::RichText::new(view.title()).strong()
                             }
                             Screen::Ready {
@@ -320,11 +767,11 @@ impl App {
                     });
                 });
             });
-        back
+        action
     }
 
     fn ask_about_unsaved_edits(&mut self, ctx: &egui::Context) {
-        let Some(pending) = self.pending else {
+        let Some(pending) = self.pending.clone() else {
             return;
         };
         let Screen::Ready {
@@ -375,15 +822,35 @@ impl App {
                     if let Screen::Ready { file, .. } = &mut self.screen {
                         *file = None;
                     }
+                    self.file_sides = None;
                 }
                 Pending::Close => {
                     self.closing = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+                Pending::Start => self.go_to_start(ctx),
+                Pending::Open(request) => self.open(request, ctx),
             }
         } else if cancel || save {
             self.pending = None;
         }
+    }
+}
+
+/// What a click in the title bar asks for.
+enum TitleAction {
+    None,
+    Back,
+    Swap,
+    Start,
+}
+
+/// The title of the window for the sides of a comparison.
+fn window_title(sides: &[Locator]) -> String {
+    match sides {
+        [left, base, right] => format!("{left}  +  {right}  from  {base}  - anydiff"),
+        [left, right] => format!("{left}  vs  {right}  - anydiff"),
+        _ => "anydiff".to_string(),
     }
 }
 
@@ -393,7 +860,7 @@ impl eframe::App for App {
     }
 }
 
-fn screen_for(loaded: Loaded, options: DiffOptions) -> Screen {
+fn screen_for(loaded: Loaded, options: DiffOptions, mode: ViewMode) -> Screen {
     match loaded {
         Loaded::Merge(input) => {
             let MergeInput {
@@ -409,10 +876,14 @@ fn screen_for(loaded: Loaded, options: DiffOptions) -> Screen {
                 ))),
             }
         }
-        Loaded::Files(left, right) => Screen::Ready {
-            folders: None,
-            file: Some(Box::new(FileView::new(left, right).with_options(options))),
-        },
+        Loaded::Files(left, right) => {
+            let mut view = FileView::new(left, right).with_options(options);
+            view.mode = mode;
+            Screen::Ready {
+                folders: None,
+                file: Some(Box::new(view)),
+            }
+        }
         Loaded::Folders(input) => {
             let FolderInput {
                 left,
@@ -458,17 +929,30 @@ fn load(left: &Locator, right: &Locator) -> Result<Loaded, String> {
 }
 
 /// Reads the three files of a merge and merges their texts.
+/// Without `output` the result is saved to the base, which must be a file on disk.
 fn load_merge(
     sides: &[Locator; 3],
-    output: PathBuf,
+    output: Option<PathBuf>,
     options: &DiffOptions,
 ) -> Result<Loaded, String> {
     let mut inputs = Vec::with_capacity(3);
     let mut texts = Vec::with_capacity(3);
-    for locator in sides {
+    let mut output = output;
+    for (index, locator) in sides.iter().enumerate() {
         let source = Source::open(locator).map_err(|e| e.to_string())?;
         if source.kind() == NodeKind::Dir {
             return Err(format!("{locator} is a folder: a merge needs three files"));
+        }
+        if index == 1 && output.is_none() {
+            match source.disk_path().filter(|_| source.is_writable()) {
+                Some(path) => output = Some(path.to_path_buf()),
+                None => {
+                    return Err(format!(
+                        "{locator} is not a file on disk that can be written: \
+                         the result of the merge is saved to the base"
+                    ));
+                }
+            }
         }
         let input = file_input(&source)?;
         match &input.content {
@@ -484,6 +968,7 @@ fn load_merge(
         inputs.next().expect("three inputs"),
         inputs.next().expect("three inputs"),
     );
+    let output = output.expect("an output file");
     let result = FileInput {
         label: output.display().to_string(),
         path: output.clone(),
@@ -544,8 +1029,12 @@ fn equal_folder_files(folders: &Folders, index: usize) -> Result<Vec<Entry>, Str
     Ok(files)
 }
 
-/// Reads both files of a pair of the folder view.
-fn open_pair(folders: &Folders, index: usize, options: DiffOptions) -> Result<FileView, String> {
+/// Reads both files of a pair of the folder view. Returns the view and the locators of the files.
+fn open_pair(
+    folders: &Folders,
+    index: usize,
+    options: DiffOptions,
+) -> Result<(FileView, [Locator; 2]), String> {
     let pair = &folders.view.comparison.pairs[index];
     let input = |source: &Source, entry: &Option<Entry>, other: &Option<Entry>| {
         let path = entry
@@ -566,28 +1055,42 @@ fn open_pair(folders: &Folders, index: usize, options: DiffOptions) -> Result<Fi
             .disk_path()
             .filter(|_| source.is_writable())
             .map(|root| root.join(path));
-        Ok::<_, String>(FileInput {
-            label: locator.to_string(),
-            path: locator.path,
-            revision: revision(source),
-            content,
-            disk_path,
-        })
+        Ok::<_, String>((
+            FileInput {
+                label: locator.to_string(),
+                path: locator.path.clone(),
+                revision: revision(source),
+                content,
+                disk_path,
+            },
+            locator,
+        ))
     };
-    Ok(FileView::new(
-        input(&folders.left, &pair.left, &pair.right)?,
-        input(&folders.right, &pair.right, &pair.left)?,
-    )
-    .with_options(options))
+    let (left, left_locator) = input(&folders.left, &pair.left, &pair.right)?;
+    let (right, right_locator) = input(&folders.right, &pair.right, &pair.left)?;
+    Ok((
+        FileView::new(left, right).with_options(options),
+        [left_locator, right_locator],
+    ))
 }
 
 /// Opens the window and blocks until it is closed.
-pub fn run(left: Locator, right: Locator, options: DiffOptions) -> Result<(), String> {
-    let title = format!("{left}  vs  {right}  - anydiff");
+/// With two sides the window compares them, without sides it shows the start screen.
+pub fn run(sides: Option<[Locator; 2]>, options: DiffOptions) -> Result<(), String> {
+    let title = match &sides {
+        Some(sides) => window_title(sides),
+        None => "anydiff".to_string(),
+    };
     eframe::run_native(
         "anydiff",
         native_options(title),
-        Box::new(move |cc| Ok(Box::new(App::new(left, right, options, &cc.egui_ctx)))),
+        Box::new(move |cc| {
+            let app = match sides {
+                Some([left, right]) => App::new(left, right, options, &cc.egui_ctx),
+                None => App::start().with_options(options),
+            };
+            Ok(Box::new(app.with_recents(Recents::of_user())))
+        }),
     )
     .map_err(|e| e.to_string())
 }

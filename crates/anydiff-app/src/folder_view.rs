@@ -79,6 +79,9 @@ pub struct FolderView {
     pub open_request: Option<usize>,
     /// An equal folder the user asked to expand. The app lists its files and calls `expand_equal_folder`.
     pub expand_request: Option<usize>,
+    /// A side whose folder the user asked to replace: 0 for the left, 1 for the right.
+    /// The app takes it.
+    pub change_request: Option<usize>,
 }
 
 impl FolderView {
@@ -102,6 +105,7 @@ impl FolderView {
             selected: None,
             open_request: None,
             expand_request: None,
+            change_request: None,
         };
         view.rebuild_rows();
         view
@@ -343,19 +347,36 @@ impl FolderView {
         }
     }
 
-    /// The names of the two folders above the columns.
-    fn column_headers(&self, ui: &mut Ui, row_height: f32) {
+    /// The names of the two folders above the columns, each with a button that replaces it.
+    fn column_headers(&mut self, ui: &mut Ui, row_height: f32) {
+        use egui_phosphor::regular as icon;
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::hover());
         let (left, _, right) = columns(rect);
-        let painter = ui.painter();
-        painter.rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
+        ui.painter()
+            .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
         let font = egui::TextStyle::Body.resolve(ui.style());
         let color = ui.visuals().strong_text_color();
-        for (column, text) in [(left, &self.left_label), (right, &self.right_label)] {
+        let button = row_height;
+        for (side, column) in [left, right].into_iter().enumerate() {
+            let text = [&self.left_label, &self.right_label][side];
+            let target = egui::Rect::from_min_size(
+                pos2(column.left() + 2.0, column.top()),
+                vec2(button, row_height),
+            );
+            let response = ui
+                .put(target, egui::Button::new(icon::FOLDER_OPEN).frame(false))
+                .on_hover_text(format!(
+                    "Compare another folder as the {} side",
+                    ["left", "right"][side]
+                ));
+            if response.clicked() {
+                self.change_request = Some(side);
+            }
+            let painter = ui.painter();
             let galley = painter.layout_no_wrap(text.clone(), font.clone(), color);
             let pos = pos2(
-                column.left() + 8.0,
+                target.right() + 2.0,
                 column.center().y - galley.size().y / 2.0,
             );
             painter.with_clip_rect(column).galley(pos, galley, color);

@@ -14,12 +14,14 @@ use clap::{Parser, ValueEnum};
 use serde_json::json;
 
 const USAGE: &str = "\
-anydiff [OPTIONS] LEFT RIGHT
+anydiff [OPTIONS]
+       anydiff [OPTIONS] LEFT RIGHT
        anydiff [OPTIONS] LEFT BASE RIGHT [--output FILE]
        anydiff --history [OPTIONS] PATH";
 
 const AFTER_HELP: &str = "\
 Without --print, --json or --history, anydiff opens a window and returns at once.
+Without files the window starts with a screen that chooses them.
 
 With three files, anydiff merges the changes from BASE to LEFT and from BASE to RIGHT.
 The window saves the result to --output, or to BASE if it is a file on disk. With --wait the
@@ -37,7 +39,7 @@ Exit codes with --print and --json: 0 if equal, 1 if different, 2 on error.";
 struct Cli {
     /// Left file or folder, or the file or folder for --history
     #[arg(value_name = "LEFT")]
-    left: String,
+    left: Option<String>,
     /// Right file or folder, or the base of a merge when a third file follows
     #[arg(value_name = "RIGHT")]
     second: Option<String>,
@@ -144,15 +146,29 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    let Some(left) = cli.left.as_deref() else {
+        if cli.history {
+            bail!("--history takes one file or folder");
+        }
+        if cli.print || cli.json || cli.output.is_some() {
+            bail!("give two files or folders to compare");
+        }
+        if cli.wait {
+            anydiff_app::run(None, cli.diff_options()).map_err(anyhow::Error::msg)?;
+        } else {
+            open_window()?;
+        }
+        return Ok(ExitCode::SUCCESS);
+    };
     if cli.history {
         if cli.second.is_some() {
             bail!("--history takes one file or folder");
         }
-        history(&cli)?;
+        history(&cli, left)?;
         return Ok(ExitCode::SUCCESS);
     }
     if let (Some(base), Some(right)) = (cli.second.as_deref(), cli.third.as_deref()) {
-        return merge(&cli, base, right);
+        return merge(&cli, left, base, right);
     }
     if cli.output.is_some() {
         bail!("--output is for a merge of three files");
@@ -160,7 +176,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     let Some(right) = cli.second.as_deref() else {
         bail!("give two files or folders to compare, or one with --history");
     };
-    let (left, right) = (open(&cli.left)?, open(right)?);
+    let (left, right) = (open(left)?, open(right)?);
     let is_dir = |s: &Source| s.kind() == NodeKind::Dir;
     if is_dir(&left) != is_dir(&right) {
         bail!(
@@ -173,8 +189,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if !cli.print && !cli.json {
         if cli.wait {
             anydiff_app::run(
-                left.locator().clone(),
-                right.locator().clone(),
+                Some([left.locator().clone(), right.locator().clone()]),
                 cli.diff_options(),
             )
             .map_err(anyhow::Error::msg)?;
@@ -193,11 +208,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 /// Merges the changes from `base` to the left file and to `right`.
-fn merge(cli: &Cli, base: &str, right: &str) -> Result<ExitCode> {
+fn merge(cli: &Cli, left: &str, base: &str, right: &str) -> Result<ExitCode> {
     if cli.json {
         bail!("--json is not available for a merge");
     }
-    let sources = [open(&cli.left)?, open(base)?, open(right)?];
+    let sources = [open(left)?, open(base)?, open(right)?];
     if let Some(folder) = sources.iter().find(|s| s.kind() == NodeKind::Dir) {
         bail!(
             "{} is a folder: a merge needs three files",
@@ -258,9 +273,9 @@ fn open(text: &str) -> Result<Source> {
     Ok(Source::open(&Locator::parse(text))?)
 }
 
-/// Prints the history of the left locator.
-fn history(cli: &Cli) -> Result<()> {
-    let source = open(&cli.left)?;
+/// Prints the history of a locator.
+fn history(cli: &Cli, path: &str) -> Result<()> {
+    let source = open(path)?;
     let options = HistoryOptions {
         max_entries: cli.max_count,
         follow: !cli.no_follow,

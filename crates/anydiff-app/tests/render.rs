@@ -3,6 +3,7 @@ use std::time::Duration;
 use anydiff_app::{App, FileInput, Loaded};
 use anydiff_core::content::decode;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 
 const LEFT: &str = r#"use std::io;
 
@@ -289,7 +290,6 @@ fn edit_save_undo_and_find() {
 fn unsaved_edits_ask_before_going_back() {
     use anydiff_core::{CompareOptions, Locator, Source, compare::compare};
     use egui::{Event, Key};
-    use egui_kittest::kittest::Queryable;
 
     let repo = anydiff_testutil::TestRepo::new();
     repo.write("a.txt", "one\ntwo\n");
@@ -553,4 +553,254 @@ fn merge_window() {
             .unwrap()
             .contains("println!(\"a = {}\", a);")
     );
+}
+
+/// Runs frames until the comparison that is loading is shown.
+fn wait_until_loaded(harness: &mut Harness<'_, App>) {
+    for _ in 0..250 {
+        harness.step();
+        if !harness.state().is_loading() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!harness.state().is_loading(), "the comparison did not load");
+    harness.run();
+}
+
+fn start_harness(app: App, size: [f32; 2]) -> Harness<'static, App> {
+    let mut harness = Harness::builder()
+        .with_size(size)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    harness.run();
+    harness
+}
+
+/// The labels of the file view, as `left  vs  right`.
+fn labels(harness: &mut Harness<'_, App>) -> String {
+    harness
+        .state_mut()
+        .file_view()
+        .expect("a file view")
+        .labels()
+}
+
+#[test]
+fn start_screen_opens_swaps_and_changes_sides() {
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("old.txt", "one\ntwo\n")
+        .write("new.txt", "one\nTWO\n")
+        .write("other.txt", "three\n");
+    let (old, new, other) = (
+        repo.path().join("old.txt"),
+        repo.path().join("new.txt"),
+        repo.path().join("other.txt"),
+    );
+    let mut recents = anydiff_app::Recents::default();
+    recents.add(&[
+        anydiff_core::Locator::disk(repo.path().join("src")),
+        anydiff_core::Locator::at_rev(repo.path().join("src"), "HEAD~1"),
+    ]);
+    let mut harness = start_harness(App::start().with_recents(recents), [1000.0, 520.0]);
+    let start = harness
+        .state_mut()
+        .start_screen()
+        .expect("the start screen");
+    start.left = old.display().to_string();
+    start.right = new.display().to_string();
+    harness.run();
+    save(&mut harness, "start");
+
+    harness
+        .get_by_label(&format!("{}  Compare", icon::ARROWS_LEFT_RIGHT))
+        .click();
+    wait_until_loaded(&mut harness);
+    let (old, new, other) = (
+        old.display().to_string(),
+        new.display().to_string(),
+        other.display().to_string(),
+    );
+    assert_eq!(labels(&mut harness), format!("{old}  vs  {new}"));
+    assert_eq!(harness.state().recents().len(), 2);
+    assert_eq!(harness.state().recents()[0], [old.clone(), new.clone()]);
+
+    harness.get_by_label(icon::ARROWS_LEFT_RIGHT).click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(labels(&mut harness), format!("{new}  vs  {old}"));
+
+    // Replace the right side through the dialog of its header.
+    harness
+        .get_all_by_label(icon::FOLDER_OPEN)
+        .nth(1)
+        .unwrap()
+        .click();
+    harness.run();
+    let field = harness.get_by_role(egui::accesskit::Role::TextInput);
+    field.click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text(&other);
+    harness.run();
+    save(&mut harness, "change_side");
+    harness.get_by_label("Replace").click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(labels(&mut harness), format!("{new}  vs  {other}"));
+    assert!(harness.state().message().is_none());
+
+    // A file that does not exist leaves the comparison as it is, with the error.
+    harness
+        .get_all_by_label(icon::FOLDER_OPEN)
+        .next()
+        .unwrap()
+        .click();
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .click();
+    harness.run();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text(&format!("{old}.missing"));
+    harness.run();
+    harness.get_by_label("Replace").click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(labels(&mut harness), format!("{new}  vs  {other}"));
+    assert!(harness.state().message().is_some());
+
+    // The plus button goes back to the start screen with the sides of the comparison.
+    harness.get_by_label(icon::PLUS).click();
+    harness.run();
+    let start = harness
+        .state_mut()
+        .start_screen()
+        .expect("the start screen");
+    assert_eq!(start.sides(), [new, other]);
+}
+
+#[derive(Debug)]
+struct Dropped(std::path::PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+fn drop_files(harness: &mut Harness<'_, App>, paths: &[std::path::PathBuf]) {
+    harness.input_mut().dropped_files = paths
+        .iter()
+        .map(|p| std::sync::Arc::new(Dropped(p.clone())) as _)
+        .collect();
+    harness.step();
+    harness.input_mut().dropped_files.clear();
+    harness.run();
+}
+
+#[test]
+fn dropped_files_fill_the_start_screen_and_replace_a_side() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a.txt", "a\n")
+        .write("b.txt", "b\n")
+        .write("c.txt", "c\n");
+    let path = |name: &str| repo.path().join(name);
+    let mut harness = start_harness(App::start(), [900.0, 400.0]);
+    drop_files(&mut harness, &[path("a.txt")]);
+    drop_files(&mut harness, &[path("b.txt")]);
+    let start = harness.state_mut().start_screen().unwrap();
+    let text = |name: &str| path(name).display().to_string();
+    assert_eq!(start.sides(), [text("a.txt"), text("b.txt")]);
+
+    // Two files dropped on a comparison open a new one.
+    harness.state_mut().start_screen().unwrap().left = text("c.txt");
+    harness.get_by_label("Three-way merge").click();
+    harness.run();
+    harness.get_by_label("Three-way merge").click();
+    harness.run();
+    drop_files(&mut harness, &[path("a.txt"), path("b.txt")]);
+    harness
+        .get_by_label(&format!(
+            "{}  Compare",
+            egui_phosphor::regular::ARROWS_LEFT_RIGHT
+        ))
+        .click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        labels(&mut harness),
+        format!("{}  vs  {}", text("a.txt"), text("b.txt"))
+    );
+
+    // One file asks which side it replaces.
+    drop_files(&mut harness, &[path("c.txt")]);
+    harness.get_by_label("Replace the left side").click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        labels(&mut harness),
+        format!("{}  vs  {}", text("c.txt"), text("b.txt"))
+    );
+    drop_files(&mut harness, &[path("a.txt"), path("c.txt")]);
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        labels(&mut harness),
+        format!("{}  vs  {}", text("a.txt"), text("c.txt"))
+    );
+}
+
+#[test]
+fn start_screen_shows_errors_and_merges() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("base.txt", "one\ntwo\nthree\n")
+        .write("left.txt", "ONE\ntwo\nthree\n")
+        .write("right.txt", "one\ntwo\nTHREE\n");
+    let text = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [900.0, 400.0]);
+    let start = harness.state_mut().start_screen().unwrap();
+    start.left = text("left.txt");
+    start.right = text("missing.txt");
+    harness.run();
+    let compare = format!("{}  Compare", egui_phosphor::regular::ARROWS_LEFT_RIGHT);
+    harness.get_by_label(&compare).click();
+    wait_until_loaded(&mut harness);
+    let start = harness
+        .state_mut()
+        .start_screen()
+        .expect("still the start screen");
+    assert!(start.error.is_some());
+    // A folder and a file cannot be compared.
+    start.right = repo.path().display().to_string();
+    harness.run();
+    harness.get_by_label(&compare).click();
+    wait_until_loaded(&mut harness);
+    let start = harness.state_mut().start_screen().unwrap();
+    assert!(
+        start
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("a folder and a file")
+    );
+
+    start.merge = true;
+    start.base = text("base.txt");
+    start.right = text("right.txt");
+    harness.run();
+    harness
+        .get_by_label(&format!(
+            "{}  Merge",
+            egui_phosphor::regular::ARROWS_LEFT_RIGHT
+        ))
+        .click();
+    wait_until_loaded(&mut harness);
+    let view = harness.state_mut().file_view().expect("the merge");
+    assert!(view.is_merge());
+    assert_eq!(view.conflicts(), 0);
+    assert_eq!(view.result_text(), "ONE\ntwo\nTHREE\n");
 }

@@ -5,6 +5,7 @@ Compare files and folders on disk and in Git revisions, across branches, commits
 ## Usage
 
 ```
+anydiff
 anydiff [OPTIONS] LEFT RIGHT
 anydiff [OPTIONS] LEFT BASE RIGHT [--output FILE]
 anydiff --history [OPTIONS] PATH
@@ -12,6 +13,7 @@ anydiff --history [OPTIONS] PATH
 
 | Command | Result |
 | --- | --- |
+| `anydiff` | Opens a window that chooses what to compare |
 | `anydiff A B` | Opens a window that compares two files or two folders, and returns at once |
 | `anydiff --wait A B` | Opens the window and returns when it is closed |
 | `anydiff --print A B` | Prints a unified diff of two files, or the list of files that differ between two folders |
@@ -108,6 +110,15 @@ git config --global mergetool.anydiff.trustExitCode true
 ## Window
 
 The window shows two files side by side, or the tree of two folders. It uses the fonts of the system. The button at the top right switches between the system theme, light and dark.
+
+Choosing what to compare:
+
+- Without files the window starts with fields for the left and right side. Each field takes a path or `PATH@REV`, or a file or folder chosen with the buttons next to it. With "Three-way merge" a Base field appears, and the result is saved to the base file.
+- The start screen lists the last 12 comparisons. Click one to open it again. The list is kept in `recent.txt` in the `anydiff` folder of the data folder of the user: `%APPDATA%` on Windows, `~/Library/Application Support` on macOS and `~/.local/share` on Linux.
+- The `+` button of the title bar goes back to the start screen with the sides of the comparison shown. The button with two arrows swaps the left and right sides.
+- The folder button in the header of a side replaces that side with another file or folder. A side that does not open leaves the comparison as it is and shows the error.
+- Files dropped on the start screen fill the fields. Two files or folders dropped on a comparison open a new comparison of them. One file asks which side it replaces.
+- On Linux the buttons that choose a file use the file dialog of the desktop through `xdg-desktop-portal`. Without it they do nothing, and the path can be typed.
 
 Files:
 

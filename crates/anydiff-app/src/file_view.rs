@@ -224,6 +224,9 @@ pub struct FileView {
     find: Option<FindBar>,
     dialog: Option<Dialog>,
     pub message: Option<String>,
+    /// A side whose file the user asked to replace: 0 for the left, 1 for the right.
+    /// The app takes it.
+    pub change_request: Option<usize>,
     /// Pane and position of the cursor in the last frame, and when it got there.
     /// The cursor is shown without blinking for a moment after it moves.
     cursor_seen: (usize, usize, f64),
@@ -313,8 +316,14 @@ impl FileView {
             find: None,
             dialog: None,
             message: None,
+            change_request: None,
             cursor_seen: (active, 0, 0.0),
         }
+    }
+
+    /// The comparison options.
+    pub fn options(&self) -> DiffOptions {
+        self.options
     }
 
     /// Sets the comparison options and compares again.
@@ -1255,7 +1264,9 @@ impl FileView {
                     .max_rect(header.shrink2(vec2(8.0, 0.0)))
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
-            self.header(&mut header_ui, side);
+            if self.header(&mut header_ui, side) {
+                self.change_request = Some(side);
+            }
             let focused = response.has_focus() && self.active == side;
             self.draw_pane(
                 ui,
@@ -1304,10 +1315,12 @@ impl FileView {
     }
 
     /// File name, folder, revision and state of one side, laid out right to left.
-    fn header(&self, ui: &mut Ui, side: usize) {
+    /// Returns true if the button that replaces the file of a comparison was clicked.
+    fn header(&self, ui: &mut Ui, side: usize) -> bool {
         use egui::RichText;
         use egui_phosphor::regular as icon;
         let pane = &self.panes[side];
+        let mut change = false;
         ui.weak(RichText::new(pane.info()).small());
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let (state, tip) = if pane.note.is_some() {
@@ -1329,6 +1342,14 @@ impl FileView {
                 .map_or_else(|| pane.label.clone(), |n| n.to_string_lossy().into_owned());
             ui.label(RichText::new(name).strong())
                 .on_hover_text(&pane.label);
+            change = self.merge.is_none()
+                && ui
+                    .add(egui::Button::new(icon::FOLDER_OPEN).frame(false))
+                    .on_hover_text(format!(
+                        "Compare another file as the {} side",
+                        ["left", "right"][side.min(1)]
+                    ))
+                    .clicked();
             if pane.is_dirty() {
                 ui.label(RichText::new(icon::CIRCLE).color(ui.visuals().warn_fg_color))
                     .on_hover_text("Unsaved edits");
@@ -1352,6 +1373,7 @@ impl FileView {
                 .on_hover_text(&pane.label);
             }
         });
+        change
     }
 
     /// Byte under a point of a pane, as a position in the editor text.
