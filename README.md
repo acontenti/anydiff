@@ -170,6 +170,7 @@ Folders:
 - The filter field at the right of the toolbar, or Ctrl+F, shows only the files whose path contains its text, or whose name or path matches a pattern with `*` and `?`, such as `*.rs`. Patterns separated by spaces add up. Letter case does not count, and a moved file matches also by its old path. Esc clears the filter.
 - A folder with the same Git tree id on both sides is one row with its number of files. Click it, or select it and press Right or Enter, to list its files.
 - Double-click a file, or select it with the arrow keys and press Enter, to compare it. Esc goes back to the tree.
+- F5, or the button with a round arrow, compares the folders again, with the same filters, collapsed folders and selection.
 
 ## Install
 

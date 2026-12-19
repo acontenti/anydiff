@@ -1087,3 +1087,41 @@ fn folder_name_filter() {
         6
     );
 }
+
+#[test]
+fn f5_compares_the_folders_again_and_keeps_the_filter() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/one.rs", "1\n")
+        .write("a/two.rs", "2\n")
+        .write("a/notes.md", "n\n")
+        .write("b/one.rs", "1\n")
+        .write("b/two.rs", "2\n")
+        .write("b/notes.md", "N\n");
+    let dir = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [900.0, 300.0]);
+    open_from_start(&mut harness, &dir("a"), &dir("b"));
+    harness
+        .state_mut()
+        .folder_view()
+        .unwrap()
+        .set_name_filter("*.rs");
+    harness.run();
+    assert!(
+        harness
+            .state_mut()
+            .folder_view()
+            .unwrap()
+            .visible_paths()
+            .is_empty()
+    );
+
+    repo.write("b/two.rs", "two\n");
+    harness.key_press(egui::Key::F5);
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().visible_paths(),
+        ["two.rs"]
+    );
+    // A refresh is not a new recent comparison.
+    assert_eq!(harness.state().recents().len(), 1);
+}

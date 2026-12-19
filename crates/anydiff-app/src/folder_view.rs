@@ -138,6 +138,8 @@ pub struct FolderView {
     /// A side whose folder the user asked to replace: 0 for the left, 1 for the right.
     /// The app takes it.
     pub change_request: Option<usize>,
+    /// The user asked to compare the folders again, with F5. The app takes it.
+    pub refresh_request: bool,
 }
 
 impl FolderView {
@@ -165,6 +167,7 @@ impl FolderView {
             open_request: None,
             expand_request: None,
             change_request: None,
+            refresh_request: false,
         };
         view.rebuild_rows();
         view
@@ -192,6 +195,25 @@ impl FolderView {
     pub fn set_filters(&mut self, filters: Filters) {
         self.filters = filters;
         self.rebuild_rows();
+    }
+
+    /// Takes the filters, the collapsed folders and the selected row of the view of an earlier
+    /// comparison of the same folders.
+    pub fn adopt_state(&mut self, old: &FolderView) {
+        self.filters = old.filters;
+        self.name_text = old.name_text.clone();
+        self.name_filter = old.name_filter.clone();
+        self.collapsed = old.collapsed.clone();
+        self.rebuild_rows();
+        let selected = old
+            .selected
+            .and_then(|s| old.rows.get(s))
+            .map(|row| old.row_label(row));
+        self.selected = selected.and_then(|label| {
+            self.rows
+                .iter()
+                .position(|row| self.row_label(row) == label)
+        });
     }
 
     /// Shows only the files whose path matches the patterns of `text`, as [`NameFilter`] reads them.
@@ -728,6 +750,13 @@ impl FolderView {
             }
             ui.separator();
             if ui
+                .button(egui_phosphor::regular::ARROW_CLOCKWISE)
+                .on_hover_text("Compare again (F5)")
+                .clicked()
+            {
+                self.refresh_request = true;
+            }
+            if ui
                 .button(egui_phosphor::regular::ARROWS_OUT_LINE_VERTICAL)
                 .on_hover_text("Expand all folders")
                 .clicked()
@@ -791,6 +820,9 @@ impl FolderView {
     fn handle_keys(&mut self, ui: &Ui) {
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
             self.focus_filter = true;
+        }
+        if ui.input(|i| i.key_pressed(Key::F5)) {
+            self.refresh_request = true;
         }
         // The keys belong to a text field that has the focus, such as the filter.
         if self.rows.is_empty() || ui.ctx().egui_wants_keyboard_input() {

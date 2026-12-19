@@ -74,6 +74,8 @@ struct Request {
     /// Texts that replace the files of the left and right side, as pasted text.
     /// The locator of such a side only names it.
     texts: Texts,
+    /// Compare the folders on the screen again, keeping the state of their view.
+    refresh: bool,
 }
 
 /// Pasted texts of the left and right side of a file comparison.
@@ -183,6 +185,7 @@ impl App {
                 missing_ok: false,
                 remember: true,
                 texts: Texts::default(),
+                refresh: false,
             },
             ctx,
         );
@@ -206,6 +209,7 @@ impl App {
                 missing_ok: false,
                 remember: true,
                 texts: Texts::default(),
+                refresh: false,
             },
             ctx,
         );
@@ -370,6 +374,29 @@ impl App {
             }
         };
         self.message = None;
+        if request.refresh
+            && let Loaded::Folders(input) = loaded
+        {
+            if let Screen::Ready {
+                folders: Some(folders),
+                ..
+            } = &mut self.screen
+            {
+                let FolderInput {
+                    left,
+                    right,
+                    comparison,
+                } = *input;
+                let mut view = FolderView::new(
+                    left.locator().to_string(),
+                    right.locator().to_string(),
+                    comparison,
+                );
+                view.adopt_state(&folders.view);
+                **folders = Folders { view, left, right };
+            }
+            return;
+        }
         let over_folders = request.over_folders
             && matches!(loaded, Loaded::Files(..))
             && matches!(
@@ -461,6 +488,7 @@ impl App {
                     missing_ok: false,
                     remember: true,
                     texts: [right_text, left_text],
+                    refresh: false,
                 },
                 ctx,
             );
@@ -496,6 +524,7 @@ impl App {
                     missing_ok: false,
                     remember: true,
                     texts,
+                    refresh: false,
                 },
                 ctx,
             );
@@ -561,6 +590,7 @@ impl App {
         let mut open = None;
         let mut change = None;
         let mut go_back = false;
+        let mut refresh = false;
         let loading = self.loading.is_some();
         egui::CentralPanel::default().show(ui, |ui| {
             if loading {
@@ -588,6 +618,7 @@ impl App {
                     if let Some(folders) = folders {
                         folders.view.show(ui);
                         change = folders.view.change_request.take();
+                        refresh = std::mem::take(&mut folders.view.refresh_request);
                         if let Some(index) = folders.view.expand_request.take() {
                             match equal_folder_files(folders, index) {
                                 Ok(files) => folders.view.expand_equal_folder(index, files),
@@ -613,6 +644,21 @@ impl App {
         });
         if let Some(sides) = open {
             self.open_start_sides(&sides, &ctx);
+        }
+        if refresh && let [left, right] = self.sides.as_slice() {
+            let sides = vec![left.clone(), right.clone()];
+            self.open(
+                Request {
+                    sides,
+                    output: None,
+                    over_folders: false,
+                    missing_ok: false,
+                    remember: false,
+                    texts: Texts::default(),
+                    refresh: true,
+                },
+                &ctx,
+            );
         }
         if let Some(side) = change
             && let Some((sides, _)) = self.shown_sides()
@@ -671,6 +717,7 @@ impl App {
                             missing_ok: true,
                             remember: false,
                             texts: Texts::default(),
+                            refresh: false,
                         },
                         ctx,
                     );
@@ -744,6 +791,7 @@ impl App {
                 missing_ok: false,
                 remember: true,
                 texts: Texts::default(),
+                refresh: false,
             },
             ctx,
         );
@@ -783,6 +831,7 @@ impl App {
                             missing_ok: false,
                             remember: true,
                             texts: Texts::default(),
+                            refresh: false,
                         },
                         ctx,
                     );
