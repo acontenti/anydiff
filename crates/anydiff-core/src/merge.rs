@@ -1,0 +1,341 @@
+//! Three-way merge of texts, line by line, as `diff3` and Git do it.
+
+use std::ops::Range;
+
+use crate::diff::{DiffOptions, line_hunks, line_key, split_lines};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChunkKind {
+    /// The same lines on the three sides.
+    Equal,
+    /// Only the left side changed the base.
+    Left,
+    /// Only the right side changed the base.
+    Right,
+    /// Both sides made the same change.
+    Both,
+    /// Both sides changed the same lines, or lines next to each other, in different ways.
+    Conflict,
+}
+
+/// A run of lines that is equal on the three sides, or a change of one side or both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeChunk {
+    pub kind: ChunkKind,
+    pub left: Range<u32>,
+    pub base: Range<u32>,
+    pub right: Range<u32>,
+}
+
+/// The chunks of a merge and the text that applies every change that is not a conflict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Merge {
+    /// Every line of the three texts is in exactly one chunk, in order.
+    pub chunks: Vec<MergeChunk>,
+    /// The base with the changes of `Left`, `Right` and `Both` chunks.
+    /// A conflict keeps the lines of the base.
+    pub text: String,
+    /// Byte range of each chunk in `text`.
+    pub ranges: Vec<Range<usize>>,
+}
+
+impl Merge {
+    pub fn conflicts(&self) -> usize {
+        self.chunks
+            .iter()
+            .filter(|c| c.kind == ChunkKind::Conflict)
+            .count()
+    }
+}
+
+/// Merges the changes from `base` to `left` and from `base` to `right`.
+///
+/// Changes of the two sides that overlap or touch form one chunk. The chunk is a conflict
+/// unless both sides have the same lines there. `options` decide which lines are equal.
+pub fn merge(left: &str, base: &str, right: &str, options: &DiffOptions) -> Merge {
+    let (left_lines, base_lines, right_lines) =
+        (split_lines(left), split_lines(base), split_lines(right));
+    let to_left = line_hunks(&base_lines, &left_lines, options);
+    let to_right = line_hunks(&base_lines, &right_lines, options);
+
+    let mut chunks = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    // Base line where the next chunk starts, and how far each side is ahead of the base there.
+    let mut pos = 0u32;
+    let (mut left_shift, mut right_shift) = (0i64, 0i64);
+    let shifted = |line: u32, shift: i64| (i64::from(line) + shift) as u32;
+    loop {
+        let start = match (to_left.get(i), to_right.get(j)) {
+            (Some(a), Some(b)) => a.0.start.min(b.0.start),
+            (Some(a), None) => a.0.start,
+            (None, Some(b)) => b.0.start,
+            (None, None) => break,
+        };
+        if start > pos {
+            chunks.push(MergeChunk {
+                kind: ChunkKind::Equal,
+                left: shifted(pos, left_shift)..shifted(start, left_shift),
+                base: pos..start,
+                right: shifted(pos, right_shift)..shifted(start, right_shift),
+            });
+        }
+        // Take every hunk of either side that overlaps or touches the region.
+        let (first_left, first_right) = (i, j);
+        let mut end = start;
+        loop {
+            let mut grew = false;
+            while let Some(hunk) = to_left.get(i).filter(|h| h.0.start <= end) {
+                end = end.max(hunk.0.end);
+                i += 1;
+                grew = true;
+            }
+            while let Some(hunk) = to_right.get(j).filter(|h| h.0.start <= end) {
+                end = end.max(hunk.0.end);
+                j += 1;
+                grew = true;
+            }
+            if !grew {
+                break;
+            }
+        }
+        let side =
+            |hunks: &[(Range<u32>, Range<u32>)], shift: i64| match (hunks.first(), hunks.last()) {
+                (Some(first), Some(last)) => {
+                    (first.1.start - (first.0.start - start))..(last.1.end + (end - last.0.end))
+                }
+                _ => shifted(start, shift)..shifted(end, shift),
+            };
+        let left_range = side(&to_left[first_left..i], left_shift);
+        let right_range = side(&to_right[first_right..j], right_shift);
+        let kind = match (i > first_left, j > first_right) {
+            (true, false) => ChunkKind::Left,
+            (false, true) => ChunkKind::Right,
+            _ => {
+                let lines = |lines: &[&str], range: &Range<u32>| {
+                    lines[range.start as usize..range.end as usize]
+                        .iter()
+                        .map(|line| line_key(line, options).into_owned())
+                        .collect::<Vec<_>>()
+                };
+                if lines(&left_lines, &left_range) == lines(&right_lines, &right_range) {
+                    ChunkKind::Both
+                } else {
+                    ChunkKind::Conflict
+                }
+            }
+        };
+        left_shift = i64::from(left_range.end) - i64::from(end);
+        right_shift = i64::from(right_range.end) - i64::from(end);
+        chunks.push(MergeChunk {
+            kind,
+            left: left_range,
+            base: start..end,
+            right: right_range,
+        });
+        pos = end;
+    }
+    let base_len = base_lines.len() as u32;
+    if pos < base_len || chunks.is_empty() {
+        chunks.push(MergeChunk {
+            kind: ChunkKind::Equal,
+            left: shifted(pos, left_shift)..left_lines.len() as u32,
+            base: pos..base_len,
+            right: shifted(pos, right_shift)..right_lines.len() as u32,
+        });
+    }
+
+    let mut text = String::with_capacity(base.len().max(left.len()).max(right.len()));
+    let mut ranges = Vec::with_capacity(chunks.len());
+    for chunk in &chunks {
+        let (lines, range) = match chunk.kind {
+            ChunkKind::Equal | ChunkKind::Conflict => (&base_lines, &chunk.base),
+            ChunkKind::Left | ChunkKind::Both => (&left_lines, &chunk.left),
+            ChunkKind::Right => (&right_lines, &chunk.right),
+        };
+        let start = text.len();
+        for line in &lines[range.start as usize..range.end as usize] {
+            text.push_str(line);
+        }
+        ranges.push(start..text.len());
+    }
+    Merge {
+        chunks,
+        text,
+        ranges,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn merged(left: &str, base: &str, right: &str) -> Merge {
+        merge(left, base, right, &DiffOptions::default())
+    }
+
+    fn kinds(merge: &Merge) -> Vec<ChunkKind> {
+        merge.chunks.iter().map(|c| c.kind).collect()
+    }
+
+    /// Checks that the chunks cover every line of the three sides in order.
+    fn check_cover(merge: &Merge, left: &str, base: &str, right: &str) {
+        let mut ends = (0, 0, 0);
+        for chunk in &merge.chunks {
+            assert_eq!(
+                (chunk.left.start, chunk.base.start, chunk.right.start),
+                ends
+            );
+            ends = (chunk.left.end, chunk.base.end, chunk.right.end);
+        }
+        let len = |text: &str| split_lines(text).len() as u32;
+        assert_eq!(ends, (len(left), len(base), len(right)));
+        assert_eq!(merge.ranges.last().map_or(0, |r| r.end), merge.text.len());
+    }
+
+    #[test]
+    fn no_changes() {
+        let m = merged("a\nb\n", "a\nb\n", "a\nb\n");
+        assert_eq!(kinds(&m), [ChunkKind::Equal]);
+        assert_eq!(m.text, "a\nb\n");
+        assert_eq!(m.conflicts(), 0);
+    }
+
+    #[test]
+    fn changes_in_different_places_merge() {
+        let base = "a\nb\nc\nd\ne\n";
+        let left = "A\nb\nc\nd\ne\n";
+        let right = "a\nb\nc\nd\nE\nf\n";
+        let m = merged(left, base, right);
+        check_cover(&m, left, base, right);
+        assert_eq!(
+            kinds(&m),
+            [ChunkKind::Left, ChunkKind::Equal, ChunkKind::Right]
+        );
+        assert_eq!(m.text, "A\nb\nc\nd\nE\nf\n");
+        assert_eq!(m.chunks[2].base, 4..5);
+        assert_eq!(m.chunks[2].right, 4..6);
+        assert_eq!(&m.text[m.ranges[2].clone()], "E\nf\n");
+    }
+
+    #[test]
+    fn same_change_on_both_sides() {
+        let m = merged("a\nX\nc\n", "a\nb\nc\n", "a\nX\nc\n");
+        assert_eq!(
+            kinds(&m),
+            [ChunkKind::Equal, ChunkKind::Both, ChunkKind::Equal]
+        );
+        assert_eq!(m.text, "a\nX\nc\n");
+    }
+
+    #[test]
+    fn different_changes_of_the_same_lines_conflict() {
+        let base = "a\nb\nc\n";
+        let left = "a\nL\nc\n";
+        let right = "a\nR\nR2\nc\n";
+        let m = merged(left, base, right);
+        check_cover(&m, left, base, right);
+        assert_eq!(
+            kinds(&m),
+            [ChunkKind::Equal, ChunkKind::Conflict, ChunkKind::Equal]
+        );
+        assert_eq!(m.conflicts(), 1);
+        // The conflict keeps the base lines.
+        assert_eq!(m.text, base);
+        assert_eq!(m.chunks[1].left, 1..2);
+        assert_eq!(m.chunks[1].right, 1..3);
+        assert_eq!(m.chunks[2].right, 3..4);
+    }
+
+    #[test]
+    fn changes_next_to_each_other_conflict() {
+        let base = "a\nb\nc\nd\n";
+        let left = "a\nB\nc\nd\n";
+        let right = "a\nb\nC\nd\n";
+        let m = merged(left, base, right);
+        check_cover(&m, left, base, right);
+        assert_eq!(
+            kinds(&m),
+            [ChunkKind::Equal, ChunkKind::Conflict, ChunkKind::Equal]
+        );
+        assert_eq!(m.chunks[1].base, 1..3);
+    }
+
+    #[test]
+    fn insertions_at_the_same_place_conflict() {
+        let base = "a\nb\n";
+        let left = "a\nx\nb\n";
+        let right = "a\ny\nb\n";
+        let m = merged(left, base, right);
+        check_cover(&m, left, base, right);
+        assert_eq!(
+            kinds(&m),
+            [ChunkKind::Equal, ChunkKind::Conflict, ChunkKind::Equal]
+        );
+        assert_eq!(m.chunks[1].base, 1..1);
+        assert_eq!(m.text, base);
+    }
+
+    #[test]
+    fn deletion_and_insertion_elsewhere() {
+        let base = "a\nb\nc\nd\ne\nf\n";
+        let left = "a\nc\nd\ne\nf\n";
+        let right = "a\nb\nc\nd\ne\nf\ng\n";
+        let m = merged(left, base, right);
+        check_cover(&m, left, base, right);
+        assert_eq!(m.text, "a\nc\nd\ne\nf\ng\n");
+        assert_eq!(m.conflicts(), 0);
+    }
+
+    #[test]
+    fn empty_texts() {
+        let m = merged("", "", "");
+        assert_eq!(kinds(&m), [ChunkKind::Equal]);
+        assert_eq!(m.text, "");
+        let m = merged("a\n", "", "");
+        assert_eq!(kinds(&m), [ChunkKind::Left]);
+        assert_eq!(m.text, "a\n");
+        let m = merged("a\n", "", "b\n");
+        assert_eq!(kinds(&m), [ChunkKind::Conflict]);
+        assert_eq!(m.text, "");
+    }
+
+    #[test]
+    fn line_endings_follow_the_options() {
+        let base = "a\nb\n";
+        let left = "a\r\nb\r\n";
+        let right = "a\nB\n";
+        let m = merged(left, base, right);
+        assert_eq!(kinds(&m), [ChunkKind::Equal, ChunkKind::Right]);
+        let strict = DiffOptions {
+            ignore_line_endings: false,
+            ..DiffOptions::default()
+        };
+        let m = merge(left, base, right, &strict);
+        assert_eq!(kinds(&m), [ChunkKind::Conflict]);
+    }
+
+    #[test]
+    fn many_changes_keep_the_shifts() {
+        let base: String = (0..30).map(|i| format!("{i}\n")).collect();
+        let edit = |text: &str, line: usize, new: &str| {
+            let mut lines: Vec<String> = text.lines().map(|l| format!("{l}\n")).collect();
+            lines.splice(line..line + 1, new.lines().map(|l| format!("{l}\n")));
+            lines.concat()
+        };
+        let left = edit(&edit(&base, 20, "L20\nL20b\nL20c"), 3, "L3\nL3b");
+        let right = edit(&edit(&base, 25, ""), 10, "R10\nR10b\nR10c\nR10d");
+        let m = merged(&left, &base, &right);
+        check_cover(&m, &left, &base, &right);
+        assert_eq!(m.conflicts(), 0);
+        let expected = edit(
+            &edit(
+                &edit(&edit(&base, 25, ""), 20, "L20\nL20b\nL20c"),
+                10,
+                "R10\nR10b\nR10c\nR10d",
+            ),
+            3,
+            "L3\nL3b",
+        );
+        assert_eq!(m.text, expected);
+    }
+}

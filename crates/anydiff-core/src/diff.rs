@@ -112,11 +112,19 @@ pub fn split_line_break(line: &str) -> (&str, &str) {
     (body, &line[body.len()..])
 }
 
-/// Compares two texts line by line, then word by word inside each changed block.
-pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
-    let left_lines = split_lines(left);
-    let right_lines = split_lines(right);
+/// Line ranges of the changed blocks of two lists of lines, without word spans.
+pub(crate) fn line_hunks(
+    left_lines: &[&str],
+    right_lines: &[&str],
+    options: &DiffOptions,
+) -> Vec<(Range<u32>, Range<u32>)> {
+    line_diff(left_lines, right_lines, options)
+        .hunks()
+        .map(|hunk| (hunk.before, hunk.after))
+        .collect()
+}
 
+fn line_diff(left_lines: &[&str], right_lines: &[&str], options: &DiffOptions) -> Diff {
     let mut interner = Interner::new(left_lines.len() + right_lines.len());
     let before = left_lines
         .iter()
@@ -133,6 +141,14 @@ pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
     };
     let mut line_diff = Diff::compute(Algorithm::Histogram, &input);
     line_diff.postprocess_lines(&input);
+    line_diff
+}
+
+/// Compares two texts line by line, then word by word inside each changed block.
+pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
+    let left_lines = split_lines(left);
+    let right_lines = split_lines(right);
+    let line_diff = line_diff(&left_lines, &right_lines, options);
 
     let hunks = line_diff
         .hunks()
@@ -164,7 +180,7 @@ pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
     }
 }
 
-fn line_key<'a>(line: &'a str, options: &DiffOptions) -> Cow<'a, [u8]> {
+pub(crate) fn line_key<'a>(line: &'a str, options: &DiffOptions) -> Cow<'a, [u8]> {
     if options.whitespace == Whitespace::Exact && !options.ignore_line_endings {
         return Cow::Borrowed(line.as_bytes());
     }
