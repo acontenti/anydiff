@@ -2495,7 +2495,8 @@ impl FileView {
 
         // Each block has an edge above and below it, which continue the edges of the band,
         // and an edge with round corners where it ends.
-        // A hunk with no lines on this side is one thicker line between two lines.
+        // A hunk with no lines on this side is one line between two lines, as thin as the edges
+        // of the band that it continues.
         for h in 0..self.changes() {
             let Some((kind, closed_left, closed_right)) = self.block_ends(side, h) else {
                 continue;
@@ -2505,7 +2506,7 @@ impl FileView {
             let (top, bottom) = (snap(y_of(range.start)), snap(y_of(range.end)));
             if range.is_empty() {
                 if rect.y_range().contains(top) {
-                    painter.hline(rect.x_range(), top, Stroke::new(2.0, color));
+                    painter.hline(rect.x_range(), top, Stroke::new(1.0, color));
                 }
                 continue;
             }
