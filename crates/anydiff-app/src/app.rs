@@ -100,6 +100,8 @@ enum Pending {
     /// Close this tab.
     CloseTab,
     Open(Request),
+    /// Open a pair of the folder view, revealing it in the panel of files if set.
+    OpenPair(usize, bool),
 }
 
 /// The dialog that replaces one side of the comparison shown.
@@ -156,6 +158,9 @@ pub struct Session {
     /// Theme and zoom of the last frame, for the preferences.
     theme: egui::ThemePreference,
     zoom: f32,
+    /// Show the list of files of the folder comparison at the left of a file, and its width.
+    files_panel: bool,
+    files_panel_width: f32,
 }
 
 impl Session {
@@ -187,6 +192,8 @@ impl Session {
             history: None,
             theme: egui::ThemePreference::System,
             zoom: 1.0,
+            files_panel: true,
+            files_panel_width: crate::settings::FILES_PANEL_WIDTH,
         }
     }
 
@@ -257,6 +264,8 @@ impl Session {
         self.collapse = settings.collapse;
         self.theme = settings.theme;
         self.zoom = settings.zoom;
+        self.files_panel = settings.files_panel;
+        self.files_panel_width = settings.files_panel_width;
         ctx.set_theme(settings.theme);
         theme::set_zoom(ctx, self.zoom);
         self.set_view_mode(settings.mode);
@@ -271,6 +280,8 @@ impl Session {
             mode: self.mode,
             collapse: self.collapse,
             zoom: self.zoom,
+            files_panel: self.files_panel,
+            files_panel_width: self.files_panel_width,
         }
     }
 
@@ -577,9 +588,16 @@ impl Session {
                 };
             }
             TitleAction::Start => self.tab_event = Some(TabEvent::New),
+            TitleAction::Files => self.files_panel = !self.files_panel,
             TitleAction::Tab(event) => self.tab_event = Some(event),
         }
+        if self.shows_files_panel_button()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B))
+        {
+            self.files_panel = !self.files_panel;
+        }
         self.history_panel(ui, &ctx);
+        self.files_panel(ui);
         let mut open = None;
         let mut change = None;
         let mut go_back = false;
@@ -610,47 +628,13 @@ impl Session {
                     }
                     if let Some(folders) = folders {
                         folders.view.show(ui);
-                        change = folders.view.change_request.take();
-                        refresh = std::mem::take(&mut folders.view.refresh_request);
-                        match folders.view.action_request.take() {
-                            Some(FolderAction::Open { side, path, reveal }) => {
-                                let root = [&folders.left, &folders.right][side].disk_path();
-                                if let Some(root) = root
-                                    && let Err(error) =
-                                        crate::external::open(&root.join(&path), reveal)
-                                {
-                                    self.message = Some(error);
-                                }
-                            }
-                            Some(action) => {
-                                let question = describe_action(folders, &action);
-                                self.folder_action = Some((action, question));
-                            }
-                            None => {}
-                        }
-                        if let Some(index) = folders.view.expand_request.take() {
-                            match equal_folder_files(folders, index) {
-                                Ok(files) => folders.view.expand_equal_folder(index, files),
-                                Err(error) => self.message = Some(error),
-                            }
-                        }
-                        if let Some(index) = folders.view.open_request.take() {
-                            match open_pair(folders, index, self.options) {
-                                Ok((view, sides)) => {
-                                    let mut view = view;
-                                    view.mode = self.mode;
-                                    view.set_collapse(self.collapse);
-                                    *file = Some(Box::new(view));
-                                    self.file_sides = Some(sides);
-                                    self.message = None;
-                                }
-                                Err(error) => self.message = Some(error),
-                            }
-                        }
                     }
                 }
             }
         });
+        let (folder_change, folder_refresh) = self.folder_requests(&ctx);
+        change = change.or(folder_change);
+        refresh |= folder_refresh;
         if let Some(sides) = open {
             self.open_start_sides(&sides, &ctx);
         }
@@ -695,6 +679,131 @@ impl Session {
         self.ask_about_unsaved_edits(&ctx);
         self.paint_drop_hint(ui, window);
         window::resize_edges(ui, window);
+    }
+
+    /// True if a file of a folder comparison is on the screen, which the panel of files goes with.
+    fn shows_files_panel_button(&self) -> bool {
+        self.loading.is_none()
+            && matches!(
+                self.screen,
+                Screen::Ready {
+                    folders: Some(_),
+                    file: Some(_)
+                }
+            )
+    }
+
+    /// Draws the files of the folder comparison at the left of the file on the screen.
+    fn files_panel(&mut self, ui: &mut Ui) {
+        use egui_phosphor::regular as icon;
+        if !self.files_panel || !self.shows_files_panel_button() {
+            return;
+        }
+        let Screen::Ready {
+            folders: Some(folders),
+            ..
+        } = &mut self.screen
+        else {
+            return;
+        };
+        let mut close = false;
+        let response = egui::Panel::left("anydiff files")
+            .resizable(true)
+            .default_size(self.files_panel_width)
+            .size_range(crate::settings::FILES_PANEL_WIDTHS)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.strong(format!("{}  Files", icon::TREE_VIEW));
+                    let changed = folders
+                        .view
+                        .comparison
+                        .pairs
+                        .iter()
+                        .filter(|p| p.status != anydiff_core::Status::Equal)
+                        .count();
+                    ui.weak(format!("{changed} changed"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = ui
+                            .add(egui::Button::new(icon::X).frame(false))
+                            .on_hover_text("Close the list of files (Ctrl+B)")
+                            .clicked();
+                    });
+                });
+                folders.view.show_compact(ui);
+            });
+        self.files_panel_width = response.response.rect.width();
+        if close {
+            self.files_panel = false;
+        }
+    }
+
+    /// Does what the folder view asks for: open or expand a row, copy or delete files, change a side.
+    /// Returns the side to change, and whether to compare the folders again.
+    fn folder_requests(&mut self, ctx: &egui::Context) -> (Option<usize>, bool) {
+        let Screen::Ready {
+            folders: Some(folders),
+            file,
+        } = &mut self.screen
+        else {
+            return (None, false);
+        };
+        let change = folders.view.change_request.take();
+        let refresh = std::mem::take(&mut folders.view.refresh_request);
+        match folders.view.action_request.take() {
+            Some(FolderAction::Open { side, path, reveal }) => {
+                let root = [&folders.left, &folders.right][side].disk_path();
+                if let Some(root) = root
+                    && let Err(error) = crate::external::open(&root.join(&path), reveal)
+                {
+                    self.message = Some(error);
+                }
+            }
+            Some(action) => {
+                let question = describe_action(folders, &action);
+                self.folder_action = Some((action, question));
+            }
+            None => {}
+        }
+        if let Some(index) = folders.view.expand_request.take() {
+            match equal_folder_files(folders, index) {
+                Ok(files) => folders.view.expand_equal_folder(index, files),
+                Err(error) => self.message = Some(error),
+            }
+        }
+        if let Some(index) = folders.view.open_request.take() {
+            if file.as_ref().is_some_and(|view| view.is_dirty()) {
+                self.pending = Some(Pending::OpenPair(index, false));
+            } else {
+                self.open_pair_at(index, false, ctx);
+            }
+        }
+        (change, refresh)
+    }
+
+    /// Opens a pair of the folder view over it. With `reveal`, the panel of files scrolls to it.
+    fn open_pair_at(&mut self, index: usize, reveal: bool, ctx: &egui::Context) {
+        let Screen::Ready {
+            folders: Some(folders),
+            file,
+        } = &mut self.screen
+        else {
+            return;
+        };
+        match open_pair(folders, index, self.options) {
+            Ok((mut view, sides)) => {
+                view.mode = self.mode;
+                view.set_collapse(self.collapse);
+                *file = Some(Box::new(view));
+                folders.view.select_pair(index, reveal);
+                if self.history.is_some() {
+                    self.history = Some(HistoryPanel::load(sides[1].clone(), ctx));
+                }
+                self.file_sides = Some(sides);
+                self.file_texts = Texts::default();
+                self.message = None;
+            }
+            Err(error) => self.message = Some(error),
+        }
     }
 
     /// Draws the history panel, and opens the commit that the user clicked.
@@ -778,6 +887,8 @@ impl Session {
         tab.collapse = self.collapse;
         tab.theme = self.theme;
         tab.zoom = self.zoom;
+        tab.files_panel = self.files_panel;
+        tab.files_panel_width = self.files_panel_width;
         tab.recents = Rc::clone(&self.recents);
         tab
     }
@@ -1091,6 +1202,8 @@ impl Session {
                 || self.history.is_some());
         let listing = self.history.is_some();
         let on_start = !free || matches!(self.screen, Screen::Start(_));
+        let can_list_files = self.shows_files_panel_button();
+        let files_shown = self.files_panel;
         egui::Panel::top("anydiff title bar")
             .exact_size(window::TITLE_BAR_HEIGHT)
             .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
@@ -1126,6 +1239,14 @@ impl Session {
                             .clicked()
                     {
                         action = TitleAction::History;
+                    }
+                    if can_list_files
+                        && ui
+                            .selectable_label(files_shown, icon::SIDEBAR_SIMPLE)
+                            .on_hover_text("List of files at the left (Ctrl+B)")
+                            .clicked()
+                    {
+                        action = TitleAction::Files;
                     }
                     if can_swap
                         && ui
@@ -1242,6 +1363,7 @@ impl Session {
                 }
                 Pending::CloseTab => self.close_tab = true,
                 Pending::Open(request) => self.open(request, ctx),
+                Pending::OpenPair(index, reveal) => self.open_pair_at(index, reveal, ctx),
             }
         } else if cancel || save {
             self.pending = None;
@@ -1251,6 +1373,8 @@ impl Session {
 
 /// What a click in the title bar asks for.
 enum TitleAction {
+    /// Show or hide the panel of files.
+    Files,
     None,
     Back,
     Swap,

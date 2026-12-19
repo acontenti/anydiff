@@ -1426,3 +1426,131 @@ fn hex_view_of_binary_files() {
     assert_eq!(binary.differing_bytes(), 2 + 5);
     save(&mut harness, "hex");
 }
+
+/// Paths of the rows of the panel of files, and of the folder view if it is on the screen.
+fn tree_items(harness: &mut Harness<'_, App>) -> Vec<String> {
+    use egui_kittest::kittest::NodeT;
+    harness
+        .query_all_by_role(egui::accesskit::Role::TreeItem)
+        .filter_map(|node| node.accesskit_node().label())
+        .collect()
+}
+
+/// Opens src/main.rs of the folder comparison of `folder_app`.
+fn open_main_rs(harness: &mut Harness<'_, App>) {
+    for _ in 0..4 {
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+    }
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(harness.state().shows_file());
+}
+
+/// The right side of the file on the screen.
+fn shown_file(harness: &mut Harness<'_, App>) -> String {
+    harness.state_mut().file_view().expect("a file").title()
+}
+
+#[test]
+fn files_panel_beside_a_file_of_folders() {
+    use egui::{Key, Modifiers};
+    let (_repo, app) = folder_app();
+    let mut harness = start_harness(app, [1100.0, 360.0]);
+    open_main_rs(&mut harness);
+    // The panel lists the files, with the open one selected.
+    assert_eq!(
+        tree_items(&mut harness),
+        [
+            "src/",
+            "src/parser/",
+            "src/parser/new_name.rs",
+            "src/main.rs",
+            "CHANGELOG.md",
+            "removed.txt"
+        ]
+    );
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().selected_pair(),
+        harness
+            .state_mut()
+            .folder_view()
+            .unwrap()
+            .comparison
+            .pairs
+            .iter()
+            .position(|p| p.path() == "src/main.rs")
+    );
+    save(&mut harness, "files_panel");
+
+    // A click on a file opens it.
+    harness.get_by_label("CHANGELOG.md").click();
+    harness.run();
+    let shown = shown_file(&mut harness);
+    assert!(shown.contains("CHANGELOG.md"), "{shown}");
+
+    // The filter of the panel; Esc clears it and keeps the file.
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .click();
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("*.rs");
+    harness.run();
+    assert_eq!(
+        tree_items(&mut harness),
+        [
+            "src/",
+            "src/parser/",
+            "src/parser/new_name.rs",
+            "src/main.rs"
+        ]
+    );
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.state().shows_file());
+    assert_eq!(tree_items(&mut harness).len(), 6);
+
+    // Ctrl+B hides and shows the panel, and the choice is a preference.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    harness.run();
+    assert!(tree_items(&mut harness).is_empty());
+    assert!(!harness.state().settings().files_panel);
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    harness.run();
+    assert_eq!(tree_items(&mut harness).len(), 6);
+    assert!(harness.state().settings().files_panel);
+}
+
+#[test]
+fn files_panel_asks_about_unsaved_edits() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/one.txt", "1\n")
+        .write("a/two.txt", "2\n")
+        .write("b/one.txt", "one\n")
+        .write("b/two.txt", "two\n");
+    let dir = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1100.0, 360.0]);
+    open_from_start(&mut harness, &dir("a"), &dir("b"));
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(shown_file(&mut harness).ends_with("one.txt"));
+    click(&mut harness, egui::pos2(1000.0, 130.0));
+    harness.event(egui::Event::Text("x".to_string()));
+    harness.run();
+    assert!(harness.state().has_unsaved_edits());
+
+    harness.get_by_label("two.txt").click();
+    harness.run();
+    assert!(shown_file(&mut harness).ends_with("one.txt"));
+    harness.get_by_label("Save").click();
+    harness.run();
+    assert!(shown_file(&mut harness).ends_with("two.txt"));
+    assert_ne!(
+        std::fs::read_to_string(repo.path().join("b/one.txt")).unwrap(),
+        "one\n"
+    );
+}

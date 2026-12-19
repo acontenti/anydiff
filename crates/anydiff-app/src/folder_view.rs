@@ -169,6 +169,8 @@ pub struct FolderView {
     pub on_disk: [bool; 2],
     /// A copy or delete that the user asked for. The app asks to confirm it and does it.
     pub action_request: Option<FolderAction>,
+    /// Scroll the panel of files to the selected row in the next frame.
+    scroll_to_selected: bool,
 }
 
 impl FolderView {
@@ -200,6 +202,7 @@ impl FolderView {
             writable: [false; 2],
             on_disk: [false; 2],
             action_request: None,
+            scroll_to_selected: false,
         };
         view.rebuild_rows();
         view
@@ -246,6 +249,68 @@ impl FolderView {
                 .iter()
                 .position(|row| self.row_label(row) == label)
         });
+    }
+
+    /// The pairs that the filters show, in the order of the tree, also those under collapsed folders.
+    pub fn pair_order(&self) -> Vec<usize> {
+        let mut order = Vec::new();
+        self.collect_pairs(&self.root, &mut order);
+        order
+    }
+
+    fn collect_pairs(&self, nodes: &BTreeMap<String, Node>, order: &mut Vec<usize>) {
+        let is_folder = |n: &Node| matches!(n, Node::Folder(_) | Node::EqualFolder(_));
+        let folders = nodes.values().filter(|n| is_folder(n));
+        let leaves = nodes.values().filter(|n| !is_folder(n));
+        for node in folders.chain(leaves) {
+            match node {
+                Node::Folder(children) => self.collect_pairs(children, order),
+                Node::Pair(index) if self.pair_shown(*index) => order.push(*index),
+                _ => {}
+            }
+        }
+    }
+
+    /// The pair after `current` in the order of the tree, or before it if not `forward`.
+    /// Without a current pair, or with one that the filters hide, the first or the last pair.
+    pub fn neighbour_pair(&self, current: Option<usize>, forward: bool) -> Option<usize> {
+        let order = self.pair_order();
+        let position = current.and_then(|c| order.iter().position(|&p| p == c));
+        match (position, forward) {
+            (Some(i), true) => order.get(i + 1).copied(),
+            (Some(i), false) => i.checked_sub(1).map(|i| order[i]),
+            (None, true) => order.first().copied(),
+            (None, false) => order.last().copied(),
+        }
+    }
+
+    /// The pair of the selected row, if it is a file.
+    pub fn selected_pair(&self) -> Option<usize> {
+        match self.selected.and_then(|s| self.rows.get(s)) {
+            Some(Row::Pair { index, .. }) => Some(*index),
+            _ => None,
+        }
+    }
+
+    /// Selects the row of a pair, opening the folders above it. With `reveal`, the panel of
+    /// files scrolls to it.
+    pub fn select_pair(&mut self, index: usize, reveal: bool) {
+        let path = self.comparison.pairs[index].path().to_string();
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        let mut folder = String::new();
+        for part in parts.iter().take(parts.len().saturating_sub(1)) {
+            if !folder.is_empty() {
+                folder.push('/');
+            }
+            folder.push_str(part);
+            self.collapsed.remove(&folder);
+        }
+        self.rebuild_rows();
+        self.selected = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Pair { index: i, .. } if *i == index));
+        self.scroll_to_selected |= reveal;
     }
 
     /// Shows only the files whose path matches the patterns of `text`, as [`NameFilter`] reads them.
@@ -943,42 +1008,241 @@ impl FolderView {
                 ui.weak("Too many files to search for moved files with changes");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let mut text = self.name_text.clone();
-                if !text.is_empty()
-                    && ui
-                        .add(egui::Button::new(egui_phosphor::regular::X).frame(false))
-                        .on_hover_text("Clear the filter")
-                        .clicked()
-                {
-                    text.clear();
-                }
-                let edit = ui
-                    .add(
-                        egui::TextEdit::singleline(&mut text)
-                            .id_salt("anydiff name filter")
-                            .hint_text(format!(
-                                "{}  Filter: name or *.rs",
-                                egui_phosphor::regular::FUNNEL
-                            ))
-                            .desired_width(220.0),
-                    )
-                    .on_hover_text(
-                        "Show only files whose path contains the text, \
-                         or whose name or path matches a pattern with * and ?. \
-                         Several patterns are separated by spaces. (Ctrl+F)",
-                    );
-                if std::mem::take(&mut self.focus_filter) {
-                    edit.request_focus();
-                }
-                // Esc takes the focus from the field, and clears it.
-                if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                    text.clear();
-                }
-                if text != self.name_text {
-                    self.set_name_filter(&text);
-                }
+                self.name_filter_field(ui, 220.0);
             });
         });
+    }
+
+    /// The field of the name filter, with a button that clears it, laid out from the right.
+    fn name_filter_field(&mut self, ui: &mut Ui, width: f32) {
+        let mut text = self.name_text.clone();
+        if !text.is_empty()
+            && ui
+                .add(egui::Button::new(egui_phosphor::regular::X).frame(false))
+                .on_hover_text("Clear the filter")
+                .clicked()
+        {
+            text.clear();
+        }
+        let edit = ui
+            .add(
+                egui::TextEdit::singleline(&mut text)
+                    .id_salt("anydiff name filter")
+                    .hint_text(format!(
+                        "{}  Filter: name or *.rs",
+                        egui_phosphor::regular::FUNNEL
+                    ))
+                    .desired_width(width),
+            )
+            .on_hover_text(
+                "Show only files whose path contains the text, \
+                 or whose name or path matches a pattern with * and ?. \
+                 Several patterns are separated by spaces. (Ctrl+F)",
+            );
+        if std::mem::take(&mut self.focus_filter) {
+            edit.request_focus();
+        }
+        // Esc takes the focus from the field, and clears it. The key is taken,
+        // so that it does not also close the file beside the panel of files.
+        if edit.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            text.clear();
+        }
+        if text != self.name_text {
+            self.set_name_filter(&text);
+        }
+    }
+
+    /// The tree in one column, for the panel of files beside a file comparison.
+    /// A click on a file asks to open it, and its menu offers the actions of the folder view.
+    pub fn show_compact(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let width = ui.available_width() - 8.0;
+                self.name_filter_field(ui, width.max(40.0));
+            });
+        });
+        ui.add_space(4.0);
+        let row_height = ui.text_style_height(&egui::TextStyle::Body) + 6.0;
+        let dark = ui.visuals().dark_mode;
+        let (mut toggle, mut select, mut open, mut expand, mut action) =
+            (None, None, None, None, None);
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt("anydiff file panel")
+            .auto_shrink(false);
+        if std::mem::take(&mut self.scroll_to_selected)
+            && let Some(selected) = self.selected
+        {
+            let offset = selected as f32 * row_height - ui.available_height() / 2.0;
+            scroll = scroll.vertical_scroll_offset(offset.max(0.0));
+        }
+        scroll.show_rows(ui, row_height, self.rows.len(), |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for row_index in range {
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
+                let row = &self.rows[row_index];
+                let label = self.row_label(row);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::TreeItem,
+                        true,
+                        self.selected == Some(row_index),
+                        &label,
+                    )
+                });
+                self.paint_compact_row(ui, rect, row, row_index, &response, dark);
+                response.context_menu(|ui| {
+                    if let Some(chosen) = self.row_menu(ui, row) {
+                        action = Some(chosen);
+                        ui.close();
+                    }
+                });
+                if response.clicked() {
+                    match row {
+                        Row::Folder { path, .. } => toggle = Some(path.clone()),
+                        Row::EqualFolder { index, .. } => expand = Some(*index),
+                        Row::Pair { index, .. } => {
+                            select = Some(row_index);
+                            open = Some(*index);
+                        }
+                    }
+                }
+                if let Row::Pair { index, .. } = row {
+                    let pair = &self.comparison.pairs[*index];
+                    response.on_hover_text(match (&pair.left, &pair.right) {
+                        (Some(left), Some(right)) if left.path != right.path => format!(
+                            "{}  {}  {}",
+                            left.path,
+                            egui_phosphor::regular::ARROW_RIGHT,
+                            right.path
+                        ),
+                        _ => pair.path().to_string(),
+                    });
+                }
+            }
+        });
+        if let Some(row) = select {
+            self.selected = Some(row);
+        }
+        if let Some(path) = toggle {
+            let collapsed = self.collapsed.contains(&path);
+            self.set_collapsed(&path, !collapsed);
+        }
+        if open.is_some() {
+            self.open_request = open;
+        }
+        if expand.is_some() {
+            self.expand_request = expand;
+        }
+        if action.is_some() {
+            self.action_request = action;
+        }
+    }
+
+    /// Draws a row of the panel of files: the name, indented by depth, and the status at the right.
+    fn paint_compact_row(
+        &self,
+        ui: &Ui,
+        rect: egui::Rect,
+        row: &Row,
+        row_index: usize,
+        response: &egui::Response,
+        dark: bool,
+    ) {
+        use egui_phosphor::regular as icon;
+        let visuals = ui.visuals();
+        let painter = ui.painter_at(rect);
+        if self.selected == Some(row_index) {
+            painter.rect_filled(rect, 0.0, visuals.selection.bg_fill);
+        } else if response.hovered() {
+            painter.rect_filled(rect, 0.0, visuals.widgets.hovered.weak_bg_fill);
+        }
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let small = egui::TextStyle::Small.resolve(ui.style());
+        let weak = visuals.weak_text_color();
+        let colors = StatusColors::new(dark);
+        let y = rect.center().y;
+        let (depth, marker, glyph, name, color, code) = match row {
+            Row::Folder { path, depth, .. } => {
+                let open = !self.collapsed.contains(path);
+                let name = path.rsplit('/').next().unwrap_or(path).to_string();
+                let (marker, glyph) = if open {
+                    (icon::CARET_DOWN, icon::FOLDER_OPEN)
+                } else {
+                    (icon::CARET_RIGHT, icon::FOLDER_SIMPLE)
+                };
+                (
+                    *depth,
+                    Some(marker),
+                    glyph,
+                    name,
+                    visuals.text_color(),
+                    None,
+                )
+            }
+            Row::Pair { index, depth } => {
+                let pair = &self.comparison.pairs[*index];
+                let entry = pair.right.as_ref().or(pair.left.as_ref());
+                let path = entry.map_or("", |e| e.path.as_str());
+                let name = path.rsplit('/').next().unwrap_or(path).to_string();
+                let color = match pair.status {
+                    Status::OnlyLeft => colors.deleted,
+                    Status::OnlyRight => colors.added,
+                    status => colors.name(status, visuals.text_color()),
+                };
+                let code = status_code(pair.status, pair.similarity, dark);
+                (*depth, None, icon::FILE_TEXT, name, color, Some(code))
+            }
+            Row::EqualFolder { index, depth } => {
+                let folder = &self.comparison.equal_folders[*index];
+                let name = if folder.path.is_empty() {
+                    ".".to_string()
+                } else {
+                    folder
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&folder.path)
+                        .to_string()
+                };
+                let code = ("=".to_string(), weak);
+                (
+                    *depth,
+                    Some(icon::CARET_RIGHT),
+                    icon::FOLDER_SIMPLE,
+                    name,
+                    weak,
+                    Some(code),
+                )
+            }
+        };
+        let badge_width = if code.is_some() { 40.0 } else { 0.0 };
+        let text_clip =
+            egui::Rect::from_min_max(rect.min, pos2(rect.right() - badge_width, rect.bottom()));
+        let clip = painter.with_clip_rect(text_clip);
+        let mut x = rect.left() + 4.0 + 14.0 * depth as f32;
+        if let Some(marker) = marker {
+            clip.text(pos2(x, y), Align2::LEFT_CENTER, marker, small.clone(), weak);
+        }
+        x += 14.0;
+        clip.text(pos2(x, y), Align2::LEFT_CENTER, glyph, font.clone(), color);
+        x += 20.0;
+        clip.text(pos2(x, y), Align2::LEFT_CENTER, name, font, color);
+        if let Some((code, code_color)) = code {
+            let badge = egui::Rect::from_center_size(
+                pos2(rect.right() - badge_width / 2.0 - 2.0, y),
+                vec2(badge_width - 6.0, rect.height() - 6.0),
+            );
+            painter.rect_filled(badge, 4.0, code_color.gamma_multiply(0.18));
+            painter.text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                code,
+                small,
+                code_color,
+            );
+        }
     }
 
     fn handle_keys(&mut self, ui: &Ui) {

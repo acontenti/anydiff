@@ -8,6 +8,10 @@ use crate::file_view::ViewMode;
 /// Key of the preferences in the storage of eframe.
 pub const STORAGE_KEY: &str = "anydiff settings";
 
+/// Width of the panel of files at first, and its limits.
+pub const FILES_PANEL_WIDTH: f32 = 280.0;
+pub const FILES_PANEL_WIDTHS: std::ops::RangeInclusive<f32> = 160.0..=700.0;
+
 /// Preferences kept between runs: the theme, the comparison options, the view and the zoom of the text.
 /// The storage of eframe keeps the size and position of the window.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -18,6 +22,9 @@ pub struct Settings {
     /// Hide unchanged lines of the unified view away from changes.
     pub collapse: bool,
     pub zoom: f32,
+    /// Show the panel of files beside a file of a folder comparison, and its width.
+    pub files_panel: bool,
+    pub files_panel_width: f32,
 }
 
 impl Default for Settings {
@@ -28,6 +35,8 @@ impl Default for Settings {
             mode: ViewMode::SideBySide,
             collapse: true,
             zoom: 1.0,
+            files_panel: true,
+            files_panel_width: FILES_PANEL_WIDTH,
         }
     }
 }
@@ -53,7 +62,9 @@ impl Settings {
             "theme={theme}\nwhitespace={whitespace}\nignore_line_endings={}\nview={mode}\ncollapse_unchanged={}\nzoom={}\n",
             self.options.ignore_line_endings, self.collapse, self.zoom
         ) + &format!(
-            "ignore_case={}\nignore_lines={}\n",
+            "files_panel={}\nfiles_panel_width={}\nignore_case={}\nignore_lines={}\n",
+            self.files_panel,
+            self.files_panel_width,
             self.options.ignore_case,
             self.options.ignore_lines.map_or("", |p| p.as_str())
         )
@@ -94,6 +105,18 @@ impl Settings {
                         settings.collapse = value;
                     }
                 }
+                ("files_panel", value) => {
+                    if let Ok(value) = value.parse() {
+                        settings.files_panel = value;
+                    }
+                }
+                ("files_panel_width", value) => {
+                    if let Ok(width) = value.parse::<f32>()
+                        && FILES_PANEL_WIDTHS.contains(&width)
+                    {
+                        settings.files_panel_width = width;
+                    }
+                }
                 ("zoom", value) => {
                     if let Ok(zoom) = value.parse::<f32>()
                         && crate::theme::ZOOM_RANGE.contains(&zoom)
@@ -132,6 +155,8 @@ mod tests {
             mode: ViewMode::Unified,
             collapse: false,
             zoom: 1.25,
+            files_panel: false,
+            files_panel_width: 333.5,
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }
