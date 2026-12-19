@@ -36,6 +36,18 @@ struct Edit {
     after: Selection,
 }
 
+/// A change of the text, in bytes: `removed` bytes at `at` were replaced by `inserted` bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextChange {
+    Replace {
+        at: usize,
+        removed: usize,
+        inserted: usize,
+    },
+    /// The whole text was replaced.
+    Reset,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
     Left,
@@ -86,6 +98,8 @@ pub struct Editor {
     version: u64,
     /// Line break that Enter inserts: the most common one in the text.
     line_break: &'static str,
+    /// Changes since the last `take_changes`, once `track_changes` turned them on.
+    changes: Option<Vec<TextChange>>,
 }
 
 impl Editor {
@@ -101,6 +115,26 @@ impl Editor {
             typing: false,
             version: 0,
             line_break,
+            changes: None,
+        }
+    }
+
+    /// Records every change of the text from now on, for `take_changes`.
+    pub fn track_changes(&mut self) {
+        self.changes.get_or_insert_with(Vec::new);
+    }
+
+    /// The changes since the last call, oldest first.
+    pub fn take_changes(&mut self) -> Vec<TextChange> {
+        self.changes
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    fn record(&mut self, change: TextChange) {
+        if let Some(changes) = &mut self.changes {
+            changes.push(change);
         }
     }
 
@@ -138,6 +172,7 @@ impl Editor {
         self.redo.clear();
         self.typing = false;
         self.version += 1;
+        self.record(TextChange::Reset);
     }
 
     /// The line that contains a byte. A byte in a line break belongs to the line before it.
@@ -239,6 +274,11 @@ impl Editor {
             before: self.selection,
             after,
         };
+        self.record(TextChange::Replace {
+            at: range.start,
+            removed: range.len(),
+            inserted: inserted.len(),
+        });
         self.text.replace_range(range, inserted);
         self.lines = line_ranges(&self.text);
         self.selection = after;
@@ -322,6 +362,11 @@ impl Editor {
             return false;
         };
         let range = edit.at..edit.at + edit.inserted.len();
+        self.record(TextChange::Replace {
+            at: edit.at,
+            removed: edit.inserted.len(),
+            inserted: edit.removed.len(),
+        });
         self.text.replace_range(range, &edit.removed);
         self.lines = line_ranges(&self.text);
         self.selection = edit.before;
@@ -336,6 +381,11 @@ impl Editor {
             return false;
         };
         let range = edit.at..edit.at + edit.removed.len();
+        self.record(TextChange::Replace {
+            at: edit.at,
+            removed: edit.removed.len(),
+            inserted: edit.inserted.len(),
+        });
         self.text.replace_range(range, &edit.inserted);
         self.lines = line_ranges(&self.text);
         self.selection = edit.after;
@@ -744,6 +794,41 @@ mod tests {
         assert_eq!(e.col_at_visual(0, 3), 2);
         assert_eq!(e.col_at_visual(0, 1), 1);
         assert_eq!(e.col_at_visual(0, 99), 3);
+    }
+
+    #[test]
+    fn tracked_changes() {
+        let mut e = editor("abc", 1);
+        e.insert("x");
+        assert!(e.take_changes().is_empty());
+        e.track_changes();
+        e.insert("y");
+        e.undo();
+        e.redo();
+        e.set_text("new".to_string());
+        assert_eq!(
+            e.take_changes(),
+            [
+                TextChange::Replace {
+                    at: 2,
+                    removed: 0,
+                    inserted: 1
+                },
+                // Typed characters are one undo step: "xy" at 1.
+                TextChange::Replace {
+                    at: 1,
+                    removed: 2,
+                    inserted: 0
+                },
+                TextChange::Replace {
+                    at: 1,
+                    removed: 0,
+                    inserted: 2
+                },
+                TextChange::Reset,
+            ]
+        );
+        assert!(e.take_changes().is_empty());
     }
 
     #[test]

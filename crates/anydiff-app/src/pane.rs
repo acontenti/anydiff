@@ -154,6 +154,11 @@ impl Pane {
         self.writable() && self.editor.version() != self.saved_version
     }
 
+    /// Marks the text as not saved, for a text that is not the file on disk, such as a merge result.
+    pub fn mark_unsaved(&mut self) {
+        self.saved_version = u64::MAX;
+    }
+
     pub fn is_new_file(&self) -> bool {
         self.disk.as_ref().is_some_and(|d| d.bytes.is_none())
     }

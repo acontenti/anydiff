@@ -22,10 +22,12 @@ pub enum HunkKind {
     Inserted,
     Deleted,
     Modified,
+    /// A conflict of a merge that is not resolved.
+    Conflict,
 }
 
 /// Line ranges of each hunk, without the word spans.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Blocks {
     pub left_len: u32,
     pub right_len: u32,
@@ -54,7 +56,7 @@ impl Blocks {
         }
     }
 
-    fn range(&self, index: usize, side: Side) -> &Range<u32> {
+    pub fn range(&self, index: usize, side: Side) -> &Range<u32> {
         let (left, right) = &self.hunks[index];
         match side {
             Side::Left => left,
@@ -62,7 +64,7 @@ impl Blocks {
         }
     }
 
-    fn len(&self, side: Side) -> u32 {
+    pub fn len(&self, side: Side) -> u32 {
         match side {
             Side::Left => self.left_len,
             Side::Right => self.right_len,
