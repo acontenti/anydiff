@@ -27,6 +27,8 @@ pub struct Settings {
     /// Show the panel of files beside a file of a folder comparison, and its width.
     pub files_panel: bool,
     pub files_panel_width: f32,
+    /// Open the tabs of the last session when the window starts without files.
+    pub restore_tabs: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +42,7 @@ impl Default for Settings {
             display: Display::default(),
             files_panel: true,
             files_panel_width: FILES_PANEL_WIDTH,
+            restore_tabs: false,
         }
     }
 }
@@ -65,8 +68,9 @@ impl Settings {
             "theme={theme}\nwhitespace={whitespace}\nignore_line_endings={}\nview={mode}\ncollapse_unchanged={}\nzoom={}\n",
             self.options.ignore_line_endings, self.collapse, self.zoom
         ) + &format!(
-            "show_whitespace={}\ntab_width={}\nwrap_lines={}\nsync_scroll={}\n\
+            "restore_tabs={}\nshow_whitespace={}\ntab_width={}\nwrap_lines={}\nsync_scroll={}\n\
              files_panel={}\nfiles_panel_width={}\nignore_case={}\nignore_lines={}\n",
+            self.restore_tabs,
             self.display.whitespace,
             self.display.tab_width,
             self.display.wrap,
@@ -111,6 +115,11 @@ impl Settings {
                 ("collapse_unchanged", value) => {
                     if let Ok(value) = value.parse() {
                         settings.collapse = value;
+                    }
+                }
+                ("restore_tabs", value) => {
+                    if let Ok(value) = value.parse() {
+                        settings.restore_tabs = value;
                     }
                 }
                 ("show_whitespace", value) => {
@@ -193,6 +202,7 @@ mod tests {
             },
             files_panel: false,
             files_panel_width: 333.5,
+            restore_tabs: true,
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }

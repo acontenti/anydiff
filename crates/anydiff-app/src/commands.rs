@@ -51,6 +51,7 @@ pub enum Command {
     TabWidth4,
     TabWidth8,
     ApplyNonConflicting,
+    RestoreTabs,
 }
 
 /// What is on the screen, which decides the commands that can run.
@@ -80,7 +81,7 @@ use Command::*;
 
 impl Command {
     /// Every command, in the order of the sheet.
-    pub const ALL: [Command; 47] = [
+    pub const ALL: [Command; 48] = [
         Palette,
         Shortcuts,
         NewTab,
@@ -128,6 +129,7 @@ impl Command {
         TabWidth4,
         TabWidth8,
         ApplyNonConflicting,
+        RestoreTabs,
     ];
 
     /// What the command does, as the palette and the sheet show it.
@@ -180,6 +182,7 @@ impl Command {
             TabWidth4 => "Tab width: 4 columns",
             TabWidth8 => "Tab width: 8 columns",
             ApplyNonConflicting => "Apply the changes that are not conflicts (merge)",
+            RestoreTabs => "Open the tabs of the last session at start, or not",
         }
     }
 
@@ -187,7 +190,7 @@ impl Command {
     pub fn group(self) -> &'static str {
         match self {
             Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme => "Window",
-            NewTab | CloseTab | ReopenTab | NextTab | PreviousTab => "Tabs",
+            NewTab | CloseTab | ReopenTab | NextTab | PreviousTab | RestoreTabs => "Tabs",
             SwapSides | ChangeLeft | ChangeRight | History => "Comparison",
             FilesPanel | NextFile | PreviousFile | BackToFolders | Refresh | FilterFiles
             | ExpandFolders | CollapseFolders => "Folders",
@@ -237,7 +240,7 @@ impl Command {
         let free = !c.merge_tool;
         match self {
             Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme => true,
-            NewTab => free,
+            NewTab | RestoreTabs => free,
             CloseTab => free,
             ReopenTab => free && c.closed_tabs,
             NextTab | PreviousTab => free && c.tabs,

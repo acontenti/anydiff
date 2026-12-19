@@ -116,6 +116,7 @@ The window shows two files side by side, or the tree of two folders. It uses the
 Choosing what to compare:
 
 - Without files the window starts with fields for the left and right side. Each field takes a path or `PATH@REV`, or a file or folder chosen with the buttons next to it. With "Three-way merge" a Base field appears, and the result is saved to the base file.
+- "Open the tabs of the last session at start", at the bottom of the start screen or in the command palette, opens again the tabs of the window closed last when anydiff starts without files, with the file of the folders that was open. Tabs of pasted text and windows of a merge tool are not kept.
 - The start screen lists the last 12 comparisons. Click one to open it again. The list is kept in `recent.txt` in the `anydiff` folder of the data folder of the user: `%APPDATA%` on Windows, `~/Library/Application Support` on macOS and `~/.local/share` on Linux.
 - The `+` button of the title bar, or Ctrl+T, opens a new tab with the start screen, filled with the sides of the comparison shown. The button with two arrows swaps the left and right sides.
 - With more than one tab, the tabs replace the title in the title bar. Click a tab, or press Ctrl+Tab and Ctrl+Shift+Tab, to show it. Ctrl+W, the cross of a tab or a middle click closes it. A dot marks a tab with unsaved edits, and closing it, or the window, asks about them first. Ctrl+Shift+T opens again the tabs closed last, the last one first, with the file of the folders that was open. A window that a merge tool waits for has only its merge.

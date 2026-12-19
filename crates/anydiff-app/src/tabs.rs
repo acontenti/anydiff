@@ -36,6 +36,9 @@ pub struct App {
     sheet: bool,
 }
 
+/// Key of the tabs of the last session in the storage of eframe.
+const TABS_KEY: &str = "anydiff tabs";
+
 /// How many closed tabs Ctrl+Shift+T can open again.
 const CLOSED_TABS: usize = 20;
 
@@ -306,6 +309,45 @@ impl App {
         self.remove_closed_tabs(&ctx);
     }
 
+    /// The tabs that can be opened again in the next session, one line each, and the line of
+    /// the tab that was shown first: `active N`.
+    pub fn session_text(&self) -> String {
+        let mut lines = Vec::new();
+        let mut active = 0;
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if let Some(line) = tab.closed_tab().and_then(|closed| closed.to_line()) {
+                if index == self.active {
+                    active = lines.len();
+                }
+                lines.push(line);
+            }
+        }
+        format!("active {active}\n{}", lines.join("\n"))
+    }
+
+    /// Opens the tabs of the last session, as `session_text` wrote them, in place of the start
+    /// screen. Without tabs to open, the start screen stays.
+    pub fn with_session(mut self, text: &str, ctx: &egui::Context) -> App {
+        let mut active = 0;
+        let mut closed = Vec::new();
+        for line in text.lines() {
+            match line.strip_prefix("active ") {
+                Some(index) => active = index.trim().parse().unwrap_or(0),
+                None => closed.extend(ClosedTab::from_line(line)),
+            }
+        }
+        if closed.is_empty() {
+            return self;
+        }
+        let start = self.tab().new_tab();
+        self.tabs = closed
+            .into_iter()
+            .map(|closed| start.reopen(closed, ctx))
+            .collect();
+        self.active = active.min(self.tabs.len() - 1);
+        self
+    }
+
     /// What is on the screen, for the commands that can run.
     fn context(&self) -> Context {
         Context {
@@ -408,6 +450,10 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(STORAGE_KEY, self.settings().to_text());
+        // A window that a merge tool opened is not a session to open again.
+        if !self.tabs.iter().any(Session::is_merge_tool) {
+            storage.set_string(TABS_KEY, self.session_text());
+        }
     }
 
     /// The window keeps only its preferences, not the state of every widget.
@@ -424,6 +470,7 @@ pub fn run(sides: Option<[Locator; 2]>, options: Option<DiffOptions>) -> Result<
         Some([left, right]) => format!("{left}  vs  {right}  - anydiff"),
         None => "anydiff".to_string(),
     };
+    let restore = sides.is_none();
     eframe::run_native(
         "anydiff",
         native_options(title),
@@ -434,10 +481,17 @@ pub fn run(sides: Option<[Locator; 2]>, options: Option<DiffOptions>) -> Result<
                 Some([left, right]) => App::new(left, right, options, &cc.egui_ctx),
                 None => App::start().with_options(options),
             };
-            Ok(Box::new(
-                app.with_recents(Recents::of_user())
-                    .with_settings(&settings, &cc.egui_ctx),
-            ))
+            let mut app = app
+                .with_recents(Recents::of_user())
+                .with_settings(&settings, &cc.egui_ctx);
+            // Without files, the tabs of the last session open again if the user wants them.
+            if restore
+                && settings.restore_tabs
+                && let Some(text) = cc.storage.and_then(|s| s.get_string(TABS_KEY))
+            {
+                app = app.with_session(&text, &cc.egui_ctx);
+            }
+            Ok(Box::new(app))
         }),
     )
     .map_err(|e| e.to_string())

@@ -83,7 +83,13 @@ impl StartScreen {
     }
 
     /// Draws the screen. Returns the sides to open, in the order of [`StartScreen::sides`].
-    pub fn show(&mut self, ui: &mut Ui, recents: &mut Recents) -> Option<Vec<String>> {
+    /// Draws the screen. `restore_tabs` is the option to open the tabs of the last session.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        recents: &mut Recents,
+        restore_tabs: &mut bool,
+    ) -> Option<Vec<String>> {
         use egui_phosphor::regular as icon;
         let mut open = None;
         let width = ui.available_width().min(720.0);
@@ -173,6 +179,12 @@ impl StartScreen {
                             recents.remove(index);
                         }
                     }
+                    ui.add_space(16.0);
+                    ui.checkbox(restore_tabs, "Open the tabs of the last session at start")
+                        .on_hover_text(
+                            "When anydiff starts without files to compare, \
+                             it opens again the tabs that were open when it was closed",
+                        );
                 });
             });
         });

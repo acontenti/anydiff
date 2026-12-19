@@ -113,6 +113,53 @@ pub(crate) struct ClosedTab {
     file: Option<String>,
 }
 
+impl ClosedTab {
+    /// The tab as one line, for the next session: the file of the folders, or nothing, a mark
+    /// for files that may be missing, and the sides, all separated by tabs. None for a tab
+    /// that cannot be opened again from its paths, such as pasted text or a merge to an output.
+    pub(crate) fn to_line(&self) -> Option<String> {
+        let request = &self.request;
+        if request.output.is_some() || request.texts.iter().any(Option::is_some) {
+            return None;
+        }
+        let mut fields = vec![
+            self.file.clone().unwrap_or_default(),
+            if request.missing_ok { "missing" } else { "" }.to_string(),
+        ];
+        // Absolute paths, so that the next session finds them from any folder.
+        fields.extend(
+            request
+                .sides
+                .iter()
+                .map(|side| crate::start::absolute(side).to_string()),
+        );
+        (!fields.iter().any(|f| f.contains(['\t', '\n']))).then(|| fields.join("\t"))
+    }
+
+    /// Reads a line of `to_line`.
+    pub(crate) fn from_line(line: &str) -> Option<ClosedTab> {
+        let mut fields = line.split('\t');
+        let file = fields.next()?;
+        let missing_ok = fields.next()? == "missing";
+        let sides: Vec<Locator> = fields.map(Locator::parse).collect();
+        if !(2..=3).contains(&sides.len()) {
+            return None;
+        }
+        Some(ClosedTab {
+            request: Request {
+                sides,
+                output: None,
+                over_folders: false,
+                missing_ok,
+                remember: false,
+                texts: Texts::default(),
+                refresh: false,
+            },
+            file: (!file.is_empty()).then(|| file.to_string()),
+        })
+    }
+}
+
 /// The dialog that replaces one side of the comparison shown.
 struct ChangeSide {
     /// 0 for the left side, 1 for the right side.
@@ -155,6 +202,8 @@ pub struct Session {
     /// Set every frame to whether the merge succeeded, for the process that waits for the window.
     merge_outcome: Option<Arc<AtomicBool>>,
     recents: Rc<RefCell<Recents>>,
+    /// The option to open the tabs of the last session at start, shared by the tabs.
+    pub(crate) restore_tabs: Rc<std::cell::Cell<bool>>,
     /// The sides of the comparison on the screen. Empty if they are not known.
     sides: Vec<Locator>,
     /// The sides of the two files shown, if they are known and the view is not a merge.
@@ -202,6 +251,7 @@ impl Session {
             display: Display::default(),
             merge_outcome: None,
             recents: Rc::new(RefCell::new(Recents::default())),
+            restore_tabs: Rc::new(std::cell::Cell::new(false)),
             sides: Vec::new(),
             file_sides: None,
             file_texts: Texts::default(),
@@ -288,6 +338,7 @@ impl Session {
         self.theme = settings.theme;
         self.zoom = settings.zoom;
         self.files_panel = settings.files_panel;
+        self.restore_tabs.set(settings.restore_tabs);
         self.files_panel_width = settings.files_panel_width;
         ctx.set_theme(settings.theme);
         theme::set_zoom(ctx, self.zoom);
@@ -306,6 +357,7 @@ impl Session {
             zoom: self.zoom,
             files_panel: self.files_panel,
             files_panel_width: self.files_panel_width,
+            restore_tabs: self.restore_tabs.get(),
         }
     }
 
@@ -663,7 +715,11 @@ impl Session {
                 return;
             }
             match &mut self.screen {
-                Screen::Start(start) => open = start.show(ui, &mut self.recents.borrow_mut()),
+                Screen::Start(start) => {
+                    let mut restore = self.restore_tabs.get();
+                    open = start.show(ui, &mut self.recents.borrow_mut(), &mut restore);
+                    self.restore_tabs.set(restore);
+                }
                 Screen::Ready { folders, file } => {
                     if let Some(text) = self.message.as_ref() {
                         ui.colored_label(ui.visuals().error_fg_color, text.as_str());
@@ -982,6 +1038,7 @@ impl Session {
         tab.files_panel = self.files_panel;
         tab.files_panel_width = self.files_panel_width;
         tab.recents = Rc::clone(&self.recents);
+        tab.restore_tabs = Rc::clone(&self.restore_tabs);
         tab
     }
 
@@ -1147,6 +1204,7 @@ impl Session {
             NextFile => self.step_file(true, ctx),
             PreviousFile => self.step_file(false, ctx),
             BackToFolders => self.back(),
+            RestoreTabs => self.restore_tabs.set(!self.restore_tabs.get()),
             _ => match &mut self.screen {
                 Screen::Ready {
                     file: Some(view), ..

@@ -2014,3 +2014,44 @@ fn shortcuts_sheet_and_command_palette() {
         ["src/", "CHANGELOG.md", "removed.txt"]
     );
 }
+
+#[test]
+fn the_tabs_of_the_last_session_open_again() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/one.txt", "1\n")
+        .write("a/two.txt", "2\n")
+        .write("b/one.txt", "one\n")
+        .write("b/two.txt", "two\n")
+        .write("c.txt", "c\n")
+        .write("d.txt", "d\n");
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1100.0, 360.0]);
+    open_from_start(&mut harness, &path("c.txt"), &path("d.txt"));
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::T);
+    harness.run();
+    let start = harness.state_mut().start_screen().unwrap();
+    start.left.clear();
+    start.right.clear();
+    open_from_start(&mut harness, &path("a"), &path("b"));
+    for key in [egui::Key::ArrowDown, egui::Key::ArrowDown, egui::Key::Enter] {
+        harness.key_press(key);
+        harness.run();
+    }
+    assert!(shown_file(&mut harness).ends_with("two.txt"));
+    let text = harness.state().session_text();
+    assert!(text.starts_with("active 1\n"), "{text}");
+
+    // A new window opens both tabs, with the file of the folders, and shows the second one.
+    let app = App::start().with_session(&text, &egui::Context::default());
+    let mut harness = start_harness(app, [1100.0, 360.0]);
+    wait_until_loaded(&mut harness);
+    let (titles, active) = harness.state().tabs();
+    assert_eq!(titles.len(), 2);
+    assert_eq!(active, 1);
+    assert!(shown_file(&mut harness).ends_with("two.txt"));
+    assert!(harness.state_mut().folder_view().is_some());
+
+    // Without tabs to open, the start screen stays.
+    let mut app = App::start().with_session("active 0\n", &egui::Context::default());
+    assert!(app.start_screen().is_some());
+}
