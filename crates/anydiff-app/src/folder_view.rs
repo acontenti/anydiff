@@ -614,8 +614,11 @@ impl FolderView {
         }
         ui.separator();
         for (side, label) in [
-            (0, format!("{}  Delete on the left", icon::TRASH)),
-            (1, format!("{}  Delete on the right", icon::TRASH)),
+            (0, format!("{}  Move to the Trash on the left", icon::TRASH)),
+            (
+                1,
+                format!("{}  Move to the Trash on the right", icon::TRASH),
+            ),
         ] {
             let exists = has(side) || matches!(row, Row::EqualFolder { .. });
             if ui

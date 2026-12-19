@@ -1271,7 +1271,7 @@ impl Session {
         let (mut confirm, mut cancel) = (false, false);
         let verb = match action {
             FolderAction::Copy { .. } => "Copy",
-            FolderAction::Delete { .. } | FolderAction::Open { .. } => "Delete",
+            FolderAction::Delete { .. } | FolderAction::Open { .. } => "Move to the Trash",
         };
         egui::Modal::new(egui::Id::unique("anydiff folder action")).show(ctx, |ui| {
             ui.set_max_width(520.0);
@@ -1607,11 +1607,11 @@ fn describe_action(folders: &Folders, action: &FolderAction) -> String {
             folder: Some(folder),
             ..
         } => format!(
-            "Delete the folder {folder}/ on the {}, with all its files? This cannot be undone.",
+            "Move the folder {folder}/ on the {}, with all its files, to the Trash?",
             SIDE_NAMES[*side]
         ),
         FolderAction::Delete { side, pairs, .. } => format!(
-            "Delete {} on the {}? This cannot be undone.",
+            "Move {} on the {} to the Trash?",
             what(&files(pairs, *side)),
             SIDE_NAMES[*side]
         ),
@@ -1620,6 +1620,11 @@ fn describe_action(folders: &Folders, action: &FolderAction) -> String {
 }
 
 /// Copies or deletes files of the folder view on disk.
+/// Moves a file or folder to the Trash or Recycle Bin of the system.
+fn to_trash(path: &Path) -> Result<(), String> {
+    trash::delete(path).map_err(|e| format!("{}: cannot move it to the Trash: {e}", path.display()))
+}
+
 fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> {
     let sources = [&folders.left, &folders.right];
     let pairs = &folders.view.comparison.pairs;
@@ -1661,7 +1666,7 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
                 return Err("The compared folder itself is not deleted".to_string());
             }
             let path = root(*side)?.join(folder);
-            std::fs::remove_dir_all(&path).map_err(|e| io(&path, e))?;
+            to_trash(&path)?;
         }
         FolderAction::Delete {
             side, pairs: list, ..
@@ -1671,7 +1676,7 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
                 let pair = &pairs[i];
                 if let Some(entry) = [&pair.left, &pair.right][*side] {
                     let path = side_root.join(&entry.path);
-                    std::fs::remove_file(&path).map_err(|e| io(&path, e))?;
+                    to_trash(&path)?;
                 }
             }
         }

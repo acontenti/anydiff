@@ -1176,7 +1176,7 @@ fn row_menu(harness: &mut Harness<'_, App>, label: &str) {
 }
 
 #[test]
-fn copy_and_delete_files_of_folders() {
+fn copy_files_of_folders_and_ask_before_the_trash() {
     use egui_phosphor::regular as icon;
     let repo = anydiff_testutil::TestRepo::new();
     repo.write("a/one.rs", "1\n")
@@ -1222,31 +1222,16 @@ fn copy_and_delete_files_of_folders() {
     wait_until_loaded(&mut harness);
     assert_eq!(std::fs::read_to_string(dir("a/one.rs")).unwrap(), "ONE\n");
 
-    // Delete a file that is only on the right, after a question that can be cancelled.
+    // Moving a file to the Trash asks first, and Cancel keeps it. The move itself is tested in
+    // tests/trash.rs, with a Trash of its own.
     row_menu(&mut harness, "extra.txt");
     harness
-        .get_by_label(&format!("{}  Delete on the right", icon::TRASH))
+        .get_by_label(&format!("{}  Move to the Trash on the right", icon::TRASH))
         .click();
     harness.run();
     harness.get_by_label("Cancel").click();
     harness.run();
     assert!(dir("b/extra.txt").exists());
-    row_menu(&mut harness, "extra.txt");
-    harness
-        .get_by_label(&format!("{}  Delete on the right", icon::TRASH))
-        .click();
-    harness.run();
-    harness.get_by_label("Delete").click();
-    wait_until_loaded(&mut harness);
-    assert!(!dir("b/extra.txt").exists());
-    assert!(
-        harness
-            .state_mut()
-            .folder_view()
-            .unwrap()
-            .visible_paths()
-            .is_empty()
-    );
 }
 
 #[test]
