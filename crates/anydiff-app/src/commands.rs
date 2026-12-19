@@ -1,0 +1,339 @@
+//! The commands of the window, with their names and keys: the keyboard shortcuts sheet (F1)
+//! lists them, and the command palette (Ctrl+Shift+P) finds and runs them by name.
+
+/// A command that the palette can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    NewTab,
+    CloseTab,
+    ReopenTab,
+    NextTab,
+    PreviousTab,
+    Shortcuts,
+    Palette,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Theme,
+    SwapSides,
+    ChangeLeft,
+    ChangeRight,
+    History,
+    FilesPanel,
+    NextFile,
+    PreviousFile,
+    BackToFolders,
+    Refresh,
+    FilterFiles,
+    ExpandFolders,
+    CollapseFolders,
+    NextChange,
+    PreviousChange,
+    Find,
+    FindNext,
+    FindPrevious,
+    GoToLine,
+    Save,
+    Undo,
+    Redo,
+    SideBySide,
+    Unified,
+    CollapseUnchanged,
+    CompareWhitespace,
+    TrimWhitespace,
+    IgnoreWhitespace,
+    IgnoreLineEndings,
+    IgnoreCase,
+    ShowWhitespace,
+    WrapLines,
+    ScrollTogether,
+    TabWidth2,
+    TabWidth4,
+    TabWidth8,
+    ApplyNonConflicting,
+}
+
+/// What is on the screen, which decides the commands that can run.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Context {
+    /// More than one tab.
+    pub tabs: bool,
+    /// A closed tab can be opened again.
+    pub closed_tabs: bool,
+    /// A merge tool waits for this window: it stays on its merge.
+    pub merge_tool: bool,
+    /// A folder comparison, with or without a file of it over it.
+    pub folders: bool,
+    /// A file comparison or a merge.
+    pub file: bool,
+    /// The file is a merge.
+    pub merge: bool,
+    /// The file is text, not images or bytes.
+    pub text: bool,
+    /// The sides of the comparison on the screen are known.
+    pub sides: bool,
+    /// The right side is a file whose history can be shown.
+    pub history: bool,
+}
+
+use Command::*;
+
+impl Command {
+    /// Every command, in the order of the sheet.
+    pub const ALL: [Command; 47] = [
+        Palette,
+        Shortcuts,
+        NewTab,
+        CloseTab,
+        ReopenTab,
+        NextTab,
+        PreviousTab,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        Theme,
+        SwapSides,
+        ChangeLeft,
+        ChangeRight,
+        History,
+        FilesPanel,
+        NextFile,
+        PreviousFile,
+        BackToFolders,
+        Refresh,
+        FilterFiles,
+        ExpandFolders,
+        CollapseFolders,
+        NextChange,
+        PreviousChange,
+        Find,
+        FindNext,
+        FindPrevious,
+        GoToLine,
+        Save,
+        Undo,
+        Redo,
+        SideBySide,
+        Unified,
+        CollapseUnchanged,
+        CompareWhitespace,
+        TrimWhitespace,
+        IgnoreWhitespace,
+        IgnoreLineEndings,
+        IgnoreCase,
+        ShowWhitespace,
+        WrapLines,
+        ScrollTogether,
+        TabWidth2,
+        TabWidth4,
+        TabWidth8,
+        ApplyNonConflicting,
+    ];
+
+    /// What the command does, as the palette and the sheet show it.
+    pub fn name(self) -> &'static str {
+        match self {
+            NewTab => "New comparison in a new tab",
+            CloseTab => "Close the tab",
+            ReopenTab => "Open the closed tab again",
+            NextTab => "Next tab",
+            PreviousTab => "Previous tab",
+            Shortcuts => "Keyboard shortcuts",
+            Palette => "Find a command",
+            ZoomIn => "Larger text",
+            ZoomOut => "Smaller text",
+            ZoomReset => "Normal size of the text",
+            Theme => "Next theme: system, light, dark",
+            SwapSides => "Swap the left and right sides",
+            ChangeLeft => "Compare another file or folder as the left side",
+            ChangeRight => "Compare another file or folder as the right side",
+            History => "History of the right file",
+            FilesPanel => "Show or hide the list of files",
+            NextFile => "Next file of the folders",
+            PreviousFile => "Previous file of the folders",
+            BackToFolders => "Back to the folders",
+            Refresh => "Compare the folders again",
+            FilterFiles => "Filter the files by name",
+            ExpandFolders => "Expand all folders",
+            CollapseFolders => "Collapse all folders",
+            NextChange => "Next change",
+            PreviousChange => "Previous change",
+            Find => "Find in the text",
+            FindNext => "Next match",
+            FindPrevious => "Previous match",
+            GoToLine => "Go to a line",
+            Save => "Save",
+            Undo => "Undo",
+            Redo => "Redo",
+            SideBySide => "Side by side view",
+            Unified => "Unified view",
+            CollapseUnchanged => "Hide unchanged lines away from changes (unified view)",
+            CompareWhitespace => "Whitespace: compare it all",
+            TrimWhitespace => "Whitespace: ignore it at the start and end of lines",
+            IgnoreWhitespace => "Whitespace: ignore it inside lines",
+            IgnoreLineEndings => "Ignore line endings, or compare them",
+            IgnoreCase => "Ignore letter case, or compare it",
+            ShowWhitespace => "Show spaces and tabs, or hide them",
+            WrapLines => "Wrap long lines, or not",
+            ScrollTogether => "Scroll the sides together, or apart",
+            TabWidth2 => "Tab width: 2 columns",
+            TabWidth4 => "Tab width: 4 columns",
+            TabWidth8 => "Tab width: 8 columns",
+            ApplyNonConflicting => "Apply the changes that are not conflicts (merge)",
+        }
+    }
+
+    /// The group of the command in the sheet.
+    pub fn group(self) -> &'static str {
+        match self {
+            Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme => "Window",
+            NewTab | CloseTab | ReopenTab | NextTab | PreviousTab => "Tabs",
+            SwapSides | ChangeLeft | ChangeRight | History => "Comparison",
+            FilesPanel | NextFile | PreviousFile | BackToFolders | Refresh | FilterFiles
+            | ExpandFolders | CollapseFolders => "Folders",
+            NextChange | PreviousChange | Find | FindNext | FindPrevious | GoToLine | Save
+            | Undo | Redo | ApplyNonConflicting => "Text",
+            SideBySide | Unified | CollapseUnchanged | CompareWhitespace | TrimWhitespace
+            | IgnoreWhitespace | IgnoreLineEndings | IgnoreCase | ShowWhitespace | WrapLines
+            | ScrollTogether | TabWidth2 | TabWidth4 | TabWidth8 => "View",
+        }
+    }
+
+    /// The keys of the command, with Ctrl written as on the system, if it has keys.
+    pub fn keys(self) -> Option<String> {
+        let keys = match self {
+            NewTab => "Ctrl+T",
+            CloseTab => "Ctrl+W",
+            ReopenTab => "Ctrl+Shift+T",
+            NextTab => "Ctrl+Tab",
+            PreviousTab => "Ctrl+Shift+Tab",
+            Shortcuts => "F1",
+            Palette => "Ctrl+Shift+P",
+            ZoomIn => "Ctrl+Plus",
+            ZoomOut => "Ctrl+Minus",
+            ZoomReset => "Ctrl+0",
+            FilesPanel => "Ctrl+B",
+            NextFile => "Alt+Down",
+            PreviousFile => "Alt+Up",
+            BackToFolders => "Esc",
+            Refresh => "F5",
+            FilterFiles => "Ctrl+F",
+            NextChange => "F7",
+            PreviousChange => "Shift+F7",
+            Find => "Ctrl+F",
+            FindNext => "F3",
+            FindPrevious => "Shift+F3",
+            GoToLine => "Ctrl+G",
+            Save => "Ctrl+S",
+            Undo => "Ctrl+Z",
+            Redo => "Ctrl+Y",
+            _ => return None,
+        };
+        Some(system_keys(keys))
+    }
+
+    /// True if the command can run in `context`.
+    pub fn available(self, c: &Context) -> bool {
+        let free = !c.merge_tool;
+        match self {
+            Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme => true,
+            NewTab => free,
+            CloseTab => free,
+            ReopenTab => free && c.closed_tabs,
+            NextTab | PreviousTab => free && c.tabs,
+            SwapSides => free && c.sides && !c.merge,
+            ChangeLeft | ChangeRight => free && c.sides && !c.merge,
+            History => free && c.history,
+            FilesPanel | NextFile | PreviousFile | BackToFolders => c.folders && c.file,
+            Refresh | ExpandFolders | CollapseFolders => c.folders && !c.file,
+            FilterFiles => c.folders && !c.file,
+            NextChange | PreviousChange | Find | FindNext | FindPrevious | GoToLine | Save
+            | Undo | Redo | ShowWhitespace | WrapLines | ScrollTogether | TabWidth2 | TabWidth4
+            | TabWidth8 => c.file && c.text,
+            SideBySide | Unified | CollapseUnchanged | CompareWhitespace | TrimWhitespace
+            | IgnoreWhitespace | IgnoreLineEndings | IgnoreCase => c.file && c.text && !c.merge,
+            ApplyNonConflicting => c.merge,
+        }
+    }
+
+    /// True if `query` finds the command: every word of it is in its name or its keys.
+    pub fn matches(self, query: &str) -> bool {
+        let name = self.name().to_lowercase();
+        let keys = self.keys().unwrap_or_default().to_lowercase();
+        query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|word| name.contains(word) || keys.contains(word))
+    }
+}
+
+/// Keys that work in the text but are not commands, for the sheet.
+pub const TEXT_KEYS: [(&str, &str); 9] = [
+    ("Ctrl+C, Ctrl+X, Ctrl+V", "Copy, cut, paste"),
+    ("Ctrl+A", "Select all the text of a side"),
+    ("Home, End", "Start and end of the line"),
+    ("Ctrl+Home, Ctrl+End", "Start and end of the text"),
+    ("Page Up, Page Down", "A page up and down"),
+    ("Ctrl+Left, Ctrl+Right", "A word left and right"),
+    ("Double, triple click", "Select a word, a line"),
+    (
+        "Ctrl+click on >> or <<",
+        "Add the lines after those of the other side",
+    ),
+    ("Right click", "Copy the selection or the lines of a change"),
+];
+
+/// Keys written with Ctrl as the system names it: ⌘ on macOS.
+pub fn system_keys(keys: &str) -> String {
+    if cfg!(target_os = "macos") {
+        keys.replace("Ctrl+", "⌘")
+            .replace("Alt+", "⌥")
+            .replace("Shift+", "⇧")
+    } else {
+        keys.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_is_listed_once() {
+        let listed = Command::ALL;
+        for (i, command) in listed.iter().enumerate() {
+            assert!(!listed[i + 1..].contains(command), "{command:?}");
+        }
+    }
+
+    #[test]
+    fn words_find_commands() {
+        assert!(NextChange.matches("next ch"));
+        assert!(NextChange.matches("F7"));
+        assert!(!NextChange.matches("previous"));
+        assert!(TabWidth8.matches("tab 8"));
+        assert!(Save.matches(""));
+    }
+
+    #[test]
+    fn availability() {
+        let file = Context {
+            file: true,
+            text: true,
+            sides: true,
+            ..Context::default()
+        };
+        assert!(NextChange.available(&file));
+        assert!(!NextFile.available(&file));
+        assert!(!Refresh.available(&file));
+        let merge_tool = Context {
+            merge: true,
+            merge_tool: true,
+            ..file
+        };
+        assert!(!NewTab.available(&merge_tool));
+        assert!(!SwapSides.available(&merge_tool));
+        assert!(ApplyNonConflicting.available(&merge_tool));
+        assert!(!IgnoreCase.available(&merge_tool));
+    }
+}

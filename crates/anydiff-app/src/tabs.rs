@@ -10,9 +10,11 @@ use anydiff_core::{DiffOptions, Locator};
 use egui::{Key, Modifiers, Ui};
 
 use crate::app::{ClosedTab, Loaded, Session, TabEvent};
+use crate::commands::{Command, Context};
 use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
 use crate::history_panel::HistoryPanel;
+use crate::palette::{self, Outcome, Palette};
 use crate::settings::{STORAGE_KEY, Settings};
 use crate::start::{Recents, StartScreen};
 use crate::theme;
@@ -28,6 +30,10 @@ pub struct App {
     styled: bool,
     /// What the closed tabs showed, the last closed at the end.
     closed: Vec<ClosedTab>,
+    /// The command palette, while it is open.
+    palette: Option<Palette>,
+    /// The sheet of keyboard shortcuts is open.
+    sheet: bool,
 }
 
 /// How many closed tabs Ctrl+Shift+T can open again.
@@ -42,6 +48,8 @@ impl App {
             recents,
             styled: false,
             closed: Vec::new(),
+            palette: None,
+            sheet: false,
         }
     }
 
@@ -180,10 +188,37 @@ impl App {
             self.styled = true;
         }
         self.close_window_after_questions(&ctx);
+        let context = self.context();
+        // The palette and the sheet take their keys before the tab, which also uses Esc and Enter.
+        let mut command = None;
+        if let Some(palette) = &mut self.palette {
+            match palette.take_keys(&ctx, &context) {
+                Outcome::Stay => {}
+                Outcome::Close => self.palette = None,
+                Outcome::Run(chosen) => {
+                    self.palette = None;
+                    command = Some(chosen);
+                }
+            }
+        } else if self.sheet && palette::take_sheet_keys(&ctx) {
+            self.sheet = false;
+        }
+        let (palette_key, sheet_key) = ctx.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P),
+                i.consume_key(Modifiers::NONE, Key::F1),
+            )
+        });
+        if palette_key {
+            command = Some(Command::Palette);
+        } else if sheet_key {
+            command = Some(Command::Shortcuts);
+        }
+        let overlay = self.palette.is_some() || self.sheet;
         // A window that a merge tool waits for stays on its merge.
         let free = !self.tab().is_merge_tool();
         let keys = ctx.input_mut(|i| {
-            if !free {
+            if !free || overlay {
                 None
             } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::T) {
                 Some(TabEvent::Reopen)
@@ -217,7 +252,24 @@ impl App {
         tab.strip = titles;
         tab.strip_index = active;
         tab.show(ui);
-        let event = keys.or(tab.tab_event.take());
+        let mut event = keys.or(tab.tab_event.take());
+        command = command.or(tab.command.take());
+        if let Some(palette) = &mut self.palette {
+            match palette.show(&ctx, &context) {
+                Outcome::Stay => {}
+                Outcome::Close => self.palette = None,
+                Outcome::Run(chosen) => {
+                    self.palette = None;
+                    command = Some(chosen);
+                }
+            }
+        }
+        if self.sheet && palette::show_sheet(&ctx) {
+            self.sheet = false;
+        }
+        if let Some(command) = command.filter(|c| c.available(&context)) {
+            event = event.or(self.run_command(command, &ctx));
+        }
         match event {
             Some(TabEvent::New) => {
                 let tab = self.tab().new_tab();
@@ -252,6 +304,43 @@ impl App {
             _ => {}
         }
         self.remove_closed_tabs(&ctx);
+    }
+
+    /// What is on the screen, for the commands that can run.
+    fn context(&self) -> Context {
+        Context {
+            tabs: self.tabs.len() > 1,
+            closed_tabs: !self.closed.is_empty(),
+            ..self.tab().context()
+        }
+    }
+
+    /// Runs a command of the palette or of its keys. The commands of the tabs come back as
+    /// events, which the tabs then handle.
+    fn run_command(&mut self, command: Command, ctx: &egui::Context) -> Option<TabEvent> {
+        let count = self.tabs.len();
+        match command {
+            Command::Palette => {
+                self.sheet = false;
+                self.palette = match self.palette {
+                    Some(_) => None,
+                    None => Some(Palette::new()),
+                };
+            }
+            Command::Shortcuts => {
+                self.palette = None;
+                self.sheet = !self.sheet;
+            }
+            Command::NewTab => return Some(TabEvent::New),
+            Command::CloseTab => return Some(TabEvent::Close(self.active)),
+            Command::ReopenTab => return Some(TabEvent::Reopen),
+            Command::NextTab => return Some(TabEvent::Select((self.active + 1) % count)),
+            Command::PreviousTab => {
+                return Some(TabEvent::Select((self.active + count - 1) % count));
+            }
+            _ => self.tab_mut().run_command(command, ctx),
+        }
+        None
     }
 
     /// Shows a tab.

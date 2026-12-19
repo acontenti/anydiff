@@ -128,6 +128,7 @@ Choosing what to compare:
 Preferences:
 
 - Ctrl+Plus and Ctrl+Minus make the text larger and smaller, and Ctrl+0 sets the normal size.
+- F1, or the question mark of the title bar, shows the keyboard shortcuts. Ctrl+Shift+P opens the command palette: type words of the name of a command, or its keys, choose it with the arrows and run it with Enter or a click. It lists only the commands that work on the screen, also those without keys, such as the view options. On macOS, Cmd takes the place of Ctrl.
 - The window keeps its size, position, theme, text size, view mode, the hiding of unchanged lines and comparison options, including the pattern of ignored lines, for the next time, in `app.ron` in the same `anydiff` folder as the recent list. On Windows that file is in `anydiff\data`.
 - `--trim-whitespace`, `-w`, `--strict-eol`, `-i` and `-I` on the command line replace the saved comparison options for that window.
 

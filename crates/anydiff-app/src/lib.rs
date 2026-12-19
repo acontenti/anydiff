@@ -1,6 +1,7 @@
 mod app;
 pub mod binary_view;
 mod colors;
+pub mod commands;
 mod editor;
 mod external;
 mod file_view;
@@ -8,6 +9,7 @@ mod folder_view;
 mod highlight;
 pub mod history_panel;
 pub mod layout;
+mod palette;
 mod pane;
 mod settings;
 mod start;

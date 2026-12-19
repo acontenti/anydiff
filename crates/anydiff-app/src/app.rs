@@ -10,6 +10,7 @@ use anydiff_core::content::decode;
 use anydiff_core::{CompareOptions, DiffOptions, Entry, Locator, NodeKind, Rev, Source};
 use egui::{Key, Ui};
 
+use crate::commands::{Command, Context};
 use crate::file_view::{Display, FileView, ViewMode};
 use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
@@ -139,6 +140,8 @@ pub struct Session {
     pub(crate) strip_index: usize,
     /// What a click on the tabs of the title bar asks for. The tabs take it.
     pub(crate) tab_event: Option<TabEvent>,
+    /// A command that the title bar asks for, such as the sheet of keys. The tabs take it.
+    pub(crate) command: Option<Command>,
     /// The title of the window for this tab.
     pub(crate) window_title: String,
     logo: Option<egui::TextureHandle>,
@@ -190,6 +193,7 @@ impl Session {
             strip: Vec::new(),
             strip_index: 0,
             tab_event: None,
+            command: None,
             window_title: "anydiff".to_string(),
             logo: None,
             options: DiffOptions::default(),
@@ -618,15 +622,11 @@ impl Session {
             TitleAction::None => {}
             TitleAction::Back => self.back(),
             TitleAction::Swap => self.swap(&ctx),
-            TitleAction::History => {
-                self.history = match (&self.history, &self.file_sides) {
-                    (None, Some([_, right])) => Some(HistoryPanel::load(right.clone(), &ctx)),
-                    _ => None,
-                };
-            }
+            TitleAction::History => self.toggle_history(&ctx),
             TitleAction::Start => self.tab_event = Some(TabEvent::New),
             TitleAction::Files => self.files_panel = !self.files_panel,
             TitleAction::Tab(event) => self.tab_event = Some(event),
+            TitleAction::Command(command) => self.command = Some(command),
         }
         if self.shows_files_panel_button()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B))
@@ -693,20 +693,8 @@ impl Session {
         if let Some(sides) = open {
             self.open_start_sides(&sides, &ctx);
         }
-        if let Some(side) = change
-            && let Some((sides, _)) = self.shown_sides()
-        {
-            let pasted = self.shown_texts()[side].clone();
-            self.change = Some(ChangeSide {
-                side,
-                text: if pasted.is_some() {
-                    String::new()
-                } else {
-                    sides[side].to_string()
-                },
-                paste: pasted.is_some(),
-                pasted: pasted.map(|t| t.to_string()).unwrap_or_default(),
-            });
+        if let Some(side) = change {
+            self.open_change_dialog(side);
         }
         if go_back {
             self.back();
@@ -1083,11 +1071,92 @@ impl Session {
                 None
             }
         });
-        if let Some(zoom) = zoom
-            && zoom != self.zoom
-        {
+        if let Some(zoom) = zoom {
+            self.set_zoom(zoom, ctx);
+        }
+    }
+
+    fn set_zoom(&mut self, zoom: f32, ctx: &egui::Context) {
+        if zoom != self.zoom {
             self.zoom = zoom;
             theme::set_zoom(ctx, zoom);
+        }
+    }
+
+    /// Opens the dialog that replaces a side of the comparison shown: 0 left, 1 right.
+    fn open_change_dialog(&mut self, side: usize) {
+        let Some((sides, _)) = self.shown_sides() else {
+            return;
+        };
+        let pasted = self.shown_texts()[side].clone();
+        self.change = Some(ChangeSide {
+            side,
+            text: if pasted.is_some() {
+                String::new()
+            } else {
+                sides[side].to_string()
+            },
+            paste: pasted.is_some(),
+            pasted: pasted.map(|t| t.to_string()).unwrap_or_default(),
+        });
+    }
+
+    /// Shows the history of the right file of the comparison, or closes it.
+    fn toggle_history(&mut self, ctx: &egui::Context) {
+        self.history = match (&self.history, &self.file_sides) {
+            (None, Some([_, right])) => Some(HistoryPanel::load(right.clone(), ctx)),
+            _ => None,
+        };
+    }
+
+    /// What is on the screen, for the commands that can run.
+    pub(crate) fn context(&self) -> Context {
+        let free = self.merge_outcome.is_none();
+        let (folders, file) = match &self.screen {
+            Screen::Ready { folders, file } => (folders.is_some(), file.as_deref()),
+            Screen::Start(_) => (false, None),
+        };
+        let loading = self.loading.is_some();
+        Context {
+            merge_tool: !free,
+            folders: folders && !loading,
+            file: file.is_some() && !loading,
+            merge: file.is_some_and(FileView::is_merge),
+            text: file.is_some_and(FileView::is_text),
+            sides: !loading && self.shown_sides().is_some(),
+            history: free
+                && ((self.file_sides.is_some() && self.file_texts[1].is_none())
+                    || self.history.is_some()),
+            ..Context::default()
+        }
+    }
+
+    /// Runs a command of the palette that belongs to this tab.
+    pub(crate) fn run_command(&mut self, command: Command, ctx: &egui::Context) {
+        use Command::*;
+        match command {
+            ZoomIn => self.set_zoom(theme::zoom_step(self.zoom, 1), ctx),
+            ZoomOut => self.set_zoom(theme::zoom_step(self.zoom, -1), ctx),
+            ZoomReset => self.set_zoom(1.0, ctx),
+            Theme => ctx.set_theme(theme::next(ctx.options(|o| o.theme_preference))),
+            SwapSides => self.swap(ctx),
+            ChangeLeft => self.open_change_dialog(0),
+            ChangeRight => self.open_change_dialog(1),
+            History => self.toggle_history(ctx),
+            FilesPanel => self.files_panel = !self.files_panel,
+            NextFile => self.step_file(true, ctx),
+            PreviousFile => self.step_file(false, ctx),
+            BackToFolders => self.back(),
+            _ => match &mut self.screen {
+                Screen::Ready {
+                    file: Some(view), ..
+                } => view.run(command, ctx),
+                Screen::Ready {
+                    folders: Some(folders),
+                    ..
+                } => folders.view.run(command),
+                _ => {}
+            },
         }
     }
 
@@ -1369,6 +1438,13 @@ impl Session {
                     {
                         ui.ctx().set_theme(theme::next(preference));
                     }
+                    if ui
+                        .button(icon::QUESTION)
+                        .on_hover_text("Keyboard shortcuts (F1)")
+                        .clicked()
+                    {
+                        action = TitleAction::Command(Command::Shortcuts);
+                    }
                     if !on_start
                         && ui
                             .button(icon::PLUS)
@@ -1518,6 +1594,8 @@ impl Session {
 
 /// What a click in the title bar asks for.
 enum TitleAction {
+    /// A command for the tabs, such as the sheet of keys.
+    Command(Command),
     /// Show or hide the panel of files.
     Files,
     None,

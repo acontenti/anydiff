@@ -295,6 +295,26 @@ impl FolderView {
         }
     }
 
+    /// Runs a command of the palette that belongs to the folder view.
+    pub fn run(&mut self, command: crate::commands::Command) {
+        use crate::commands::Command;
+        match command {
+            Command::Refresh => self.refresh_request = true,
+            Command::FilterFiles => self.focus_filter = true,
+            Command::ExpandFolders => {
+                self.collapsed.clear();
+                self.rebuild_rows();
+            }
+            Command::CollapseFolders => {
+                let mut folders = Vec::new();
+                collect_folders(&self.root, "", &mut folders);
+                self.collapsed = folders.into_iter().collect();
+                self.rebuild_rows();
+            }
+            _ => {}
+        }
+    }
+
     /// The folders on disk of the left and right side, where they are on disk.
     pub fn set_roots(&mut self, roots: [Option<&std::path::Path>; 2]) {
         self.on_disk = roots.map(|root| root.is_some());

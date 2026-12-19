@@ -1938,3 +1938,75 @@ fn the_lines_of_a_change_are_copied_from_its_menu() {
     right_click(&mut harness, egui::pos2(200.0, 112.0));
     assert!(harness.query_by_label(&copy_left).is_none());
 }
+
+/// Types in the field that has the keyboard.
+fn type_text(harness: &mut Harness<'_, App>, text: &str) {
+    harness.event(egui::Event::Text(text.to_string()));
+    harness.run();
+}
+
+#[test]
+fn shortcuts_sheet_and_command_palette() {
+    use egui::{Key, Modifiers};
+    let (_repo, app) = folder_app();
+    let mut harness = start_harness(app, [1000.0, 520.0]);
+    open_main_rs(&mut harness);
+
+    // F1 shows the keys; Esc closes the sheet and leaves the file open.
+    harness.key_press(Key::F1);
+    harness.run();
+    assert!(harness.query_all_by_label("Keyboard shortcuts").count() > 0);
+    save(&mut harness, "shortcuts");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert_eq!(harness.query_all_by_label("Keyboard shortcuts").count(), 0);
+    assert!(harness.state().shows_file());
+    // The question mark of the title bar shows it too.
+    harness
+        .get_by_label(egui_phosphor::regular::QUESTION)
+        .click();
+    harness.run();
+    assert!(harness.query_all_by_label("Keyboard shortcuts").count() > 0);
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert_eq!(harness.query_all_by_label("Keyboard shortcuts").count(), 0);
+
+    // The palette runs a command found by name, with Enter.
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
+    harness.run();
+    type_text(&mut harness, "unified");
+    save(&mut harness, "palette");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(harness.query_by_label("Unified view").is_none());
+    assert_eq!(
+        harness.state_mut().file_view().unwrap().mode,
+        anydiff_app::ViewMode::Unified
+    );
+    assert!(harness.state().shows_file());
+
+    // Down chooses the next command found, and Esc closes the palette, not the file.
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
+    harness.run();
+    type_text(&mut harness, "file");
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(harness.state().shows_file());
+
+    // A command of the folders: back, then collapse all folders.
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
+    harness.run();
+    type_text(&mut harness, "back to");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert!(!harness.state().shows_file());
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
+    harness.run();
+    type_text(&mut harness, "collapse all");
+    harness.key_press(Key::Enter);
+    harness.run();
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().visible_paths(),
+        ["src/", "CHANGELOG.md", "removed.txt"]
+    );
+}

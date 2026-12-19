@@ -637,6 +637,76 @@ impl FileView {
         self.offsets.clone()
     }
 
+    /// Runs a command of the palette that belongs to the file view.
+    pub fn run(&mut self, command: crate::commands::Command, ctx: &egui::Context) {
+        use crate::commands::Command::*;
+        let before = self.options;
+        let mut display = self.display;
+        match command {
+            NextChange => self.step(true),
+            PreviousChange => self.step(false),
+            Find => {
+                if self.find.is_none() {
+                    self.toggle_find();
+                }
+            }
+            FindNext => self.find_next(true),
+            FindPrevious => self.find_next(false),
+            GoToLine => self.open_go_to(),
+            Save => {
+                self.save_all();
+            }
+            Undo | Redo => {
+                // A merge edits its result.
+                let pane = if self.merge.is_some() { 1 } else { self.active };
+                let editor = &mut self.panes[pane].editor;
+                let changed = if command == Undo {
+                    editor.undo()
+                } else {
+                    editor.redo()
+                };
+                if changed {
+                    self.refresh_diff(ctx);
+                    self.reveal_cursor = true;
+                }
+            }
+            SideBySide => self.mode = ViewMode::SideBySide,
+            Unified => self.mode = ViewMode::Unified,
+            CollapseUnchanged => self.set_collapse(!self.collapse),
+            CompareWhitespace => self.options.whitespace = Whitespace::Exact,
+            TrimWhitespace => self.options.whitespace = Whitespace::Trim,
+            IgnoreWhitespace => self.options.whitespace = Whitespace::Ignore,
+            IgnoreLineEndings => {
+                self.options.ignore_line_endings = !self.options.ignore_line_endings;
+            }
+            IgnoreCase => self.options.ignore_case = !self.options.ignore_case,
+            ShowWhitespace => display.whitespace = !display.whitespace,
+            WrapLines => {
+                display.wrap = !self.wraps();
+                self.auto_wrap = false;
+            }
+            ScrollTogether => display.sync_scroll = !display.sync_scroll,
+            TabWidth2 => display.tab_width = 2,
+            TabWidth4 => display.tab_width = 4,
+            TabWidth8 => display.tab_width = 8,
+            ApplyNonConflicting => {
+                self.apply_non_conflicting();
+            }
+            _ => {}
+        }
+        if self.options != before && self.merge.is_none() {
+            self.recompute_now();
+        }
+        if display != self.display {
+            self.set_display(display);
+        }
+    }
+
+    /// True if the view shows text, not images or bytes.
+    pub fn is_text(&self) -> bool {
+        self.binary.is_none()
+    }
+
     /// How the text is shown.
     pub fn display(&self) -> Display {
         self.display
