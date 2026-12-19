@@ -3,7 +3,7 @@
 use anydiff_core::{DiffOptions, Whitespace};
 use egui::ThemePreference;
 
-use crate::file_view::ViewMode;
+use crate::file_view::{Display, ViewMode};
 
 /// Key of the preferences in the storage of eframe.
 pub const STORAGE_KEY: &str = "anydiff settings";
@@ -22,6 +22,8 @@ pub struct Settings {
     /// Hide unchanged lines of the unified view away from changes.
     pub collapse: bool,
     pub zoom: f32,
+    /// Whitespace marks, tab width, line wrap and scrolling together of the file views.
+    pub display: Display,
     /// Show the panel of files beside a file of a folder comparison, and its width.
     pub files_panel: bool,
     pub files_panel_width: f32,
@@ -35,6 +37,7 @@ impl Default for Settings {
             mode: ViewMode::SideBySide,
             collapse: true,
             zoom: 1.0,
+            display: Display::default(),
             files_panel: true,
             files_panel_width: FILES_PANEL_WIDTH,
         }
@@ -62,7 +65,12 @@ impl Settings {
             "theme={theme}\nwhitespace={whitespace}\nignore_line_endings={}\nview={mode}\ncollapse_unchanged={}\nzoom={}\n",
             self.options.ignore_line_endings, self.collapse, self.zoom
         ) + &format!(
-            "files_panel={}\nfiles_panel_width={}\nignore_case={}\nignore_lines={}\n",
+            "show_whitespace={}\ntab_width={}\nwrap_lines={}\nsync_scroll={}\n\
+             files_panel={}\nfiles_panel_width={}\nignore_case={}\nignore_lines={}\n",
+            self.display.whitespace,
+            self.display.tab_width,
+            self.display.wrap,
+            self.display.sync_scroll,
             self.files_panel,
             self.files_panel_width,
             self.options.ignore_case,
@@ -103,6 +111,28 @@ impl Settings {
                 ("collapse_unchanged", value) => {
                     if let Ok(value) = value.parse() {
                         settings.collapse = value;
+                    }
+                }
+                ("show_whitespace", value) => {
+                    if let Ok(value) = value.parse() {
+                        settings.display.whitespace = value;
+                    }
+                }
+                ("tab_width", value) => {
+                    if let Ok(width) = value.parse::<usize>()
+                        && crate::text::TAB_WIDTHS.contains(&width)
+                    {
+                        settings.display.tab_width = width;
+                    }
+                }
+                ("wrap_lines", value) => {
+                    if let Ok(value) = value.parse() {
+                        settings.display.wrap = value;
+                    }
+                }
+                ("sync_scroll", value) => {
+                    if let Ok(value) = value.parse() {
+                        settings.display.sync_scroll = value;
                     }
                 }
                 ("files_panel", value) => {
@@ -155,6 +185,12 @@ mod tests {
             mode: ViewMode::Unified,
             collapse: false,
             zoom: 1.25,
+            display: Display {
+                whitespace: true,
+                tab_width: 8,
+                wrap: true,
+                sync_scroll: false,
+            },
             files_panel: false,
             files_panel_width: 333.5,
         };

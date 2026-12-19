@@ -75,6 +75,30 @@ impl Link {
     }
 }
 
+/// How the text of a file view is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Display {
+    /// Show a dot for each space and an arrow for each tab.
+    pub whitespace: bool,
+    /// Columns from one tab stop to the next.
+    pub tab_width: usize,
+    /// Break long lines at the width of their pane.
+    pub wrap: bool,
+    /// Scroll the sides together, so that the changes stay side by side.
+    pub sync_scroll: bool,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Display {
+            whitespace: false,
+            tab_width: 4,
+            wrap: false,
+            sync_scroll: true,
+        }
+    }
+}
+
 /// What the user chose for one side of a merge change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Choice {
@@ -344,6 +368,10 @@ pub struct FileView {
     rows: Vec<Row>,
     /// Hide unchanged lines of the unified view, except the ones around changes.
     pub collapse: bool,
+    /// Whitespace marks, width of a tab, line wrap and scrolling together.
+    display: Display,
+    /// Align the other sides with the active one in the next frame.
+    align_sides: bool,
     /// Hidden runs that the user opened, by their first left line.
     unfolded: std::collections::HashSet<u32>,
     /// Row of the unified view where each hunk starts.
@@ -475,6 +503,8 @@ impl FileView {
             merge_version: 0,
             rows: Vec::new(),
             collapse: true,
+            display: Display::default(),
+            align_sides: false,
             unfolded: std::collections::HashSet::new(),
             hunk_rows: Vec::new(),
             mode: ViewMode::SideBySide,
@@ -521,6 +551,50 @@ impl FileView {
     }
 
     /// The button and menu of the pattern of lines whose changes are left out.
+    /// The menu of how the text is shown: whitespace, tab width, line wrap, scrolling together.
+    fn display_menu(&mut self, ui: &mut Ui) {
+        use egui_phosphor::regular as icon;
+        let mut display = self.display;
+        egui::containers::menu::MenuButton::new(icon::SLIDERS_HORIZONTAL)
+            .ui(ui, |ui| {
+                ui.checkbox(&mut display.whitespace, "Show spaces and tabs");
+                ui.checkbox(&mut display.sync_scroll, "Scroll the sides together")
+                    .on_hover_text(
+                        "Off: each side scrolls on its own. \
+                         F7 still brings a change into view on every side.",
+                    );
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Tab width");
+                    for width in crate::text::TAB_WIDTHS {
+                        ui.selectable_value(&mut display.tab_width, width, width.to_string());
+                    }
+                });
+            })
+            .0
+            .on_hover_text("View: whitespace, tabs, scrolling");
+        if display != self.display {
+            self.set_display(display);
+        }
+    }
+
+    /// The first visible line of each pane, with a fraction while scrolling.
+    pub fn top_lines(&self) -> Vec<f32> {
+        self.offsets.clone()
+    }
+
+    /// How the text is shown.
+    pub fn display(&self) -> Display {
+        self.display
+    }
+
+    /// Shows the text as `display` says. Scrolling together again aligns the sides at once.
+    pub fn set_display(&mut self, display: Display) {
+        self.align_sides |= display.sync_scroll && !self.display.sync_scroll;
+        self.display = display;
+        crate::text::set_tab_width(display.tab_width);
+    }
+
     fn ignored_lines_menu(&mut self, ui: &mut Ui) {
         use egui_phosphor::regular as icon;
         let active = self.options.ignore_lines.is_some();
@@ -1179,6 +1253,8 @@ impl FileView {
 
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // The width of a tab is the one of the view on the screen, as tabs of the window differ.
+        crate::text::set_tab_width(self.display.tab_width);
         // Ctrl+S saves also when the text does not have the focus, as after a click on a button.
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
             self.save_all();
@@ -1299,6 +1375,7 @@ impl FileView {
                         self.save_all();
                     }
                 }
+                self.display_menu(ui);
                 let finding = self.find.is_some();
                 if ui
                     .selectable_label(finding, icon::MAGNIFYING_GLASS)
@@ -1439,7 +1516,12 @@ impl FileView {
             .iter()
             .find(|(value, ..)| *value == self.options.whitespace)
             .map_or("", |(_, name, _)| name);
-        let label = format!("Whitespace: {current}");
+        // Line endings are compared only on request: the label says so then.
+        let label = if self.options.ignore_line_endings {
+            format!("Whitespace: {current}")
+        } else {
+            format!("Whitespace: {current}, line endings")
+        };
         egui::ComboBox::from_id_salt("anydiff whitespace")
             .selected_text(&label)
             .show_ui(ui, |ui| {
@@ -1447,11 +1529,12 @@ impl FileView {
                     ui.selectable_value(&mut self.options.whitespace, value, name)
                         .on_hover_text(tip);
                 }
+                ui.separator();
+                ui.checkbox(&mut self.options.ignore_line_endings, "Ignore line endings")
+                    .on_hover_text("Compare CRLF, CR and LF as equal");
             })
             .response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
-        ui.checkbox(&mut self.options.ignore_line_endings, "Ignore line endings")
-            .on_hover_text("Compare CRLF, CR and LF as equal");
         if ui
             .selectable_label(self.options.ignore_case, "Aa")
             .on_hover_text("Ignore case: compare upper and lower case letters as equal")
@@ -2100,7 +2183,7 @@ impl FileView {
                     let total = self.panes[pane].editor.lines().len() as f32;
                     let fraction = (point.y - rect.top()) / rect.height();
                     self.offsets[pane] = fraction * total - geometry.visible / 2.0;
-                    self.sync(pane, geometry.visible);
+                    self.follow(pane, geometry.visible);
                     return;
                 }
             }
@@ -2156,7 +2239,7 @@ impl FileView {
             .unwrap_or(self.panes.len() - 1);
         if delta.y != 0.0 {
             self.offsets[side] -= delta.y / geometry.line_height;
-            self.sync(side, geometry.visible);
+            self.follow(side, geometry.visible);
         }
         if delta.x != 0.0 {
             let narrowest = geometry
@@ -2326,7 +2409,21 @@ impl FileView {
             } else if x > self.horizontal + width - 40.0 {
                 self.horizontal = x - width + 80.0;
             }
+            self.follow(self.active, visible);
+        }
+        if std::mem::take(&mut self.align_sides) {
             self.sync(self.active, visible);
+        }
+    }
+
+    /// After pane `master` scrolled: the other panes follow it if the sides scroll together,
+    /// and otherwise only `master` is kept inside its text.
+    fn follow(&mut self, master: usize, visible: f32) {
+        if self.display.sync_scroll {
+            self.sync(master, visible);
+        } else {
+            let len = self.panes[master].editor.lines().len() as u32;
+            self.offsets[master] = clamp_offset(self.offsets[master], len, visible);
         }
     }
 
@@ -2504,6 +2601,16 @@ impl FileView {
                 }
                 let r = Rect::from_x_y_ranges(x_of(start)..=right, y..=y + line_height);
                 text_painter.rect_filled(r, 0.0, selection_color);
+            }
+            if self.display.whitespace {
+                crate::text::paint_whitespace(
+                    &text_painter,
+                    text,
+                    x_of,
+                    y,
+                    line_height,
+                    palette.line_number.gamma_multiply(0.7),
+                );
             }
             text_painter.galley(origin, galley, palette.text);
         }
@@ -3180,11 +3287,25 @@ impl FileView {
                 &font,
             );
             let galley = text_painter.layout_job(job);
-            text_painter.galley(
-                pos2(text_rect.left() - self.horizontal, y),
-                galley,
-                palette.text,
-            );
+            let origin = pos2(text_rect.left() - self.horizontal, y);
+            if self.display.whitespace {
+                let text = pane.editor.line(line);
+                crate::text::paint_whitespace(
+                    &text_painter,
+                    text,
+                    |byte| {
+                        origin.x
+                            + galley
+                                .pos_from_cursor(CCursor::new(expanded_index(text, byte)))
+                                .min
+                                .x
+                    },
+                    y,
+                    line_height,
+                    palette.line_number.gamma_multiply(0.7),
+                );
+            }
+            text_painter.galley(origin, galley, palette.text);
         }
     }
 }

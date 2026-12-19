@@ -75,7 +75,8 @@ pub struct Pane {
     seen_version: u64,
     changed_at: Instant,
     /// Editor version and the visual width of the longest line.
-    columns: std::cell::Cell<(u64, usize)>,
+    /// Widest line, for the version of the text and the width of a tab it was measured with.
+    columns: std::cell::Cell<(u64, usize, usize)>,
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -142,7 +143,7 @@ impl Pane {
             styles: None,
             seen_version: 0,
             changed_at: Instant::now(),
-            columns: std::cell::Cell::new((u64::MAX, 0)),
+            columns: std::cell::Cell::new((u64::MAX, 0, 0)),
         }
     }
 
@@ -181,16 +182,16 @@ impl Pane {
 
     /// Visual width of the longest line in columns, with tabs expanded.
     pub fn max_columns(&self) -> usize {
-        let version = self.editor.version();
-        let (cached, columns) = self.columns.get();
-        if cached == version {
+        let (version, tab) = (self.editor.version(), crate::text::tab_width());
+        let (cached, cached_tab, columns) = self.columns.get();
+        if (cached, cached_tab) == (version, tab) {
             return columns;
         }
         let columns = (0..self.editor.lines().len())
             .map(|line| crate::text::expanded_index(self.editor.line(line), usize::MAX))
             .max()
             .unwrap_or(0);
-        self.columns.set((version, columns));
+        self.columns.set((version, tab, columns));
         columns
     }
 

@@ -1689,3 +1689,56 @@ fn closed_tabs_open_again() {
     harness.run();
     assert_eq!(harness.state().tabs().0.len(), 2);
 }
+
+#[test]
+fn whitespace_tabs_and_scrolling_apart() {
+    use anydiff_app::Display;
+    let lines = |name: &str| {
+        (0..200)
+            .map(|i| format!("\t{name} {i}  end\n"))
+            .collect::<String>()
+    };
+    let app = App::from_loaded(Loaded::Files(
+        input("a.txt", &lines("left")),
+        input("b.txt", &lines("right")),
+    ));
+    let mut harness = start_harness(app, [1000.0, 400.0]);
+    let display = Display {
+        whitespace: true,
+        tab_width: 8,
+        ..Display::default()
+    };
+    harness
+        .state_mut()
+        .file_view()
+        .unwrap()
+        .set_display(display);
+    harness.run();
+    save(&mut harness, "whitespace");
+    assert_eq!(harness.state().settings().display, display);
+
+    // Each side scrolls on its own.
+    let view = harness.state_mut().file_view().unwrap();
+    view.set_display(Display {
+        sync_scroll: false,
+        ..display
+    });
+    harness.event(egui::Event::PointerMoved(egui::pos2(200.0, 200.0)));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -10.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    let tops = harness.state_mut().file_view().unwrap().top_lines();
+    assert!(tops[0] > 5.0, "{tops:?}");
+    assert_eq!(tops[1], 0.0);
+    // Scrolling together again aligns the right side with the left one.
+    let view = harness.state_mut().file_view().unwrap();
+    view.set_display(display);
+    harness.run();
+    let tops = harness.state_mut().file_view().unwrap().top_lines();
+    assert_eq!(tops[0], tops[1]);
+}

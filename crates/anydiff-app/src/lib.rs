@@ -17,7 +17,7 @@ mod theme;
 mod window;
 
 pub use app::{FolderInput, Loaded, MergeInput};
-pub use file_view::{FileView, ViewMode};
+pub use file_view::{Display, FileView, ViewMode};
 pub use folder_view::{Filters, FolderView};
 pub use layout::Side;
 pub use pane::FileInput;

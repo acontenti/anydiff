@@ -140,7 +140,7 @@ Files:
 - The status bar shows the line and column of the cursor, the selection, the encoding and the line breaks.
 - A file that is not text is shown as an image or as bytes. PNG, JPEG, GIF, BMP, ICO, WebP and TIFF images are shown side by side, with their format, size in pixels and size in bytes. Two images of the same size can also be shown as one image with the pixels that differ in red. Any other file, and any image with the Hex button, is shown in hexadecimal, 16 bytes a row, with the bytes that differ at the same offset marked. The bytes are compared offset by offset, so an inserted byte marks every byte after it.
 - F7 and Shift+F7 go to the next and previous change. Page Up, Page Down, Ctrl+Home and Ctrl+End scroll.
-- The toolbar sets whitespace comparison, line endings, letter case, and side by side or unified view. The `Aa` button ignores letter case, and the menu of the funnel button takes a regular expression of lines to ignore, as `-I` does.
+- The toolbar sets whitespace comparison, letter case, and side by side or unified view. The whitespace menu also turns the comparison of line endings on and off. The `Aa` button ignores letter case, and the menu of the funnel button takes a regular expression of lines to ignore, as `-I` does.
 - The unified view hides unchanged lines that are more than 3 lines away from a change, as one row that says how many they are. Click the row to show them. The button next to the view buttons turns this off and on.
 
 Merge:
@@ -164,6 +164,7 @@ Editing:
 - The `>>` and `<<` buttons between the sides replace a block of the side that can be edited with the block of the other side. Ctrl+click inserts the block after it instead.
 - The comparison is updated while you type. Texts larger than 256 KB are compared on a background thread.
 - Ctrl+F opens the find bar. Enter, Shift+Enter, F3 and Shift+F3 go to the next and previous match.
+- The sliders button of the toolbar shows a dot for each space and an arrow for each tab, sets the width of a tab to 2, 4 or 8 columns, and lets each side scroll on its own. Turned back on, scrolling together aligns the sides again. F7 brings a change into view on every side also when they scroll apart. The choices are kept between runs.
 - Ctrl+G opens a bar that moves the cursor of the active side to a line, or to `LINE:COLUMN`. A line past the end goes to the last line. The unified view switches to side by side, which shows the cursor.
 - Ctrl+S saves with the encoding, BOM and line breaks of the file, also when the text does not have the focus. If the file changed on disk since it was loaded, or if its bytes could not be decoded exactly, a dialog asks first.
 - A file that changes on disk is loaded again if it has no unsaved edits. Otherwise a bar asks which version to keep.

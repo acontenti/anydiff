@@ -10,7 +10,7 @@ use anydiff_core::content::decode;
 use anydiff_core::{CompareOptions, DiffOptions, Entry, Locator, NodeKind, Rev, Source};
 use egui::{Key, Ui};
 
-use crate::file_view::{FileView, ViewMode};
+use crate::file_view::{Display, FileView, ViewMode};
 use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
 use crate::pane::FileInput;
@@ -147,6 +147,8 @@ pub struct Session {
     mode: ViewMode,
     /// Hide unchanged lines of the unified view away from changes.
     collapse: bool,
+    /// Whitespace marks, tab width, line wrap and scrolling together of the file views.
+    display: Display,
     /// Set every frame to whether the merge succeeded, for the process that waits for the window.
     merge_outcome: Option<Arc<AtomicBool>>,
     recents: Rc<RefCell<Recents>>,
@@ -193,6 +195,7 @@ impl Session {
             options: DiffOptions::default(),
             mode: ViewMode::SideBySide,
             collapse: true,
+            display: Display::default(),
             merge_outcome: None,
             recents: Rc::new(RefCell::new(Recents::default())),
             sides: Vec::new(),
@@ -261,7 +264,7 @@ impl Session {
     /// An app with both sides already loaded.
     pub fn from_loaded(loaded: Loaded) -> Session {
         let mut app = Session::start();
-        app.screen = screen_for(loaded, app.options, app.mode, app.collapse);
+        app.screen = screen_for(loaded, app.options, app.mode, app.collapse, app.display);
         app
     }
 
@@ -276,6 +279,8 @@ impl Session {
     pub fn with_settings(mut self, settings: &Settings, ctx: &egui::Context) -> Session {
         self.mode = settings.mode;
         self.collapse = settings.collapse;
+        self.display = settings.display;
+        crate::text::set_tab_width(settings.display.tab_width);
         self.theme = settings.theme;
         self.zoom = settings.zoom;
         self.files_panel = settings.files_panel;
@@ -293,6 +298,7 @@ impl Session {
             options: self.options,
             mode: self.mode,
             collapse: self.collapse,
+            display: self.display,
             zoom: self.zoom,
             files_panel: self.files_panel,
             files_panel_width: self.files_panel_width,
@@ -465,7 +471,7 @@ impl Session {
             }
         } else {
             self.shown_request = Some(request.clone());
-            self.screen = screen_for(loaded, self.options, self.mode, self.collapse);
+            self.screen = screen_for(loaded, self.options, self.mode, self.collapse, self.display);
             if request.remember && request.texts.iter().all(Option::is_none) {
                 self.recents.borrow_mut().add(&request.sides);
             }
@@ -499,6 +505,7 @@ impl Session {
         let mut view = FileView::new(left, right).with_options(self.options);
         view.mode = self.mode;
         view.set_collapse(self.collapse);
+        view.set_display(self.display);
         view
     }
 
@@ -597,6 +604,7 @@ impl Session {
             if let Some(outcome) = &self.merge_outcome {
                 outcome.store(view.merge_succeeded(), Ordering::Relaxed);
             }
+            self.display = view.display();
             if !view.is_merge() {
                 self.options = view.options();
                 self.mode = view.mode;
@@ -884,6 +892,7 @@ impl Session {
             Ok((mut view, sides)) => {
                 view.mode = self.mode;
                 view.set_collapse(self.collapse);
+                view.set_display(self.display);
                 if let Some(forward) = step {
                     view.go_to_end_change(forward);
                 }
@@ -979,6 +988,7 @@ impl Session {
         tab.options = self.options;
         tab.mode = self.mode;
         tab.collapse = self.collapse;
+        tab.display = self.display;
         tab.theme = self.theme;
         tab.zoom = self.zoom;
         tab.files_panel = self.files_panel;
@@ -1679,7 +1689,13 @@ fn window_title(sides: &[Locator]) -> String {
     }
 }
 
-fn screen_for(loaded: Loaded, options: DiffOptions, mode: ViewMode, collapse: bool) -> Screen {
+fn screen_for(
+    loaded: Loaded,
+    options: DiffOptions,
+    mode: ViewMode,
+    collapse: bool,
+    display: Display,
+) -> Screen {
     match loaded {
         Loaded::Merge(input) => {
             let MergeInput {
@@ -1690,15 +1706,18 @@ fn screen_for(loaded: Loaded, options: DiffOptions, mode: ViewMode, collapse: bo
             } = *input;
             Screen::Ready {
                 folders: None,
-                file: Some(Box::new(FileView::new_merge(
-                    left, right, result, merge, options,
-                ))),
+                file: Some(Box::new({
+                    let mut view = FileView::new_merge(left, right, result, merge, options);
+                    view.set_display(display);
+                    view
+                })),
             }
         }
         Loaded::Files(left, right) => {
             let mut view = FileView::new(left, right).with_options(options);
             view.mode = mode;
             view.set_collapse(collapse);
+            view.set_display(display);
             Screen::Ready {
                 folders: None,
                 file: Some(Box::new(view)),

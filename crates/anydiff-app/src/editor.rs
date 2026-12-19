@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::text::{TAB_WIDTH, line_ranges};
+use crate::text::{line_ranges, tab_width};
 
 /// Selected bytes. `head` is the cursor and `anchor` is the other end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -221,7 +221,7 @@ impl Editor {
                 break;
             }
             column += if c == '\t' {
-                TAB_WIDTH - column % TAB_WIDTH
+                tab_width() - column % tab_width()
             } else {
                 1
             };
@@ -238,7 +238,7 @@ impl Editor {
         let mut column = 0;
         for (i, c) in text.char_indices() {
             let width = if c == '\t' {
-                TAB_WIDTH - column % TAB_WIDTH
+                tab_width() - column % tab_width()
             } else {
                 1
             };

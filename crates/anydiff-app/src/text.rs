@@ -4,7 +4,67 @@ use anydiff_core::diff::{split_line_break, split_lines};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId};
 
-pub const TAB_WIDTH: usize = 4;
+use std::cell::Cell;
+
+thread_local! {
+    /// Columns from one tab stop to the next, as the user chose it. The window draws on one
+    /// thread; each test that draws a window has its own.
+    static TAB_WIDTH: Cell<usize> = const { Cell::new(4) };
+}
+
+/// The widths of a tab that the user can choose.
+pub const TAB_WIDTHS: [usize; 3] = [2, 4, 8];
+
+/// Columns from one tab stop to the next.
+pub fn tab_width() -> usize {
+    TAB_WIDTH.get()
+}
+
+/// Sets the columns from one tab stop to the next, for every view of the window.
+pub fn set_tab_width(width: usize) {
+    TAB_WIDTH.set(width.clamp(1, 16));
+}
+
+/// Draws a dot for each space and an arrow for each tab of a line, faint over the text.
+/// `x_of` gives the left edge of the character at a byte offset; `y` is the top of the row.
+pub fn paint_whitespace(
+    painter: &egui::Painter,
+    line: &str,
+    x_of: impl Fn(usize) -> f32,
+    y: f32,
+    height: f32,
+    color: Color32,
+) {
+    let middle = y + height / 2.0;
+    for (i, c) in line.char_indices() {
+        let (left, right) = match c {
+            ' ' | '\t' => (x_of(i), x_of(i + 1)),
+            _ => continue,
+        };
+        if c == ' ' {
+            painter.circle_filled(egui::pos2((left + right) / 2.0, middle), 1.0, color);
+        } else {
+            let (start, end) = (left + 2.0, (right - 2.0).max(left + 4.0));
+            let stroke = egui::Stroke::new(1.0, color);
+            painter.line_segment([egui::pos2(start, middle), egui::pos2(end, middle)], stroke);
+            let head = (height * 0.18).min(3.0);
+            painter.line_segment(
+                [
+                    egui::pos2(end - head, middle - head),
+                    egui::pos2(end, middle),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(end - head, middle + head),
+                    egui::pos2(end, middle),
+                ],
+                stroke,
+            );
+        }
+    }
+}
 
 /// Byte ranges of the lines of a text, without line breaks.
 /// Line indexes are the same as in `anydiff_core::diff`.
@@ -24,7 +84,7 @@ pub fn line_ranges(text: &str) -> Vec<Range<usize>> {
 pub type Styles = [(Range<u32>, Color32)];
 
 /// Builds the text of one line with syntax colors and a background on changed words.
-/// Tabs become spaces up to the next multiple of `TAB_WIDTH` columns.
+/// Tabs become spaces up to the next multiple of `tab_width()` columns.
 pub fn line_job(
     line: &str,
     syntax: &Styles,
@@ -60,7 +120,8 @@ pub fn line_job(
         let mut segment = String::new();
         for c in line[start as usize..end as usize].chars() {
             if c == '\t' {
-                let spaces = TAB_WIDTH - column % TAB_WIDTH;
+                let tab = tab_width();
+                let spaces = tab - column % tab;
                 segment.extend(std::iter::repeat_n(' ', spaces));
                 column += spaces;
             } else {
@@ -94,7 +155,7 @@ pub fn expanded_index(line: &str, byte: usize) -> usize {
             break;
         }
         index += if c == '\t' {
-            TAB_WIDTH - index % TAB_WIDTH
+            tab_width() - index % tab_width()
         } else {
             1
         };
@@ -108,7 +169,7 @@ pub fn byte_at_expanded(line: &str, index: usize) -> usize {
     let mut expanded = 0;
     for (i, c) in line.char_indices() {
         let width = if c == '\t' {
-            TAB_WIDTH - expanded % TAB_WIDTH
+            tab_width() - expanded % tab_width()
         } else {
             1
         };
@@ -127,6 +188,18 @@ pub fn byte_at_expanded(line: &str, index: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tab_width_can_change() {
+        assert_eq!(expanded_index("\tx", 1), 4);
+        set_tab_width(8);
+        assert_eq!(expanded_index("\tx", 1), 8);
+        assert_eq!(expanded_index("ab\tx", 3), 8);
+        assert_eq!(byte_at_expanded("\tx", 8), 1);
+        set_tab_width(2);
+        assert_eq!(expanded_index("a\tx", 2), 2);
+        set_tab_width(4);
+    }
 
     #[test]
     fn line_ranges_exclude_line_breaks() {
