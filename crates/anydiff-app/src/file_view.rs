@@ -239,8 +239,11 @@ impl MergeState {
         let old_end = at + removed;
         let shift = |p: usize| p - removed + inserted;
         for (range, choices) in self.ranges.iter_mut().zip(&mut self.choices) {
+            // Text typed at the start of the line after a change does not touch it; text typed
+            // where a change has no lines does.
             let touched = if removed == 0 {
-                range.start <= at && at <= range.end
+                (range.start <= at && at < range.end)
+                    || (range.start == range.end && at == range.start)
             } else {
                 (at < range.end && old_end > range.start)
                     || (range.start == range.end && at <= range.start && range.start <= old_end)
@@ -390,8 +393,8 @@ pub struct FileView {
     /// Row of the unified view where each hunk starts.
     hunk_rows: Vec<usize>,
     pub mode: ViewMode,
-    /// First visible line of each pane, as a fraction.
-    /// The first visible row of each pane: a line, or with line wrap a row of a line.
+    /// The first visible row of each pane, as a fraction: a line, or with line wrap a row of a
+    /// line.
     offsets: Vec<f32>,
     /// With line wrap: the columns of a row, the same in every pane so that equal lines align.
     wrap_cols: Option<usize>,
@@ -586,7 +589,6 @@ impl FileView {
         (self.rows.len(), folds)
     }
 
-    /// The button and menu of the pattern of lines whose changes are left out.
     /// The menu of how the text is shown: whitespace, tab width, line wrap, scrolling together.
     fn display_menu(&mut self, ui: &mut Ui) {
         use egui_phosphor::regular as icon;
@@ -719,6 +721,7 @@ impl FileView {
         crate::text::set_tab_width(display.tab_width);
     }
 
+    /// The button and menu of the pattern of lines whose changes are left out.
     fn ignored_lines_menu(&mut self, ui: &mut Ui) {
         use egui_phosphor::regular as icon;
         let active = self.options.ignore_lines.is_some();
@@ -824,6 +827,12 @@ impl FileView {
                 .fold(f32::INFINITY, f32::min);
             ((narrowest / geometry.digit_width).floor() as usize).max(16)
         });
+        self.wrap_rows(cols);
+    }
+
+    /// Works out the rows of each line for lines wrapped at `cols` columns, or without wrap.
+    /// The panes keep their first visible line.
+    fn wrap_rows(&mut self, cols: Option<usize>) {
         let tops: Vec<(usize, u32)> = (0..self.panes.len())
             .map(|pane| self.line_at_row(pane, self.offsets[pane]))
             .collect();
@@ -950,22 +959,39 @@ impl FileView {
     }
 
     /// The blocks of a link in rows instead of lines, to keep the panes aligned while lines wrap.
+    /// Lines that count as equal can wrap into other counts of rows, as when whitespace is
+    /// ignored: each such pair of lines is a block too, so that the lines after it align.
     fn row_blocks(&self, link: usize) -> Blocks {
         let blocks = &self.links[link].blocks;
         if self.wrap_cols.is_none() {
             return blocks.clone();
         }
-        let rows = |pane: usize, range: &Range<u32>| {
-            (self.row_of(pane, range.start) as u32)..(self.row_of(pane, range.end) as u32)
+        let (left, right) = (link, link + 1);
+        let rows = |pane: usize, lines: &Range<u32>| {
+            (self.row_of(pane, lines.start) as u32)..(self.row_of(pane, lines.end) as u32)
         };
+        let mut hunks = Vec::with_capacity(blocks.hunks.len());
+        // The equal lines from `l` and `r`, up to the line `end` of the left side.
+        let equal = |hunks: &mut Vec<(Range<u32>, Range<u32>)>, l: u32, r: u32, end: u32| {
+            for i in 0..end.saturating_sub(l) {
+                let (a, b) = ((l + i)..(l + i + 1), (r + i)..(r + i + 1));
+                let (a, b) = (rows(left, &a), rows(right, &b));
+                if a.len() != b.len() {
+                    hunks.push((a, b));
+                }
+            }
+        };
+        let (mut l, mut r) = (0, 0);
+        for (a, b) in &blocks.hunks {
+            equal(&mut hunks, l, r, a.start);
+            hunks.push((rows(left, a), rows(right, b)));
+            (l, r) = (a.end, b.end);
+        }
+        equal(&mut hunks, l, r, blocks.left_len);
         Blocks {
-            left_len: self.total_rows(link),
-            right_len: self.total_rows(link + 1),
-            hunks: blocks
-                .hunks
-                .iter()
-                .map(|(left, right)| (rows(link, left), rows(link + 1, right)))
-                .collect(),
+            left_len: self.total_rows(left),
+            right_len: self.total_rows(right),
+            hunks,
         }
     }
 
@@ -1096,6 +1122,10 @@ impl FileView {
                 (c, side)
             })
             .collect();
+        // Nothing to apply: no step of the history, which would drop the steps to redo.
+        if todo.is_empty() {
+            return 0;
+        }
         self.panes[1].editor.begin_group();
         for &(change, side) in &todo {
             self.take(change, side, false);
@@ -1930,13 +1960,13 @@ impl FileView {
         self.message = None;
     }
 
-    /// The line of the cursor of the active side, counted from 0.
     /// The line and the byte in the line of the cursor of the active side.
     pub fn cursor(&self) -> (usize, usize) {
         let editor = &self.panes[self.active].editor;
         editor.line_col(editor.selection.head)
     }
 
+    /// The line of the cursor of the active side, counted from 0.
     pub fn cursor_line(&self) -> usize {
         let editor = &self.panes[self.active].editor;
         editor.line_of(editor.selection.head)
@@ -4119,6 +4149,69 @@ mod tests {
         redo(&mut view);
         assert_eq!(view.unresolved(), 0);
         assert_eq!(view.result_text(), "A\nb\nc\nR\nR2\ne\nf\nG\n");
+    }
+
+    #[test]
+    fn typing_after_a_change_leaves_it_waiting() {
+        let mut view = merge_view(LEFT, BASE, RIGHT);
+        // The left change is the first line "a\n"; the next line starts at byte 2.
+        let editor = &mut view.panes[1].editor;
+        editor.click(2, false);
+        editor.insert("x");
+        view.refresh_merge();
+        assert_eq!(view.unresolved(), 3);
+        // Typing inside it resolves it.
+        let editor = &mut view.panes[1].editor;
+        editor.click(1, false);
+        editor.insert("y");
+        view.refresh_merge();
+        assert_eq!(view.unresolved(), 2);
+    }
+
+    #[test]
+    fn equal_lines_that_wrap_otherwise_stay_side_by_side() {
+        // Whitespace is ignored: the left lines are longer, and wrap into more rows.
+        let left: String = (0..40)
+            .map(|i| format!("\t\t\tvalue_{i} = {i}\n"))
+            .collect();
+        let right: String = (0..40).map(|i| format!("value_{i} = {i}\n")).collect();
+        let mut view =
+            FileView::new(input(&left, false), input(&right, false)).with_options(DiffOptions {
+                whitespace: Whitespace::Ignore,
+                ..DiffOptions::default()
+            });
+        assert_eq!(view.change_count(), 0);
+        view.display.wrap = true;
+        view.wrap_rows(Some(20));
+        assert!(view.total_rows(0) > view.total_rows(1));
+        // The sides follow each other at the middle of the view: line 30 there on the left
+        // is line 30 there on the right too.
+        let visible = 10.0;
+        view.offsets[0] = view.row_of(0, 30) - visible / 2.0;
+        view.sync(0, visible);
+        let middle = |view: &FileView, pane: usize| {
+            view.line_at_row(pane, view.offsets[pane] + visible / 2.0).0
+        };
+        assert_eq!(middle(&view, 0), 30);
+        assert_eq!(middle(&view, 1), 30);
+    }
+
+    #[test]
+    fn nothing_to_apply_keeps_the_choices_to_redo() {
+        let mut view = merge_view(LEFT, BASE, RIGHT);
+        view.apply_non_conflicting();
+        view.take(1, Side::Right, false);
+        assert!(view.panes[1].editor.undo());
+        view.refresh_merge();
+        // Nothing left to apply: the step to redo keeps its choices.
+        assert_eq!(view.apply_non_conflicting(), 0);
+        assert!(view.panes[1].editor.redo());
+        view.refresh_merge();
+        assert!(
+            !view.links[1].shown[1],
+            "the right side of the conflict is taken"
+        );
+        assert!(view.links[0].shown[1]);
     }
 
     #[test]

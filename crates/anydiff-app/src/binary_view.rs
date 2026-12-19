@@ -91,20 +91,36 @@ impl BinaryView {
 
     /// Takes the result of the thread if it ended. True once it is there.
     fn poll(&mut self) -> bool {
-        if let Some(job) = &self.job
-            && let Ok(decoded) = job.try_recv()
-        {
-            self.job = None;
-            self.adopt(decoded);
+        let result = self.job.as_ref().map(|job| job.try_recv());
+        match result {
+            Some(Ok(decoded)) => {
+                self.job = None;
+                self.adopt(decoded);
+            }
+            // The thread stopped without a result, as on a panic of a decoder:
+            // no images then, only the bytes.
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                self.job = None;
+                self.adopt(self.without_images());
+            }
+            _ => {}
         }
         self.decoded.is_some()
     }
 
+    /// The counts of the bytes without images, when they cannot be decoded.
+    fn without_images(&self) -> Decoded {
+        Decoded {
+            pictures: [None, None],
+            difference: None,
+            differing_bytes: differing_bytes(self.bytes[0].as_deref(), self.bytes[1].as_deref()),
+        }
+    }
+
     /// Waits for the thread, as the tests do.
     pub fn wait(&mut self) {
-        if let Some(job) = self.job.take()
-            && let Ok(decoded) = job.recv()
-        {
+        if let Some(job) = self.job.take() {
+            let decoded = job.recv().unwrap_or_else(|_| self.without_images());
             self.adopt(decoded);
         }
     }
@@ -490,6 +506,21 @@ mod tests {
         view.wait();
         assert!(view.has_images());
         assert_eq!(view.differing_pixels(), None);
+    }
+
+    #[test]
+    fn a_decoder_that_stops_shows_the_bytes() {
+        let mut view = BinaryView::new(Some(png(2, 2, |_, _| [0, 0, 0, 255])), None);
+        view.wait();
+        // As if the thread had stopped without a result.
+        let (sender, receiver) = std::sync::mpsc::channel();
+        drop(sender);
+        view.job = Some(receiver);
+        view.decoded = None;
+        view.mode_chosen = false;
+        assert!(view.poll());
+        assert_eq!(view.mode, BinaryMode::Hex);
+        assert!(!view.has_images());
     }
 
     #[test]

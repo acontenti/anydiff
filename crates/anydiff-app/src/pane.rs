@@ -74,6 +74,9 @@ pub struct Pane {
     styles: Option<Arc<LineStyles>>,
     seen_version: u64,
     changed_at: Instant,
+    /// When the last colouring started, and how many started, for the tests.
+    started_at: Instant,
+    pub(crate) highlights_started: usize,
     /// Editor version and the visual width of the longest line.
     /// The version of the text and the width of a tab that the widths of the lines were measured
     /// for, the widths, and the widest.
@@ -144,6 +147,10 @@ impl Pane {
             styles: None,
             seen_version: 0,
             changed_at: Instant::now(),
+            started_at: Instant::now()
+                .checked_sub(HIGHLIGHT_DELAY)
+                .unwrap_or_else(Instant::now),
+            highlights_started: 0,
             columns: std::cell::RefCell::new((u64::MAX, 0, Vec::new(), 0)),
         }
     }
@@ -219,16 +226,25 @@ impl Pane {
         if current != Some((version, dark)) {
             let theme_changed = current.is_some_and(|(_, d)| d != dark);
             // Colors of another count of lines would land on the wrong lines: no waiting then,
-            // as after the buttons that copy blocks, or after undo.
+            // as after the buttons that copy blocks, or after undo. Still one colouring at a
+            // time and not more often than the delay, so that typing in a large text does not
+            // start one for each key.
             let lines_moved = self
                 .styles
                 .as_ref()
                 .is_some_and(|styles| styles.len() != self.editor.lines().len());
+            let running = self
+                .highlight
+                .as_ref()
+                .is_some_and(|(_, _, highlight)| highlight.get().is_none());
+            let soon = lines_moved && !running && self.started_at.elapsed() >= HIGHLIGHT_DELAY;
             if current.is_none()
                 || theme_changed
-                || lines_moved
+                || soon
                 || self.changed_at.elapsed() >= HIGHLIGHT_DELAY
             {
+                self.started_at = Instant::now();
+                self.highlights_started += 1;
                 let highlight = Highlight::start(
                     self.editor.text().to_string(),
                     &self.path,
@@ -352,6 +368,33 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn typing_new_lines_starts_one_colouring_at_a_time() {
+        let dir = temp_dir("colouring");
+        let path = dir.join("a.rs");
+        let text: String = (0..2_000).map(|i| format!("let x{i} = {i};\n")).collect();
+        fs::write(&path, &text).unwrap();
+        let mut pane = pane_for(&path);
+        let ctx = egui::Context::default();
+        // The first colours, which the new lines then make stale.
+        for _ in 0..500 {
+            if pane.styles(&ctx, true).is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(pane.styles(&ctx, true).is_some());
+        let before = pane.highlights_started;
+        // Some lines typed quickly, each with Enter, while the colours are worked out.
+        for _ in 0..20 {
+            pane.editor.insert("x");
+            pane.editor.newline();
+            pane.styles(&ctx, true);
+        }
+        let started = pane.highlights_started - before;
+        assert!(started <= 2, "{started}");
     }
 
     #[test]

@@ -471,6 +471,8 @@ impl Session {
                     Screen::Start(start) => start.error = Some(error),
                     Screen::Ready { .. } => self.message = Some(error),
                 }
+                // The file to open belonged to this comparison, not to the next one.
+                self.open_after_load = None;
                 return;
             }
         };
@@ -521,8 +523,12 @@ impl Session {
         if over_folders {
             if let Loaded::Files(left, right) = loaded {
                 let view = self.file_view_for(left, right);
-                if let Screen::Ready { file, .. } = &mut self.screen {
+                if let Screen::Ready { file, folders } = &mut self.screen {
                     *file = Some(Box::new(view));
+                    // A file of the history is no pair of the folders.
+                    if let Some(folders) = folders {
+                        folders.view.forget_opened();
+                    }
                 }
             }
         } else {
@@ -597,7 +603,8 @@ impl Session {
                     sides: vec![right, left],
                     output: None,
                     over_folders,
-                    missing_ok: false,
+                    // The sides were shown: one that does not exist was shown empty, and stays so.
+                    missing_ok: true,
                     remember: true,
                     texts: [right_text, left_text],
                     refresh: false,
@@ -645,6 +652,12 @@ impl Session {
 
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // Esc closes a menu or a dialog that is open, and only that: not also the file.
+        let overlay = egui::Popup::is_any_open(&ctx)
+            || self.folder_action.is_some()
+            || self.change.is_some()
+            || self.dropped.is_some()
+            || self.pending.is_some();
         if let Some(load) = &self.loading
             && let Ok(result) = load.receiver.try_recv()
         {
@@ -726,6 +739,7 @@ impl Session {
                     }
                     if let Some(view) = file {
                         if folders.is_some()
+                            && !overlay
                             && !view.uses_escape()
                             && ui.input(|i| i.key_pressed(Key::Escape))
                         {
@@ -768,7 +782,8 @@ impl Session {
                     sides,
                     output: None,
                     over_folders: false,
-                    missing_ok: false,
+                    // A folder that does not exist, as in the history, stays an empty folder.
+                    missing_ok: self.shown_request.as_ref().is_some_and(|r| r.missing_ok),
                     remember: false,
                     texts: Texts::default(),
                     refresh: true,
@@ -911,7 +926,7 @@ impl Session {
         };
         let Some(index) = folders
             .view
-            .neighbour_pair(folders.view.selected_pair(), forward)
+            .neighbour_pair(folders.view.opened_pair(), forward)
         else {
             return;
         };
@@ -942,8 +957,9 @@ impl Session {
                 }
                 *file = Some(Box::new(view));
                 folders.view.select_pair(index, step.is_some());
-                if self.history.is_some() {
-                    self.history = Some(HistoryPanel::load(sides[1].clone(), ctx));
+                // The history of a file follows the file; that of the folders stays.
+                if self.history.as_ref().is_some_and(|panel| !panel.folder) {
+                    self.history = Some(HistoryPanel::load(sides[1].clone(), false, ctx));
                 }
                 self.file_sides = Some(sides);
                 self.file_texts = Texts::default();
@@ -1046,6 +1062,18 @@ impl Session {
 
     /// What this tab shows, to open it again after it is closed. None for the start screen.
     pub(crate) fn closed_tab(&self) -> Option<ClosedTab> {
+        // A tab that still loads, as a tab of the last session that was never shown,
+        // is what it loads.
+        let loading = self
+            .loading
+            .as_ref()
+            .filter(|load| !load.request.over_folders && !load.request.refresh);
+        if let Some(load) = loading {
+            return Some(ClosedTab {
+                request: load.request.clone(),
+                file: self.open_after_load.clone(),
+            });
+        }
         let request = self.shown_request.clone()?;
         let file = match &self.screen {
             Screen::Ready {
@@ -1053,7 +1081,7 @@ impl Session {
                 file: Some(_),
             } => folders
                 .view
-                .selected_pair()
+                .opened_pair()
                 .map(|index| folders.view.comparison.pairs[index].path().to_string()),
             _ => None,
         };
@@ -1163,7 +1191,11 @@ impl Session {
     /// Shows the history of the right file of the comparison, or closes it.
     fn toggle_history(&mut self, ctx: &egui::Context) {
         self.history = match (&self.history, self.history_target()) {
-            (None, Some(right)) => Some(HistoryPanel::load(right, ctx)),
+            (None, Some(right)) => {
+                // Only folders on the screen: the history of the right folder.
+                let folder = matches!(self.screen, Screen::Ready { file: None, .. });
+                Some(HistoryPanel::load(right, folder, ctx))
+            }
             _ => None,
         };
     }
@@ -1260,6 +1292,7 @@ impl Session {
 
     /// Opens the sides that the start screen gives.
     fn open_start_sides(&mut self, texts: &[String], ctx: &egui::Context) {
+        self.open_after_load = None;
         let sides: Vec<Locator> = texts
             .iter()
             .map(|t| crate::start::parse_locator(t))
@@ -1417,13 +1450,15 @@ impl Session {
             return false;
         };
         let (mut confirm, mut cancel) = (false, false);
-        let verb = match action {
-            FolderAction::Copy { .. } => "Copy",
-            FolderAction::Delete { .. } | FolderAction::Open { .. } => "Move to the Trash",
+        let (verb, title) = match action {
+            FolderAction::Copy { .. } => ("Copy", "Copy files"),
+            FolderAction::Delete { .. } | FolderAction::Open { .. } => {
+                ("Move to the Trash", "Move files to the Trash")
+            }
         };
         egui::Modal::new(egui::Id::unique("anydiff folder action")).show(ctx, |ui| {
             ui.set_max_width(520.0);
-            ui.strong(format!("{verb} files"));
+            ui.strong(title);
             ui.label(question.as_str());
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -1780,7 +1815,6 @@ fn describe_action(folders: &Folders, action: &FolderAction) -> String {
     }
 }
 
-/// Copies or deletes files of the folder view on disk.
 /// Compares two folders.
 fn compare_folders(left: Source, right: Source) -> Result<Loaded, String> {
     let comparison =
@@ -1797,6 +1831,7 @@ fn to_trash(path: &Path) -> Result<(), String> {
     trash::delete(path).map_err(|e| format!("{}: cannot move it to the Trash: {e}", path.display()))
 }
 
+/// Copies files of the folder view on disk, or moves them to the Trash.
 fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> {
     let sources = [&folders.left, &folders.right];
     let pairs = &folders.view.comparison.pairs;

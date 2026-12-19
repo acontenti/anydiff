@@ -173,6 +173,8 @@ pub struct FolderView {
     pub action_request: Option<FolderAction>,
     /// Scroll the panel of files to the selected row in the next frame.
     scroll_to_selected: bool,
+    /// The pair whose file is open over the view, for the next and previous file.
+    opened: Option<usize>,
 }
 
 impl FolderView {
@@ -206,6 +208,7 @@ impl FolderView {
             roots: [None, None],
             action_request: None,
             scroll_to_selected: false,
+            opened: None,
         };
         view.rebuild_rows();
         view
@@ -321,6 +324,16 @@ impl FolderView {
         self.roots = roots.map(|root| root.map(std::path::Path::to_path_buf));
     }
 
+    /// The pair whose file is open over the view, wherever its row is now.
+    pub fn opened_pair(&self) -> Option<usize> {
+        self.opened
+    }
+
+    /// A file that is not a pair is open over the view, as a commit of the history.
+    pub fn forget_opened(&mut self) {
+        self.opened = None;
+    }
+
     /// Selects the row of a pair, opening the folders above it. With `reveal`, the panel of
     /// files scrolls to it.
     pub fn select_pair(&mut self, index: usize, reveal: bool) {
@@ -339,6 +352,7 @@ impl FolderView {
             .rows
             .iter()
             .position(|row| matches!(row, Row::Pair { index: i, .. } if *i == index));
+        self.opened = Some(index);
         self.scroll_to_selected |= reveal;
     }
 
@@ -412,12 +426,19 @@ impl FolderView {
     }
 
     fn rebuild_rows(&mut self) {
+        // The selection follows its row, by path, where the rows change.
+        let selected = self
+            .selected
+            .and_then(|s| self.rows.get(s))
+            .map(|row| self.row_label(row));
         let mut rows = Vec::new();
         self.push_rows(&self.root, "", 0, &mut rows);
         self.rows = rows;
-        if self.selected.is_some_and(|s| s >= self.rows.len()) {
-            self.selected = None;
-        }
+        self.selected = selected.and_then(|label| {
+            self.rows
+                .iter()
+                .position(|row| self.row_label(row) == label)
+        });
     }
 
     fn push_rows(

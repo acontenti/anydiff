@@ -83,7 +83,7 @@ impl StartScreen {
     }
 
     /// Draws the screen. Returns the sides to open, in the order of [`StartScreen::sides`].
-    /// Draws the screen. `restore_tabs` is the option to open the tabs of the last session.
+    /// `restore_tabs` is the option to open the tabs of the last session.
     pub fn show(
         &mut self,
         ui: &mut Ui,

@@ -2043,8 +2043,11 @@ fn the_tabs_of_the_last_session_open_again() {
 
     // A new window opens both tabs, with the file of the folders, and shows the second one.
     let app = App::start().with_session(&text, &egui::Context::default());
+    // Tabs that still load, or were never shown, are kept as they are.
+    assert_eq!(app.session_text(), text);
     let mut harness = start_harness(app, [1100.0, 360.0]);
     wait_until_loaded(&mut harness);
+    assert_eq!(harness.state().session_text(), text);
     let (titles, active) = harness.state().tabs();
     assert_eq!(titles.len(), 2);
     assert_eq!(active, 1);
@@ -2075,6 +2078,9 @@ fn history_panel_of_a_folder() {
     let mut harness = start_harness(App::start(), [1300.0, 460.0]);
     open_from_start(&mut harness, &format!("{src}@HEAD~1"), &src);
     harness.get_by_label(icon::CLOCK_COUNTER_CLOCKWISE).click();
+    harness.step();
+    // A folder history from the start, also while its commits load.
+    assert!(harness.state_mut().history().unwrap().folder);
     for _ in 0..250 {
         harness.step();
         if !harness.state_mut().history().unwrap().is_loading() {
@@ -2105,6 +2111,15 @@ fn history_panel_of_a_folder() {
         ["three.rs"]
     );
     save(&mut harness, "history_folder");
+    // A file of the commit opens, and the history of the folder stays.
+    for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+        harness.key_press(key);
+        harness.run();
+    }
+    assert!(harness.state().shows_file());
+    assert!(harness.state_mut().history().unwrap().folder);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
 
     // The commit that added the folder is compared with no folder.
     harness.get_by_label_contains("Add lib").click();
@@ -2119,6 +2134,65 @@ fn history_panel_of_a_folder() {
         harness.state_mut().folder_view().unwrap().visible_paths(),
         ["one.rs"]
     );
+    // Comparing again keeps the side that does not exist as an empty folder.
+    harness.key_press(egui::Key::F5);
+    wait_until_loaded(&mut harness);
+    assert!(
+        harness.state().message().is_none(),
+        "{:?}",
+        harness.state().message()
+    );
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().visible_paths(),
+        ["one.rs"]
+    );
+}
+
+#[test]
+fn a_failed_tab_of_the_session_does_not_open_its_file_later() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/one.txt", "1\n").write("b/one.txt", "one\n");
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    // A tab of folders that are gone, with one.txt open.
+    let text = format!("active 0\none.txt\t\t{}\t{}", path("gone"), path("b"));
+    let app = App::start().with_session(&text, &egui::Context::default());
+    let mut harness = start_harness(app, [1100.0, 360.0]);
+    wait_until_loaded(&mut harness);
+    assert!(harness.state_mut().start_screen().is_some());
+    // Other folders with the same file: they open without it.
+    let start = harness.state_mut().start_screen().unwrap();
+    start.left.clear();
+    start.right.clear();
+    open_from_start(&mut harness, &path("a"), &path("b"));
+    assert!(!harness.state().shows_file());
+}
+
+#[test]
+fn a_file_of_the_history_is_not_a_pair_of_the_folders() {
+    use egui_phosphor::regular as icon;
+    let (_repo, app) = folder_app();
+    let mut harness = start_harness(app, [1300.0, 460.0]);
+    open_main_rs(&mut harness);
+    harness.get_by_label(icon::CLOCK_COUNTER_CLOCKWISE).click();
+    for _ in 0..250 {
+        harness.step();
+        if !harness.state_mut().history().unwrap().is_loading() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.run();
+    harness.get_by_label_contains("first").click();
+    wait_until_loaded(&mut harness);
+    assert!(harness.state().shows_file());
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().opened_pair(),
+        None
+    );
+    // The next file is the first one of the folders, not the one after main.rs.
+    harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+    harness.run();
+    assert!(shown_file(&mut harness).contains("new_name.rs"));
 }
 
 /// The two folders of the folder view on the screen.
@@ -2128,4 +2202,49 @@ fn folders_title(harness: &mut Harness<'_, App>) -> String {
         .folder_view()
         .expect("a folder view")
         .title()
+}
+
+#[test]
+fn the_open_file_stays_the_current_one_when_the_rows_change() {
+    let (_repo, app) = folder_app();
+    let mut harness = start_harness(app, [1100.0, 360.0]);
+    open_main_rs(&mut harness);
+    // Collapsing a folder above it in the panel moves the rows.
+    harness.get_by_label("src/parser/").click();
+    harness.run();
+    assert_eq!(
+        tree_items(&mut harness),
+        [
+            "src/",
+            "src/parser/",
+            "src/main.rs",
+            "CHANGELOG.md",
+            "removed.txt"
+        ]
+    );
+    // The next file is still the one after main.rs.
+    harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+    harness.run();
+    assert!(shown_file(&mut harness).contains("CHANGELOG.md"));
+}
+
+#[test]
+fn escape_closes_a_menu_and_leaves_the_file_open() {
+    let (_repo, app) = folder_app();
+    let mut harness = start_harness(app, [1100.0, 360.0]);
+    open_main_rs(&mut harness);
+    // The menu of the text.
+    right_click(&mut harness, egui::pos2(700.0, 200.0));
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().shows_file());
+    // The menu of a row of the list of files.
+    row_menu(&mut harness, "CHANGELOG.md");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().shows_file());
+    // Without a menu, Esc goes back to the folders.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(!harness.state().shows_file());
 }

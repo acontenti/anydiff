@@ -36,8 +36,8 @@ pub struct HistoryPanel {
 }
 
 impl HistoryPanel {
-    /// Starts listing the history of a file on a background thread.
-    pub fn load(locator: Locator, ctx: &egui::Context) -> HistoryPanel {
+    /// Starts listing the history of a file, or of a folder, on a background thread.
+    pub fn load(locator: Locator, folder: bool, ctx: &egui::Context) -> HistoryPanel {
         let (sender, receiver) = channel();
         let ctx = ctx.clone();
         let job = locator.clone();
@@ -47,7 +47,7 @@ impl HistoryPanel {
         });
         HistoryPanel {
             locator,
-            folder: false,
+            folder,
             loading: Some(receiver),
             entries: Vec::new(),
             root: PathBuf::new(),
@@ -147,7 +147,11 @@ impl HistoryPanel {
             return action;
         }
         if self.entries.is_empty() {
-            ui.weak("No commit changed this file.");
+            ui.weak(if self.folder {
+                "No commit changed this folder."
+            } else {
+                "No commit changed this file."
+            });
             return action;
         }
         egui::ScrollArea::vertical()
