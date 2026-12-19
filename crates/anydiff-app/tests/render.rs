@@ -1056,3 +1056,34 @@ fn unified_view_folds_unchanged_lines() {
     let (rows, folds) = harness.state_mut().file_view().unwrap().unified_rows();
     assert_eq!((rows, folds), (302, 0));
 }
+
+#[test]
+fn folder_name_filter() {
+    let (_repo, app) = folder_app();
+    let mut harness = start_harness(app, [900.0, 300.0]);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("*.md");
+    harness.run();
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().visible_paths(),
+        ["CHANGELOG.md"]
+    );
+    // The arrow keys edit the filter, not the selection of the tree.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    save(&mut harness, "folder_filter");
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(
+        harness
+            .state_mut()
+            .folder_view()
+            .unwrap()
+            .visible_paths()
+            .len(),
+        6
+    );
+}

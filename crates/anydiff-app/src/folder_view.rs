@@ -52,6 +52,57 @@ impl Default for Filters {
     }
 }
 
+/// Patterns of the name filter, separated by spaces: a row is shown if any matches.
+/// A pattern with `*` or `?` is a glob of the whole path or of the file name,
+/// any other text is a part of the path. Letter case does not count.
+#[derive(Debug, Clone, Default)]
+pub struct NameFilter {
+    patterns: Vec<regex::Regex>,
+}
+
+impl NameFilter {
+    pub fn new(text: &str) -> NameFilter {
+        let patterns = text
+            .split_whitespace()
+            .filter_map(|word| {
+                let pattern = if word.contains(['*', '?']) {
+                    let glob: String = word
+                        .chars()
+                        .map(|c| match c {
+                            '*' => ".*".to_string(),
+                            '?' => ".".to_string(),
+                            c => regex::escape(&c.to_string()),
+                        })
+                        .collect();
+                    format!("^(?:{glob})$")
+                } else {
+                    regex::escape(word)
+                };
+                regex::RegexBuilder::new(&pattern)
+                    .case_insensitive(true)
+                    .build()
+                    .ok()
+            })
+            .collect();
+        NameFilter { patterns }
+    }
+
+    /// True if a path, relative to the compared folders, is shown.
+    pub fn matches(&self, path: &str) -> bool {
+        if self.patterns.is_empty() {
+            return true;
+        }
+        let name = path.rsplit('/').next().unwrap_or(path);
+        self.patterns.iter().any(|pattern| {
+            if pattern.as_str().starts_with('^') {
+                pattern.is_match(path) || pattern.is_match(name)
+            } else {
+                pattern.is_match(path)
+            }
+        })
+    }
+}
+
 impl Filters {
     fn shows(&self, status: Status) -> bool {
         match status {
@@ -70,6 +121,11 @@ pub struct FolderView {
     pub comparison: Comparison,
     root: BTreeMap<String, Node>,
     pub filters: Filters,
+    /// Shows only the files whose path matches. The text is edited in the toolbar.
+    name_filter: NameFilter,
+    name_text: String,
+    /// Give the keyboard to the filter field in the next frame.
+    focus_filter: bool,
     collapsed: HashSet<String>,
     /// Equal folders that were replaced with their files.
     expanded: HashSet<usize>,
@@ -99,6 +155,9 @@ impl FolderView {
             comparison,
             root,
             filters: Filters::default(),
+            name_filter: NameFilter::default(),
+            name_text: String::new(),
+            focus_filter: false,
             collapsed: HashSet::new(),
             expanded: HashSet::new(),
             rows: Vec::new(),
@@ -133,6 +192,33 @@ impl FolderView {
     pub fn set_filters(&mut self, filters: Filters) {
         self.filters = filters;
         self.rebuild_rows();
+    }
+
+    /// Shows only the files whose path matches the patterns of `text`, as [`NameFilter`] reads them.
+    pub fn set_name_filter(&mut self, text: &str) {
+        self.name_text = text.to_string();
+        self.name_filter = NameFilter::new(text);
+        self.rebuild_rows();
+    }
+
+    /// True if a pair passes the status filters and the name filter.
+    fn pair_shown(&self, index: usize) -> bool {
+        let pair = &self.comparison.pairs[index];
+        self.filters.shows(pair.status)
+            && (self.name_filter.matches(pair.path())
+                || pair
+                    .left
+                    .as_ref()
+                    .is_some_and(|left| self.name_filter.matches(&left.path)))
+    }
+
+    /// True if an equal folder passes the filters. Its files are not listed,
+    /// so a name filter shows it only if it matches its path.
+    fn equal_folder_shown(&self, index: usize) -> bool {
+        self.filters.equal
+            && self
+                .name_filter
+                .matches(&self.comparison.equal_folders[index].path)
     }
 
     pub fn set_collapsed(&mut self, folder: &str, collapsed: bool) {
@@ -220,7 +306,7 @@ impl FolderView {
                     }
                 }
                 Node::Pair(index) => {
-                    if self.filters.shows(self.comparison.pairs[*index].status) {
+                    if self.pair_shown(*index) {
                         rows.push(Row::Pair {
                             index: *index,
                             depth,
@@ -228,7 +314,7 @@ impl FolderView {
                     }
                 }
                 Node::EqualFolder(index) => {
-                    if self.filters.equal {
+                    if self.equal_folder_shown(*index) {
                         rows.push(Row::EqualFolder {
                             index: *index,
                             depth,
@@ -248,13 +334,15 @@ impl FolderView {
                 Node::Pair(index) => {
                     let status = self.comparison.pairs[*index].status;
                     let counted = if visible_only {
-                        self.filters.shows(status)
+                        self.pair_shown(*index)
                     } else {
                         status != Status::Equal
                     };
                     usize::from(counted)
                 }
-                Node::EqualFolder(_) => usize::from(visible_only && self.filters.equal),
+                Node::EqualFolder(index) => {
+                    usize::from(visible_only && self.equal_folder_shown(*index))
+                }
             })
             .sum()
     }
@@ -661,11 +749,51 @@ impl FolderView {
                 ui.separator();
                 ui.weak("Too many files to search for moved files with changes");
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut text = self.name_text.clone();
+                if !text.is_empty()
+                    && ui
+                        .add(egui::Button::new(egui_phosphor::regular::X).frame(false))
+                        .on_hover_text("Clear the filter")
+                        .clicked()
+                {
+                    text.clear();
+                }
+                let edit = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut text)
+                            .id_salt("anydiff name filter")
+                            .hint_text(format!(
+                                "{}  Filter: name or *.rs",
+                                egui_phosphor::regular::FUNNEL
+                            ))
+                            .desired_width(220.0),
+                    )
+                    .on_hover_text(
+                        "Show only files whose path contains the text, \
+                         or whose name or path matches a pattern with * and ?. \
+                         Several patterns are separated by spaces. (Ctrl+F)",
+                    );
+                if std::mem::take(&mut self.focus_filter) {
+                    edit.request_focus();
+                }
+                // Esc takes the focus from the field, and clears it.
+                if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                    text.clear();
+                }
+                if text != self.name_text {
+                    self.set_name_filter(&text);
+                }
+            });
         });
     }
 
     fn handle_keys(&mut self, ui: &Ui) {
-        if self.rows.is_empty() {
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+            self.focus_filter = true;
+        }
+        // The keys belong to a text field that has the focus, such as the filter.
+        if self.rows.is_empty() || ui.ctx().egui_wants_keyboard_input() {
             return;
         }
         let last = self.rows.len() - 1;
@@ -866,6 +994,24 @@ mod tests {
             similarity_skipped: false,
         };
         FolderView::new("a".to_string(), "b".to_string(), comparison)
+    }
+
+    #[test]
+    fn name_filter_keeps_matching_files_and_their_folders() {
+        let mut view = view();
+        view.set_name_filter("a.RS");
+        assert_eq!(view.visible_paths(), ["src/", "src/a.rs"]);
+        view.set_name_filter("*.md tests/");
+        assert_eq!(view.visible_paths(), ["tests/", "tests/t.rs", "README.md"]);
+        // A moved file matches also by its old path.
+        view.set_name_filter("old/");
+        assert_eq!(view.visible_paths(), ["src/", "src/deep/", "src/deep/c.rs"]);
+        view.set_name_filter("src/*/c.?s");
+        assert_eq!(view.visible_paths(), ["src/", "src/deep/", "src/deep/c.rs"]);
+        view.set_name_filter("nothing");
+        assert!(view.visible_paths().is_empty());
+        view.set_name_filter("  ");
+        assert_eq!(view.visible_paths().len(), 7);
     }
 
     #[test]
