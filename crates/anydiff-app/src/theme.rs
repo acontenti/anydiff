@@ -54,7 +54,8 @@ fn prefer(fonts: &mut FontDefinitions, family: FontFamily, name: &str, bytes: Ve
 }
 
 /// Sets the system fonts, the icon font, text sizes and spacing.
-pub fn setup(ctx: &egui::Context) {
+/// Sets the fonts, the style and the zoom of the text.
+pub fn setup(ctx: &egui::Context, zoom: f32) {
     let mut fonts = FontDefinitions::default();
     if let Some(bytes) = first_font(MONOSPACE_FONTS) {
         prefer(&mut fonts, FontFamily::Monospace, "system monospace", bytes);
@@ -70,15 +71,10 @@ pub fn setup(ctx: &egui::Context) {
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     ctx.set_fonts(fonts);
 
+    // The zoom changes the size of the text, so that the window keeps its size in pixels.
+    ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    set_zoom(ctx, zoom);
     ctx.all_styles_mut(|style| {
-        style.text_styles = [
-            (TextStyle::Heading, FontId::proportional(18.0)),
-            (TextStyle::Body, FontId::proportional(14.0)),
-            (TextStyle::Button, FontId::proportional(14.0)),
-            (TextStyle::Monospace, FontId::monospace(13.0)),
-            (TextStyle::Small, FontId::proportional(12.0)),
-        ]
-        .into();
         style.spacing.item_spacing = vec2(8.0, 6.0);
         style.spacing.button_padding = vec2(8.0, 4.0);
         style.spacing.interact_size.y = 26.0;
@@ -94,6 +90,29 @@ pub fn setup(ctx: &egui::Context) {
             state.corner_radius = radius;
         }
     });
+}
+
+/// Smallest and largest zoom of the text.
+pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
+
+/// Sets the size of the text: 1 is the normal size.
+pub fn set_zoom(ctx: &egui::Context, zoom: f32) {
+    ctx.all_styles_mut(|style| {
+        style.text_styles = [
+            (TextStyle::Heading, FontId::proportional(18.0 * zoom)),
+            (TextStyle::Body, FontId::proportional(14.0 * zoom)),
+            (TextStyle::Button, FontId::proportional(14.0 * zoom)),
+            (TextStyle::Monospace, FontId::monospace(13.0 * zoom)),
+            (TextStyle::Small, FontId::proportional(12.0 * zoom)),
+        ]
+        .into();
+    });
+}
+
+/// The zoom after a step in or out, in steps of 10 percent.
+pub fn zoom_step(zoom: f32, steps: i32) -> f32 {
+    let tenths = (zoom * 10.0).round() as i32 + steps;
+    (tenths as f32 / 10.0).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end())
 }
 
 /// The next theme of the theme button: system, light, dark.

@@ -11,6 +11,7 @@ use egui::{Key, Ui};
 use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
 use crate::pane::FileInput;
+use crate::settings::{STORAGE_KEY, Settings};
 use crate::start::{Recents, StartScreen};
 use crate::theme;
 use crate::window;
@@ -115,6 +116,9 @@ pub struct App {
     change: Option<ChangeSide>,
     /// A file dropped on a comparison, waiting for the side it replaces.
     dropped: Option<PathBuf>,
+    /// Theme and zoom of the last frame, for the preferences.
+    theme: egui::ThemePreference,
+    zoom: f32,
 }
 
 impl App {
@@ -136,6 +140,8 @@ impl App {
             file_sides: None,
             change: None,
             dropped: None,
+            theme: egui::ThemePreference::System,
+            zoom: 1.0,
         }
     }
 
@@ -184,6 +190,30 @@ impl App {
     pub fn with_options(mut self, options: DiffOptions) -> App {
         self.options = options;
         self
+    }
+
+    /// Applies saved preferences: theme, view mode and zoom.
+    /// The comparison options are given to the constructor, which may take them from the command line.
+    pub fn with_settings(mut self, settings: &Settings, ctx: &egui::Context) -> App {
+        self.mode = settings.mode;
+        self.theme = settings.theme;
+        self.zoom = settings.zoom;
+        ctx.set_theme(settings.theme);
+        if self.styled {
+            theme::set_zoom(ctx, self.zoom);
+        }
+        self.set_view_mode(settings.mode);
+        self
+    }
+
+    /// The preferences as they are now.
+    pub fn settings(&self) -> Settings {
+        Settings {
+            theme: self.theme,
+            options: self.options,
+            mode: self.mode,
+            zoom: self.zoom,
+        }
     }
 
     /// Keeps the recent comparisons in a file.
@@ -413,9 +443,11 @@ impl App {
             self.finish_loading(request, result, &ctx);
         }
         if !self.styled {
-            theme::setup(&ctx);
+            theme::setup(&ctx, self.zoom);
             self.styled = true;
         }
+        self.theme = ctx.options(|o| o.theme_preference);
+        self.zoom_keys(&ctx);
         if ctx.input(|i| i.viewport().close_requested())
             && !self.closing
             && self.has_unsaved_edits()
@@ -521,6 +553,35 @@ impl App {
         self.ask_about_unsaved_edits(&ctx);
         self.paint_drop_hint(ui, window);
         window::resize_edges(ui, window);
+    }
+
+    /// Ctrl+Plus and Ctrl+Minus make the text larger and smaller, Ctrl+0 sets the normal size.
+    fn zoom_keys(&mut self, ctx: &egui::Context) {
+        use egui::Modifiers;
+        let zoom = ctx.input_mut(|i| {
+            if i.consume_key(Modifiers::COMMAND, Key::Plus)
+                || i.consume_key(Modifiers::COMMAND, Key::Equals)
+            {
+                Some(theme::zoom_step(self.zoom, 1))
+            } else if i.consume_key(Modifiers::COMMAND, Key::Minus) {
+                Some(theme::zoom_step(self.zoom, -1))
+            } else if i.consume_key(Modifiers::COMMAND, Key::Num0) {
+                Some(1.0)
+            } else {
+                None
+            }
+        });
+        if let Some(zoom) = zoom
+            && zoom != self.zoom
+        {
+            self.zoom = zoom;
+            theme::set_zoom(ctx, zoom);
+        }
+    }
+
+    /// The zoom of the text: 1 is the normal size.
+    pub fn zoom(&self) -> f32 {
+        self.zoom
     }
 
     /// Leaves the file comparison for the folder comparison under it.
@@ -858,6 +919,15 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        storage.set_string(STORAGE_KEY, self.settings().to_text());
+    }
+
+    /// The window keeps only its preferences, not the state of every widget.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
 }
 
 fn screen_for(loaded: Loaded, options: DiffOptions, mode: ViewMode) -> Screen {
@@ -1076,7 +1146,8 @@ fn open_pair(
 
 /// Opens the window and blocks until it is closed.
 /// With two sides the window compares them, without sides it shows the start screen.
-pub fn run(sides: Option<[Locator; 2]>, options: DiffOptions) -> Result<(), String> {
+/// Without `options` the window uses the options saved by its last run.
+pub fn run(sides: Option<[Locator; 2]>, options: Option<DiffOptions>) -> Result<(), String> {
     let title = match &sides {
         Some(sides) => window_title(sides),
         None => "anydiff".to_string(),
@@ -1085,11 +1156,16 @@ pub fn run(sides: Option<[Locator; 2]>, options: DiffOptions) -> Result<(), Stri
         "anydiff",
         native_options(title),
         Box::new(move |cc| {
+            let settings = Settings::load(cc.storage);
+            let options = options.unwrap_or(settings.options);
             let app = match sides {
                 Some([left, right]) => App::new(left, right, options, &cc.egui_ctx),
                 None => App::start().with_options(options),
             };
-            Ok(Box::new(app.with_recents(Recents::of_user())))
+            Ok(Box::new(
+                app.with_recents(Recents::of_user())
+                    .with_settings(&settings, &cc.egui_ctx),
+            ))
         }),
     )
     .map_err(|e| e.to_string())
@@ -1100,7 +1176,7 @@ pub fn run(sides: Option<[Locator; 2]>, options: DiffOptions) -> Result<(), Stri
 pub fn run_merge(
     sides: [Locator; 3],
     output: PathBuf,
-    options: DiffOptions,
+    options: Option<DiffOptions>,
 ) -> Result<bool, String> {
     let title = format!("Merge into {}  - anydiff", output.display());
     let outcome = Arc::new(AtomicBool::new(false));
@@ -1109,7 +1185,10 @@ pub fn run_merge(
         "anydiff",
         native_options(title),
         Box::new(move |cc| {
-            let mut app = App::new_merge(sides, output, options, &cc.egui_ctx);
+            let settings = Settings::load(cc.storage);
+            let options = options.unwrap_or(settings.options);
+            let mut app = App::new_merge(sides, output, options, &cc.egui_ctx)
+                .with_settings(&settings, &cc.egui_ctx);
             app.merge_outcome = Some(shared);
             Ok(Box::new(app))
         }),

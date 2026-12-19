@@ -804,3 +804,22 @@ fn start_screen_shows_errors_and_merges() {
     assert_eq!(view.conflicts(), 0);
     assert_eq!(view.result_text(), "ONE\ntwo\nTHREE\n");
 }
+
+#[test]
+fn zoom_keys_change_the_size_of_the_text() {
+    let app = App::from_loaded(Loaded::Files(
+        input("main.rs@HEAD~1", LEFT),
+        input("main.rs", RIGHT),
+    ));
+    let mut harness = start_harness(app, [1100.0, 420.0]);
+    for _ in 0..3 {
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Plus);
+        harness.run();
+    }
+    assert!((harness.state().zoom() - 1.3).abs() < 1e-6);
+    save(&mut harness, "zoom");
+    assert!((harness.state().settings().zoom - 1.3).abs() < 1e-6);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Num0);
+    harness.run();
+    assert_eq!(harness.state().zoom(), 1.0);
+}

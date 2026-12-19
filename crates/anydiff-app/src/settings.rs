@@ -1,0 +1,117 @@
+//! Preferences kept between runs of the window.
+
+use anydiff_core::{DiffOptions, Whitespace};
+use egui::ThemePreference;
+
+use crate::file_view::ViewMode;
+
+/// Key of the preferences in the storage of eframe.
+pub const STORAGE_KEY: &str = "anydiff settings";
+
+/// Preferences kept between runs: the theme, the comparison options, the view and the zoom of the text.
+/// The storage of eframe keeps the size and position of the window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Settings {
+    pub theme: ThemePreference,
+    pub options: DiffOptions,
+    pub mode: ViewMode,
+    pub zoom: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            theme: ThemePreference::System,
+            options: DiffOptions::default(),
+            mode: ViewMode::SideBySide,
+            zoom: 1.0,
+        }
+    }
+}
+
+impl Settings {
+    /// One `key=value` line for each preference.
+    pub fn to_text(&self) -> String {
+        let theme = match self.theme {
+            ThemePreference::System => "system",
+            ThemePreference::Light => "light",
+            ThemePreference::Dark => "dark",
+        };
+        let whitespace = match self.options.whitespace {
+            Whitespace::Exact => "exact",
+            Whitespace::Trim => "trim",
+            Whitespace::Ignore => "ignore",
+        };
+        let mode = match self.mode {
+            ViewMode::SideBySide => "side-by-side",
+            ViewMode::Unified => "unified",
+        };
+        format!(
+            "theme={theme}\nwhitespace={whitespace}\nignore_line_endings={}\nview={mode}\nzoom={}\n",
+            self.options.ignore_line_endings, self.zoom
+        )
+    }
+
+    /// Reads the lines of [`Settings::to_text`]. Unknown keys and values keep the defaults.
+    pub fn from_text(text: &str) -> Settings {
+        let mut settings = Settings::default();
+        for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
+            match (key.trim(), value.trim()) {
+                ("theme", "system") => settings.theme = ThemePreference::System,
+                ("theme", "light") => settings.theme = ThemePreference::Light,
+                ("theme", "dark") => settings.theme = ThemePreference::Dark,
+                ("whitespace", "exact") => settings.options.whitespace = Whitespace::Exact,
+                ("whitespace", "trim") => settings.options.whitespace = Whitespace::Trim,
+                ("whitespace", "ignore") => settings.options.whitespace = Whitespace::Ignore,
+                ("ignore_line_endings", value) => {
+                    if let Ok(value) = value.parse() {
+                        settings.options.ignore_line_endings = value;
+                    }
+                }
+                ("view", "side-by-side") => settings.mode = ViewMode::SideBySide,
+                ("view", "unified") => settings.mode = ViewMode::Unified,
+                ("zoom", value) => {
+                    if let Ok(zoom) = value.parse::<f32>()
+                        && crate::theme::ZOOM_RANGE.contains(&zoom)
+                    {
+                        settings.zoom = zoom;
+                    }
+                }
+                _ => {}
+            }
+        }
+        settings
+    }
+
+    /// The preferences in the storage of eframe, or the defaults.
+    pub fn load(storage: Option<&dyn eframe::Storage>) -> Settings {
+        storage
+            .and_then(|s| s.get_string(STORAGE_KEY))
+            .map_or_else(Settings::default, |text| Settings::from_text(&text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip() {
+        let settings = Settings {
+            theme: ThemePreference::Light,
+            options: DiffOptions {
+                whitespace: Whitespace::Trim,
+                ignore_line_endings: false,
+            },
+            mode: ViewMode::Unified,
+            zoom: 1.25,
+        };
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn unknown_values_keep_the_defaults() {
+        let settings = Settings::from_text("theme=blue\nzoom=99\nview=x\nother=1\nnot a line");
+        assert_eq!(settings, Settings::default());
+    }
+}

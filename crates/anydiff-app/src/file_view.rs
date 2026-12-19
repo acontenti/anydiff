@@ -162,7 +162,6 @@ const BAND_FLAT: f32 = 20.0;
 const BLOCK_RADIUS: f32 = 4.0;
 /// Space between the line numbers and the text.
 const GUTTER_PADDING: f32 = 8.0;
-const FONT_SIZE: f32 = 13.0;
 /// Texts up to this size together are compared again at once after an edit.
 /// Larger texts are compared on a background thread.
 const SYNC_DIFF_BYTES: usize = 256 * 1024;
@@ -1086,7 +1085,7 @@ impl FileView {
     }
 
     fn geometry(&self, ui: &Ui, rect: Rect) -> Geometry {
-        let font = FontId::monospace(FONT_SIZE);
+        let font = text_font(ui);
         let line_height = ui.fonts_mut(|f| f.row_height(&font));
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
         let header_height = line_height + 14.0;
@@ -1191,7 +1190,7 @@ impl FileView {
     }
 
     fn side_by_side(&mut self, ui: &mut Ui) {
-        let font = FontId::monospace(FONT_SIZE);
+        let font = text_font(ui);
         let palette = Palette::new(ui.visuals().dark_mode);
         let dark = ui.visuals().dark_mode;
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
@@ -1730,7 +1729,7 @@ impl FileView {
                 rect.center(),
                 Align2::CENTER_CENTER,
                 note,
-                FontId::proportional(FONT_SIZE),
+                FontId::proportional(text_font(ui).size),
                 ui.visuals().weak_text_color(),
             );
             return;
@@ -2207,7 +2206,7 @@ impl FileView {
     }
 
     fn unified(&mut self, ui: &mut Ui) {
-        let font = FontId::monospace(FONT_SIZE);
+        let font = text_font(ui);
         let line_height = ui.fonts_mut(|f| f.row_height(&font));
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
         let palette = Palette::new(ui.visuals().dark_mode);
@@ -2430,6 +2429,11 @@ fn convert_line_breaks(text: &str, line_break: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// The font of the text of the panes: the monospace style, which the zoom of the window scales.
+fn text_font(ui: &Ui) -> FontId {
+    egui::TextStyle::Monospace.resolve(ui.style())
 }
 
 #[cfg(test)]

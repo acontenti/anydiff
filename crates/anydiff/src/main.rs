@@ -120,6 +120,13 @@ impl ColorWhen {
 }
 
 impl Cli {
+    /// The comparison options of the command line, or none if no option was given,
+    /// so that the window uses the options it saved.
+    fn window_options(&self) -> Option<DiffOptions> {
+        (self.trim_whitespace || self.ignore_whitespace || self.strict_eol)
+            .then(|| self.diff_options())
+    }
+
     fn diff_options(&self) -> DiffOptions {
         let whitespace = if self.ignore_whitespace {
             Whitespace::Ignore
@@ -154,7 +161,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             bail!("give two files or folders to compare");
         }
         if cli.wait {
-            anydiff_app::run(None, cli.diff_options()).map_err(anyhow::Error::msg)?;
+            anydiff_app::run(None, cli.window_options()).map_err(anyhow::Error::msg)?;
         } else {
             open_window()?;
         }
@@ -190,7 +197,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         if cli.wait {
             anydiff_app::run(
                 Some([left.locator().clone(), right.locator().clone()]),
-                cli.diff_options(),
+                cli.window_options(),
             )
             .map_err(anyhow::Error::msg)?;
         } else {
@@ -264,8 +271,8 @@ fn merge(cli: &Cli, left: &str, base: &str, right: &str) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let [left, base, right] = sources.map(|s| s.locator().clone());
-    let succeeded =
-        anydiff_app::run_merge([left, base, right], output, options).map_err(anyhow::Error::msg)?;
+    let succeeded = anydiff_app::run_merge([left, base, right], output, cli.window_options())
+        .map_err(anyhow::Error::msg)?;
     Ok(ExitCode::from(u8::from(!succeeded)))
 }
 

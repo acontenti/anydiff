@@ -120,6 +120,12 @@ Choosing what to compare:
 - Files dropped on the start screen fill the fields. Two files or folders dropped on a comparison open a new comparison of them. One file asks which side it replaces.
 - On Linux the buttons that choose a file use the file dialog of the desktop through `xdg-desktop-portal`. Without it they do nothing, and the path can be typed.
 
+Preferences:
+
+- Ctrl+Plus and Ctrl+Minus make the text larger and smaller, and Ctrl+0 sets the normal size.
+- The window keeps its size, position, theme, text size, view mode and comparison options for the next time, in `app.ron` in the same `anydiff` folder as the recent list. On Windows that file is in `anydiff\data`.
+- `--trim-whitespace`, `-w` and `--strict-eol` on the command line replace the saved comparison options for that window.
+
 Files:
 
 - Changed blocks are colored and joined by bands. Changed words have a stronger color.
