@@ -10,7 +10,7 @@ mod text;
 mod theme;
 mod window;
 
-pub use app::{App, FolderInput, Loaded, run};
+pub use app::{App, FolderInput, Loaded, MergeInput, run, run_merge};
 pub use file_view::{FileView, ViewMode};
 pub use folder_view::{Filters, FolderView};
 pub use layout::Side;

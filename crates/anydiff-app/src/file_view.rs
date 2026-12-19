@@ -739,6 +739,10 @@ impl FileView {
 
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // Ctrl+S saves also when the text does not have the focus, as after a click on a button.
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
+            self.save_all();
+        }
         for pane in &mut self.panes {
             pane.check_disk(&ctx);
         }

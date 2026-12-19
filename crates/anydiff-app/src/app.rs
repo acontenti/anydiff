@@ -1,4 +1,6 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 use anydiff_core::compare::compare;
@@ -18,6 +20,16 @@ use crate::window;
 pub enum Loaded {
     Files(FileInput, FileInput),
     Folders(Box<FolderInput>),
+    Merge(Box<MergeInput>),
+}
+
+/// The left and right sides of a merge, the result file and the merge of their texts.
+pub struct MergeInput {
+    pub left: FileInput,
+    pub right: FileInput,
+    /// The file to save the result to. Its content is the base, for the encoding and line breaks.
+    pub result: FileInput,
+    pub merge: anydiff_core::Merge,
 }
 
 /// Two folders and their comparison.
@@ -62,15 +74,36 @@ pub struct App {
     logo: Option<egui::TextureHandle>,
     /// Options of every file comparison that opens.
     options: DiffOptions,
+    /// Set every frame to whether the merge succeeded, for the process that waits for the window.
+    merge_outcome: Option<Arc<AtomicBool>>,
 }
 
 impl App {
     /// Starts loading both sides on a background thread.
     pub fn new(left: Locator, right: Locator, options: DiffOptions, ctx: &egui::Context) -> App {
+        App::loading(options, ctx, move || load(&left, &right))
+    }
+
+    /// Starts loading the three sides of a merge on a background thread.
+    /// The result is saved to `output`.
+    pub fn new_merge(
+        sides: [Locator; 3],
+        output: PathBuf,
+        options: DiffOptions,
+        ctx: &egui::Context,
+    ) -> App {
+        App::loading(options, ctx, move || load_merge(&sides, output, &options))
+    }
+
+    fn loading(
+        options: DiffOptions,
+        ctx: &egui::Context,
+        load: impl FnOnce() -> Result<Loaded, String> + Send + 'static,
+    ) -> App {
         let (sender, receiver) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = sender.send(load(&left, &right));
+            let _ = sender.send(load());
             ctx.request_repaint();
         });
         App {
@@ -81,6 +114,7 @@ impl App {
             styled: false,
             logo: None,
             options,
+            merge_outcome: None,
         }
     }
 
@@ -94,6 +128,7 @@ impl App {
             styled: false,
             logo: None,
             options: DiffOptions::default(),
+            merge_outcome: None,
         }
     }
 
@@ -158,6 +193,15 @@ impl App {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Close);
+        }
+        if let (
+            Some(outcome),
+            Screen::Ready {
+                file: Some(view), ..
+            },
+        ) = (&self.merge_outcome, &self.screen)
+        {
+            outcome.store(view.merge_succeeded(), Ordering::Relaxed);
         }
         let window = ui.max_rect();
         let back = self.title_bar(ui);
@@ -290,13 +334,36 @@ impl App {
             self.pending = None;
             return;
         };
-        let (mut save, mut discard, mut cancel) = (false, false, false);
+        let (mut save, mut cancel) = (false, false);
+        // Saved in the meantime, for example with Ctrl+S: nothing to ask.
+        let mut discard = !view.is_dirty();
+        let conflicts = view.conflicts();
         egui::Modal::new(egui::Id::unique("anydiff unsaved dialog")).show(ctx, |ui| {
-            ui.strong("Unsaved edits");
-            ui.label("Save the edits before leaving this comparison?");
+            if discard {
+                return;
+            }
+            if view.is_merge() {
+                ui.strong("The merge result is not saved");
+                if conflicts > 0 {
+                    let count = if conflicts == 1 {
+                        "1 conflict is".to_string()
+                    } else {
+                        format!("{conflicts} conflicts are")
+                    };
+                    ui.label(format!(
+                        "{count} not resolved. Save the result as it is? The merge then does not count as done."
+                    ));
+                } else {
+                    ui.label("Save the result before closing?");
+                }
+            } else {
+                ui.strong("Unsaved edits");
+                ui.label("Save the edits before leaving this comparison?");
+            }
             ui.horizontal(|ui| {
-                save = ui.button("Save").clicked();
-                discard = ui.button("Discard").clicked();
+                let label = if conflicts > 0 { "Save anyway" } else { "Save" };
+                save = ui.button(label).clicked();
+                discard |= ui.button("Discard").clicked();
                 cancel = ui.button("Cancel").clicked();
             });
         });
@@ -328,6 +395,20 @@ impl eframe::App for App {
 
 fn screen_for(loaded: Loaded, options: DiffOptions) -> Screen {
     match loaded {
+        Loaded::Merge(input) => {
+            let MergeInput {
+                left,
+                right,
+                result,
+                merge,
+            } = *input;
+            Screen::Ready {
+                folders: None,
+                file: Some(Box::new(FileView::new_merge(
+                    left, right, result, merge, options,
+                ))),
+            }
+        }
         Loaded::Files(left, right) => Screen::Ready {
             folders: None,
             file: Some(Box::new(FileView::new(left, right).with_options(options))),
@@ -374,6 +455,48 @@ fn load(left: &Locator, right: &Locator) -> Result<Loaded, String> {
         )),
         _ => Ok(Loaded::Files(file_input(&left)?, file_input(&right)?)),
     }
+}
+
+/// Reads the three files of a merge and merges their texts.
+fn load_merge(
+    sides: &[Locator; 3],
+    output: PathBuf,
+    options: &DiffOptions,
+) -> Result<Loaded, String> {
+    let mut inputs = Vec::with_capacity(3);
+    let mut texts = Vec::with_capacity(3);
+    for locator in sides {
+        let source = Source::open(locator).map_err(|e| e.to_string())?;
+        if source.kind() == NodeKind::Dir {
+            return Err(format!("{locator} is a folder: a merge needs three files"));
+        }
+        let input = file_input(&source)?;
+        match &input.content {
+            Some(anydiff_core::Content::Text { text, .. }) => texts.push(text.clone()),
+            _ => return Err(format!("{locator} is not a text file")),
+        }
+        inputs.push(input);
+    }
+    let merge = anydiff_core::merge::merge(&texts[0], &texts[1], &texts[2], options);
+    let mut inputs = inputs.into_iter();
+    let (left, base, right) = (
+        inputs.next().expect("three inputs"),
+        inputs.next().expect("three inputs"),
+        inputs.next().expect("three inputs"),
+    );
+    let result = FileInput {
+        label: output.display().to_string(),
+        path: output.clone(),
+        revision: None,
+        content: base.content,
+        disk_path: Some(output),
+    };
+    Ok(Loaded::Merge(Box::new(MergeInput {
+        left,
+        right,
+        result,
+        merge,
+    })))
 }
 
 /// The revision of a source from Git with the start of its commit id, as `HEAD~3 · 4791624e`.
@@ -461,7 +584,39 @@ fn open_pair(folders: &Folders, index: usize, options: DiffOptions) -> Result<Fi
 /// Opens the window and blocks until it is closed.
 pub fn run(left: Locator, right: Locator, options: DiffOptions) -> Result<(), String> {
     let title = format!("{left}  vs  {right}  - anydiff");
-    let native = eframe::NativeOptions {
+    eframe::run_native(
+        "anydiff",
+        native_options(title),
+        Box::new(move |cc| Ok(Box::new(App::new(left, right, options, &cc.egui_ctx)))),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// Opens a merge window and blocks until it is closed.
+/// Returns true if the result was saved without unresolved conflicts and not edited after.
+pub fn run_merge(
+    sides: [Locator; 3],
+    output: PathBuf,
+    options: DiffOptions,
+) -> Result<bool, String> {
+    let title = format!("Merge into {}  - anydiff", output.display());
+    let outcome = Arc::new(AtomicBool::new(false));
+    let shared = Arc::clone(&outcome);
+    eframe::run_native(
+        "anydiff",
+        native_options(title),
+        Box::new(move |cc| {
+            let mut app = App::new_merge(sides, output, options, &cc.egui_ctx);
+            app.merge_outcome = Some(shared);
+            Ok(Box::new(app))
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(outcome.load(Ordering::Relaxed))
+}
+
+fn native_options(title: String) -> eframe::NativeOptions {
+    eframe::NativeOptions {
         viewport: {
             let builder = egui::ViewportBuilder::default()
                 .with_title(title)
@@ -474,11 +629,5 @@ pub fn run(left: Locator, right: Locator, options: DiffOptions) -> Result<(), St
             }
         },
         ..Default::default()
-    };
-    eframe::run_native(
-        "anydiff",
-        native,
-        Box::new(move |cc| Ok(Box::new(App::new(left, right, options, &cc.egui_ctx)))),
-    )
-    .map_err(|e| e.to_string())
+    }
 }

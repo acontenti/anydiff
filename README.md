@@ -5,7 +5,9 @@ Compare files and folders on disk and in Git revisions, across branches, commits
 ## Usage
 
 ```
-anydiff [OPTIONS] LEFT [RIGHT]
+anydiff [OPTIONS] LEFT RIGHT
+anydiff [OPTIONS] LEFT BASE RIGHT [--output FILE]
+anydiff --history [OPTIONS] PATH
 ```
 
 | Command | Result |
@@ -15,6 +17,8 @@ anydiff [OPTIONS] LEFT [RIGHT]
 | `anydiff --print A B` | Prints a unified diff of two files, or the list of files that differ between two folders |
 | `anydiff --json A B` | Prints the same result as JSON |
 | `anydiff --history L` | Prints the commits that changed a file or folder, following renames |
+| `anydiff L BASE R` | Opens a window that merges the changes from `BASE` to `L` and to `R` |
+| `anydiff --print L BASE R` | Prints the merge, with conflict markers |
 
 ```
 anydiff src/main.rs@HEAD~3 src/main.rs
@@ -22,7 +26,7 @@ anydiff --print src@main C:\work\other-repo\src@feature/x
 anydiff --history -n 20 lib/parser/lexer.cpp
 ```
 
-With `--print` and `--json` the exit code is 0 if the sides are equal, 1 if they differ and 2 on error. A third argument is reserved for three-way comparison, which is not available yet.
+With `--print` and `--json` the exit code is 0 if the sides are equal, 1 if they differ and 2 on error.
 
 `anydiff A B` checks both locators before it starts the window process, so errors reach the caller.
 
@@ -84,6 +88,23 @@ A folder on disk inside a Git working tree takes the blob id of unchanged files 
 - A commit with the same content as one of its parents is skipped, and only that parent is followed, as in `git log`.
 - `-n N` stops after N commits. `--no-follow` stops at a rename. `--json` prints JSON with `root`, the working tree that all paths are relative to.
 
+### Merge
+
+`anydiff LEFT BASE RIGHT` merges the changes from `BASE` to `LEFT` and from `BASE` to `RIGHT` of three files, as `git merge-file` does. Changes of the two sides that overlap or touch are a conflict, unless they are the same.
+
+- The window saves the result to `--output FILE`, or to `BASE` if it is a file on disk. Otherwise `--output` is needed.
+- With `--wait` the exit code is 0 if the result was saved without unresolved conflicts and not edited after, and 1 if not.
+- `--print` prints the result with each conflict between `<<<<<<<`, `=======` and `>>>>>>>` lines, as Git writes them, and exits with 1 if there are conflicts.
+- The whitespace and line ending options decide which lines are equal.
+
+As the merge tool of Git:
+
+```
+git config --global merge.tool anydiff
+git config --global mergetool.anydiff.cmd 'anydiff --wait "$LOCAL" "$BASE" "$REMOTE" --output "$MERGED"'
+git config --global mergetool.anydiff.trustExitCode true
+```
+
 ## Window
 
 The window shows two files side by side, or the tree of two folders. It uses the fonts of the system. The button at the top right switches between the system theme, light and dark.
@@ -98,6 +119,15 @@ Files:
 - F7 and Shift+F7 go to the next and previous change. Page Up, Page Down, Ctrl+Home and Ctrl+End scroll.
 - The toolbar sets whitespace comparison, line endings, and side by side or unified view.
 
+Merge:
+
+- The window shows the left side, the result and the right side. The left and right sides are read-only.
+- The result starts with every change that is not a conflict. A conflict keeps the lines of the base and is red.
+- A change of one side is joined by a band to the result only from that side.
+- The `>>` and `<<` buttons replace the lines of the result with those of the left or right side. Ctrl+click adds them after the lines of the result.
+- Editing inside a conflict resolves it. The `Resolved` button of the toolbar resolves the current conflict as it is.
+- The toolbar counts the conflicts left. Closing the window with a result that is not saved asks first.
+
 Editing:
 
 - A side that is a file on disk can be edited. A side from Git is read-only. A file that exists only on the other side can be written, and saving creates it.
@@ -107,7 +137,7 @@ Editing:
 - The `>>` and `<<` buttons between the sides replace a block of the side that can be edited with the block of the other side. Ctrl+click inserts the block after it instead.
 - The comparison is updated while you type. Texts larger than 256 KB are compared on a background thread.
 - Ctrl+F opens the find bar. Enter, Shift+Enter, F3 and Shift+F3 go to the next and previous match.
-- Ctrl+S saves with the encoding, BOM and line breaks of the file. If the file changed on disk since it was loaded, or if its bytes could not be decoded exactly, a dialog asks first.
+- Ctrl+S saves with the encoding, BOM and line breaks of the file, also when the text does not have the focus. If the file changed on disk since it was loaded, or if its bytes could not be decoded exactly, a dialog asks first.
 - A file that changes on disk is loaded again if it has no unsaved edits. Otherwise a bar asks which version to keep.
 - Going back to the folder tree or closing the window with unsaved edits asks to save or discard them.
 

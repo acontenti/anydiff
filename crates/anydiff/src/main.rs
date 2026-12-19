@@ -13,8 +13,18 @@ use anyhow::{Result, bail};
 use clap::{Parser, ValueEnum};
 use serde_json::json;
 
+const USAGE: &str = "\
+anydiff [OPTIONS] LEFT RIGHT
+       anydiff [OPTIONS] LEFT BASE RIGHT [--output FILE]
+       anydiff --history [OPTIONS] PATH";
+
 const AFTER_HELP: &str = "\
 Without --print, --json or --history, anydiff opens a window and returns at once.
+
+With three files, anydiff merges the changes from BASE to LEFT and from BASE to RIGHT.
+The window saves the result to --output, or to BASE if it is a file on disk. With --wait the
+exit code is 0 if the result was saved without unresolved conflicts, and 1 if not.
+--print prints the result with conflict markers, and exits with 1 if there are conflicts.
 
 A LOCATOR is PATH for a file or folder on disk, or PATH@REV for the same path at a Git revision.
 REV is a branch, tag, commit hash, HEAD~2 or main@{1}. The word index is the staged version.
@@ -23,17 +33,17 @@ PATH can be in any repository. It does not need to exist on disk when REV is giv
 Exit codes with --print and --json: 0 if equal, 1 if different, 2 on error.";
 
 #[derive(Parser)]
-#[command(name = "anydiff", version, about, after_help = AFTER_HELP)]
+#[command(name = "anydiff", version, about, override_usage = USAGE, after_help = AFTER_HELP)]
 struct Cli {
     /// Left file or folder, or the file or folder for --history
     #[arg(value_name = "LEFT")]
     left: String,
-    /// Right file or folder
+    /// Right file or folder, or the base of a merge when a third file follows
     #[arg(value_name = "RIGHT")]
-    right: Option<String>,
-    /// Common base for a three-way comparison
-    #[arg(value_name = "BASE")]
-    base: Option<String>,
+    second: Option<String>,
+    /// Right file of a merge
+    #[arg(value_name = "MERGE_RIGHT")]
+    third: Option<String>,
 
     /// Print the result instead of opening a window: a unified diff for files, a list for folders
     #[arg(short, long)]
@@ -81,6 +91,10 @@ struct Cli {
     /// Stop at a rename
     #[arg(long, help_heading = "History")]
     no_follow: bool,
+
+    /// File to save the merge result to. The default is BASE, if it is a file on disk
+    #[arg(short, long, value_name = "FILE", help_heading = "Merge")]
+    output: Option<std::path::PathBuf>,
 
     #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
     color: ColorWhen,
@@ -130,17 +144,20 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
-    if cli.base.is_some() {
-        bail!("three-way comparison is not available yet");
-    }
     if cli.history {
-        if cli.right.is_some() {
+        if cli.second.is_some() {
             bail!("--history takes one file or folder");
         }
         history(&cli)?;
         return Ok(ExitCode::SUCCESS);
     }
-    let Some(right) = cli.right.as_deref() else {
+    if let (Some(base), Some(right)) = (cli.second.as_deref(), cli.third.as_deref()) {
+        return merge(&cli, base, right);
+    }
+    if cli.output.is_some() {
+        bail!("--output is for a merge of three files");
+    }
+    let Some(right) = cli.second.as_deref() else {
         bail!("give two files or folders to compare, or one with --history");
     };
     let (left, right) = (open(&cli.left)?, open(right)?);
@@ -173,6 +190,68 @@ fn run(cli: Cli) -> Result<ExitCode> {
         diff(&cli, &left, &right)?
     };
     Ok(ExitCode::from(u8::from(differ)))
+}
+
+/// Merges the changes from `base` to the left file and to `right`.
+fn merge(cli: &Cli, base: &str, right: &str) -> Result<ExitCode> {
+    if cli.json {
+        bail!("--json is not available for a merge");
+    }
+    let sources = [open(&cli.left)?, open(base)?, open(right)?];
+    if let Some(folder) = sources.iter().find(|s| s.kind() == NodeKind::Dir) {
+        bail!(
+            "{} is a folder: a merge needs three files",
+            folder.locator()
+        );
+    }
+    let options = cli.diff_options();
+    if cli.print {
+        let mut texts = Vec::with_capacity(3);
+        for source in &sources {
+            match source.read_content()? {
+                Content::Text { text, .. } => texts.push(text),
+                Content::Binary(_) => bail!("{} is not a text file", source.locator()),
+            }
+        }
+        let merge = anydiff_core::merge::merge(&texts[0], &texts[1], &texts[2], &options);
+        let labels = [
+            sources[0].locator().to_string(),
+            sources[2].locator().to_string(),
+        ];
+        let text =
+            merge.text_with_markers(&texts[0], &texts[1], &texts[2], [&labels[0], &labels[1]]);
+        io::stdout().lock().write_all(text.as_bytes())?;
+        let conflicts = merge.conflicts();
+        if conflicts > 0 {
+            eprintln!(
+                "{conflicts} {}",
+                if conflicts == 1 {
+                    "conflict"
+                } else {
+                    "conflicts"
+                }
+            );
+        }
+        return Ok(ExitCode::from(u8::from(conflicts > 0)));
+    }
+    let output = match &cli.output {
+        Some(path) => std::path::absolute(path)?,
+        None => match sources[1].disk_path().filter(|_| sources[1].is_writable()) {
+            Some(path) => path.to_path_buf(),
+            None => bail!(
+                "{} is not a file on disk that can be written: give the result file with --output",
+                sources[1].locator()
+            ),
+        },
+    };
+    if !cli.wait {
+        open_window()?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let [left, base, right] = sources.map(|s| s.locator().clone());
+    let succeeded =
+        anydiff_app::run_merge([left, base, right], output, options).map_err(anyhow::Error::msg)?;
+    Ok(ExitCode::from(u8::from(!succeeded)))
 }
 
 fn open(text: &str) -> Result<Source> {

@@ -46,6 +46,53 @@ impl Merge {
             .filter(|c| c.kind == ChunkKind::Conflict)
             .count()
     }
+
+    /// The merged text with each conflict between markers, as `git merge-file` writes it:
+    /// `<<<<<<< left`, the left lines, `=======`, the right lines and `>>>>>>> right`.
+    /// The texts and labels are those of the merge.
+    pub fn text_with_markers(
+        &self,
+        left: &str,
+        base: &str,
+        right: &str,
+        labels: [&str; 2],
+    ) -> String {
+        let (left_lines, right_lines) = (split_lines(left), split_lines(right));
+        let line_break = match crate::content::line_ending(base) {
+            crate::content::LineEnding::CrLf => "\r\n",
+            _ => "\n",
+        };
+        let mut out = String::with_capacity(self.text.len());
+        let push_lines = |out: &mut String, lines: &[&str]| {
+            for line in lines {
+                out.push_str(line);
+            }
+            if !out.is_empty() && !out.ends_with(['\n', '\r']) {
+                out.push_str(line_break);
+            }
+        };
+        for (chunk, range) in self.chunks.iter().zip(&self.ranges) {
+            if chunk.kind != ChunkKind::Conflict {
+                out.push_str(&self.text[range.clone()]);
+                continue;
+            }
+            if !out.is_empty() && !out.ends_with(['\n', '\r']) {
+                out.push_str(line_break);
+            }
+            out.push_str(&format!("<<<<<<< {}{line_break}", labels[0]));
+            push_lines(
+                &mut out,
+                &left_lines[chunk.left.start as usize..chunk.left.end as usize],
+            );
+            out.push_str(&format!("======={line_break}"));
+            push_lines(
+                &mut out,
+                &right_lines[chunk.right.start as usize..chunk.right.end as usize],
+            );
+            out.push_str(&format!(">>>>>>> {}{line_break}", labels[1]));
+        }
+        out
+    }
 }
 
 /// Merges the changes from `base` to `left` and from `base` to `right`.
@@ -312,6 +359,24 @@ mod tests {
         };
         let m = merge(left, base, right, &strict);
         assert_eq!(kinds(&m), [ChunkKind::Conflict]);
+    }
+
+    #[test]
+    fn markers_like_git() {
+        let base = "a\nb\nc\n";
+        let left = "a\nL\nc\n";
+        let right = "a\nR\nc";
+        let m = merged(left, base, right);
+        assert_eq!(
+            m.text_with_markers(left, base, right, ["ours", "theirs"]),
+            // The same bytes as git merge-file: c has no line break on the right, so it differs.
+            "a\n<<<<<<< ours\nL\nc\n=======\nR\nc\n>>>>>>> theirs\n"
+        );
+        let clean = merged("a\nb\n", "a\n", "a\n");
+        assert_eq!(
+            clean.text_with_markers("a\nb\n", "a\n", "a\n", ["l", "r"]),
+            "a\nb\n"
+        );
     }
 
     #[test]

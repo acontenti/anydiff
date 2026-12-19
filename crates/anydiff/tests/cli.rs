@@ -306,9 +306,14 @@ fn argument_errors() {
     let one = anydiff(&repo, &["--print", "a.txt"]);
     assert_eq!(one.status.code(), Some(2));
     assert!(stderr(&one).contains("give two files or folders"));
-    let three = anydiff(&repo, &["a.txt", "b.txt", "a.txt@HEAD"]);
-    assert_eq!(three.status.code(), Some(2));
-    assert!(stderr(&three).contains("three-way"));
+    // A merge whose base is not a file on disk needs --output.
+    let no_output = anydiff(&repo, &["a.txt", "a.txt@HEAD", "b.txt"]);
+    assert_eq!(no_output.status.code(), Some(2));
+    assert!(stderr(&no_output).contains("--output"));
+    let json = anydiff(&repo, &["--json", "a.txt", "a.txt@HEAD", "b.txt"]);
+    assert_eq!(json.status.code(), Some(2));
+    let output_of_two = anydiff(&repo, &["--output", "x.txt", "a.txt", "b.txt"]);
+    assert_eq!(output_of_two.status.code(), Some(2));
     let history = anydiff(&repo, &["--history", "a.txt", "b.txt"]);
     assert_eq!(history.status.code(), Some(2));
     let wait = anydiff(&repo, &["--wait", "--print", "a.txt", "b.txt"]);
@@ -353,4 +358,28 @@ fn history_at_the_index_starts_with_staged_changes() {
     assert_eq!(staged["date"], serde_json::Value::Null);
     assert_eq!(staged["changes"][0]["status"], "modified");
     assert_eq!(value["commits"][1]["summary"], "add a");
+}
+
+#[test]
+fn merge_print_with_and_without_conflicts() {
+    let repo = TestRepo::new();
+    repo.write("base.txt", "a\nb\nc\nd\n")
+        .write("left.txt", "A\nb\nc\nd\n")
+        .write("right.txt", "a\nb\nc\nD\n")
+        .write("other.txt", "a\nB\nc\nd\n");
+
+    let clean = anydiff(&repo, &["--print", "left.txt", "base.txt", "right.txt"]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+    assert_eq!(stdout(&clean), "A\nb\nc\nD\n");
+
+    let conflict = anydiff(&repo, &["--print", "left.txt", "base.txt", "other.txt"]);
+    assert_eq!(conflict.status.code(), Some(1));
+    assert_eq!(
+        stdout(&conflict),
+        "<<<<<<< left.txt\nA\nb\n=======\na\nB\n>>>>>>> other.txt\nc\nd\n"
+    );
+    assert_eq!(stderr(&conflict), "1 conflict\n");
+
+    let folder = anydiff(&repo, &["--print", ".", "base.txt", "right.txt"]);
+    assert_eq!(folder.status.code(), Some(2));
 }

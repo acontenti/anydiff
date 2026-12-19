@@ -500,3 +500,57 @@ fn equal_folder_expands_to_its_files() {
     assert_eq!(&paths[..3], ["docs/", "docs/api.md", "docs/guide.md"]);
     save(&mut harness, "folder_equal_expanded");
 }
+
+#[test]
+fn merge_window() {
+    use anydiff_app::{MergeInput, Side};
+    let base = "use std::io;\n\nfn read() -> i64 {\n    0\n}\n\nfn main() {\n    let a = read();\n    println!(\"{}\", a);\n}\n";
+    let left = "use std::io;\n\n/// Reads a number.\nfn read() -> i64 {\n    0\n}\n\nfn main() {\n    let a = read();\n    println!(\"{}\", a + 1);\n}\n";
+    let right = "use std::io;\n\nfn read() -> i64 {\n    1\n}\n\nfn main() {\n    let a = read();\n    println!(\"a = {}\", a);\n}\n";
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("main.rs", base);
+    let output = repo.path().join("main.rs");
+    let merge =
+        anydiff_core::merge::merge(left, base, right, &anydiff_core::DiffOptions::default());
+    assert_eq!(merge.conflicts(), 1);
+    let mut result = input("main.rs", base);
+    result.disk_path = Some(output.clone());
+    let app = App::from_loaded(Loaded::Merge(Box::new(MergeInput {
+        left: input("main.rs@ours", left),
+        right: input("main.rs@theirs", right),
+        result,
+        merge,
+    })));
+    let mut harness = Harness::builder()
+        .with_size([1300.0, 420.0])
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    for _ in 0..20 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    harness.key_press(egui::Key::F7);
+    harness.run();
+    harness.key_press(egui::Key::F7);
+    harness.run();
+    harness.key_press(egui::Key::F7);
+    harness.run();
+    let view = harness.state_mut().file_view().unwrap();
+    assert!(view.is_merge());
+    assert_eq!(view.current_change(), Some(2));
+    save(&mut harness, "merge");
+
+    // Take the right side of the conflict, save, and the merge is done.
+    let view = harness.state_mut().file_view().unwrap();
+    view.take(2, Side::Right, false);
+    assert_eq!(view.conflicts(), 0);
+    assert!(view.save_all());
+    assert!(view.merge_succeeded());
+    harness.run();
+    save(&mut harness, "merge_resolved");
+    assert!(
+        std::fs::read_to_string(&output)
+            .unwrap()
+            .contains("println!(\"a = {}\", a);")
+    );
+}
