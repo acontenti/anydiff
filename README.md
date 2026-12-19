@@ -154,6 +154,7 @@ Editing:
 - The `>>` and `<<` buttons between the sides replace a block of the side that can be edited with the block of the other side. Ctrl+click inserts the block after it instead.
 - The comparison is updated while you type. Texts larger than 256 KB are compared on a background thread.
 - Ctrl+F opens the find bar. Enter, Shift+Enter, F3 and Shift+F3 go to the next and previous match.
+- Ctrl+G opens a bar that moves the cursor of the active side to a line, or to `LINE:COLUMN`. A line past the end goes to the last line. The unified view switches to side by side, which shows the cursor.
 - Ctrl+S saves with the encoding, BOM and line breaks of the file, also when the text does not have the focus. If the file changed on disk since it was loaded, or if its bytes could not be decoded exactly, a dialog asks first.
 - A file that changes on disk is loaded again if it has no unsaved edits. Otherwise a bar asks which version to keep.
 - Going back to the folder tree or closing the window with unsaved edits asks to save or discard them.

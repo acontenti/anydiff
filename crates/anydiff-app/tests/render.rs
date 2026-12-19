@@ -823,3 +823,35 @@ fn zoom_keys_change_the_size_of_the_text() {
     harness.run();
     assert_eq!(harness.state().zoom(), 1.0);
 }
+
+#[test]
+fn go_to_line() {
+    let left: String = (1..=300).map(|i| format!("line {i}\n")).collect();
+    let right = left.replace("line 150\n", "line 150 changed\n");
+    let app = App::from_loaded(Loaded::Files(
+        input("long.txt@HEAD", &left),
+        input("long.txt", &right),
+    ));
+    let mut harness = start_harness(app, [1000.0, 420.0]);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::G);
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("200:3");
+    harness.run();
+    save(&mut harness, "go_to_bar");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.cursor_line(), 199);
+    save(&mut harness, "go_to_line");
+    // A line past the end goes to the last line.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::G);
+    harness.run();
+    harness
+        .get_by_role(egui::accesskit::Role::TextInput)
+        .type_text("9999");
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(harness.state_mut().file_view().unwrap().cursor_line(), 299);
+}

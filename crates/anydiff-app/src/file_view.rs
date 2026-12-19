@@ -191,6 +191,26 @@ struct FindBar {
     focus: bool,
 }
 
+/// The bar of Ctrl+G: a line, or a line and a column, of the active side.
+struct GoToBar {
+    text: String,
+    focus: bool,
+}
+
+/// Reads `LINE` or `LINE:COLUMN`, counted from 1, as a line and a column counted from 0.
+fn parse_line_column(text: &str) -> Option<(usize, usize)> {
+    let (line, column) = match text.trim().split_once([':', ',']) {
+        Some((line, column)) => (line.trim(), Some(column.trim())),
+        None => (text.trim(), None),
+    };
+    let line: usize = line.parse().ok()?;
+    let column: usize = match column {
+        Some(column) if !column.is_empty() => column.parse().ok()?,
+        _ => 1,
+    };
+    Some((line.max(1) - 1, column.max(1) - 1))
+}
+
 pub struct FileView {
     /// Two panes for a comparison, or left, result and right for a merge.
     panes: Vec<Pane>,
@@ -221,6 +241,11 @@ pub struct FileView {
     diff_versions: [u64; 2],
     diff_job: Option<Receiver<([u64; 2], TextDiff)>>,
     find: Option<FindBar>,
+    go_to: Option<GoToBar>,
+    /// Give the keyboard to the text in the next frame.
+    focus_text: bool,
+    /// Scroll the cursor to the upper third of the pane, not only into view, in the next frame.
+    center_cursor: bool,
     dialog: Option<Dialog>,
     pub message: Option<String>,
     /// A side whose file the user asked to replace: 0 for the left, 1 for the right.
@@ -313,6 +338,9 @@ impl FileView {
             diff_versions: [u64::MAX; 2],
             diff_job: None,
             find: None,
+            go_to: None,
+            focus_text: false,
+            center_cursor: false,
             dialog: None,
             message: None,
             change_request: None,
@@ -482,7 +510,7 @@ impl FileView {
 
     /// True while the find bar or a dialog is open, which use the Escape key.
     pub fn uses_escape(&self) -> bool {
-        self.find.is_some() || self.dialog.is_some()
+        self.find.is_some() || self.go_to.is_some() || self.dialog.is_some()
     }
 
     /// The selected text of a side.
@@ -768,6 +796,9 @@ impl FileView {
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
             self.save_all();
         }
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G)) {
+            self.open_go_to();
+        }
         for pane in &mut self.panes {
             pane.check_disk(&ctx);
         }
@@ -919,6 +950,7 @@ impl FileView {
                 self.find_next(forward);
             }
         }
+        self.go_to_bar(ui);
     }
 
     fn toolbar_left(&mut self, ui: &mut Ui) {
@@ -1001,6 +1033,77 @@ impl FileView {
     }
 
     /// Opens the find bar with the selected text, or closes it.
+    /// Opens the bar of Ctrl+G.
+    pub fn open_go_to(&mut self) {
+        self.go_to = Some(GoToBar {
+            text: String::new(),
+            focus: true,
+        });
+    }
+
+    fn go_to_bar(&mut self, ui: &mut Ui) {
+        let Some(bar) = &mut self.go_to else {
+            return;
+        };
+        let lines = self.panes[self.active].editor.lines().len().max(1);
+        let side = match (self.active, self.merge.is_some()) {
+            (0, _) => "left side",
+            (1, true) => "result",
+            _ => "right side",
+        };
+        let (mut go, mut close) = (false, false);
+        ui.horizontal(|ui| {
+            ui.label(format!("Go to line of the {side}"));
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut bar.text)
+                    .hint_text(format!("1 to {lines}, or line:column"))
+                    .desired_width(180.0),
+            );
+            if bar.focus {
+                edit.request_focus();
+                bar.focus = false;
+            }
+            go = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            close = edit.has_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+            go |= ui.button("Go").clicked();
+            close |= ui.button("Close").clicked();
+        });
+        if go {
+            match parse_line_column(&bar.text) {
+                Some((line, column)) => {
+                    self.go_to = None;
+                    self.go_to_line(line, column);
+                }
+                None => self.message = Some(format!("Not a line: {}", bar.text.trim())),
+            }
+        } else if close {
+            self.go_to = None;
+            self.focus_text = true;
+        }
+    }
+
+    /// Moves the cursor of the active side to a line and a column counted from 0,
+    /// clamped to the text, and scrolls to it. The column counts tabs as the status bar does.
+    pub fn go_to_line(&mut self, line: usize, column: usize) {
+        let editor = &mut self.panes[self.active].editor;
+        let line = line.min(editor.lines().len().saturating_sub(1));
+        let col = editor.col_at_visual(line, column);
+        let pos = editor.pos(line, col);
+        editor.click(pos, false);
+        // The cursor is shown only side by side.
+        self.mode = ViewMode::SideBySide;
+        self.reveal_cursor = true;
+        self.center_cursor = true;
+        self.focus_text = true;
+        self.message = None;
+    }
+
+    /// The line of the cursor of the active side, counted from 0.
+    pub fn cursor_line(&self) -> usize {
+        let editor = &self.panes[self.active].editor;
+        editor.line_of(editor.selection.head)
+    }
+
     fn toggle_find(&mut self) {
         if self.find.is_some() {
             self.find = None;
@@ -1194,6 +1297,9 @@ impl FileView {
         let palette = Palette::new(ui.visuals().dark_mode);
         let dark = ui.visuals().dark_mode;
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        if std::mem::take(&mut self.focus_text) {
+            response.request_focus();
+        }
         let geometry = self.geometry(ui, rect);
         if response.has_focus() {
             ui.memory_mut(|m| {
@@ -1665,7 +1771,9 @@ impl FileView {
             let editor = &self.panes[i].editor;
             let (line, col) = editor.line_col(editor.selection.head);
             let line = line as f32;
-            if line < self.offsets[i] {
+            if std::mem::take(&mut self.center_cursor) {
+                self.offsets[i] = line - visible / 3.0;
+            } else if line < self.offsets[i] {
                 self.offsets[i] = line;
             } else if line + 1.0 > self.offsets[i] + visible - 1.0 {
                 self.offsets[i] = line + 2.0 - visible;
@@ -2438,6 +2546,16 @@ fn text_font(ui: &Ui) -> FontId {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn line_and_column_of_go_to() {
+        assert_eq!(super::parse_line_column("12"), Some((11, 0)));
+        assert_eq!(super::parse_line_column(" 3:7 "), Some((2, 6)));
+        assert_eq!(super::parse_line_column("3,"), Some((2, 0)));
+        assert_eq!(super::parse_line_column("0"), Some((0, 0)));
+        assert_eq!(super::parse_line_column("x"), None);
+        assert_eq!(super::parse_line_column(""), None);
+    }
+
     use anydiff_core::content::decode;
 
     use super::*;
