@@ -2414,6 +2414,6 @@ fn git_points_are_chosen_from_lists() {
 fn pair_title(left: &str, right: &str) -> String {
     format!(
         "{left}  {}  {right}",
-        egui_phosphor::regular::ARROWS_HORIZONTAL
+        egui_phosphor::regular::ARROWS_LEFT_RIGHT
     )
 }

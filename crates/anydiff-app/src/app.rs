@@ -1049,7 +1049,7 @@ impl Session {
             } else {
                 format!(
                     "{left}  {}  {right}",
-                    egui_phosphor::regular::ARROWS_HORIZONTAL
+                    egui_phosphor::regular::ARROWS_LEFT_RIGHT
                 )
             }
         };
