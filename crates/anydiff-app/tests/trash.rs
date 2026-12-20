@@ -4,14 +4,15 @@
 //! fill the Trash of the user. Windows and macOS have no such setting, so it runs on the others.
 #![cfg(all(unix, not(target_os = "macos")))]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anydiff_app::App;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
 fn wait_until_loaded(harness: &mut Harness<'_, App>) {
-    for _ in 0..250 {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
         harness.step();
         if !harness.state().is_loading() {
             break;

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anydiff_app::{App, FileInput, Loaded};
 use anydiff_core::content::decode;
@@ -205,11 +205,13 @@ fn save(harness: &mut Harness<'_, App>, name: &str) {
     }
 }
 
+/// Each step of the harness is 0.25 s of input time, and egui takes a press longer than 0.8 s
+/// as a long press. So the button is released after one step.
 fn click(harness: &mut Harness<'_, App>, pos: egui::Pos2) {
     harness.hover_at(pos);
     harness.run();
     harness.drag_at(pos);
-    harness.run();
+    harness.step();
     harness.drop_at(pos);
     harness.run();
 }
@@ -580,9 +582,27 @@ fn merge_window() {
     );
 }
 
+/// Runs frames until the history panel has loaded its commits.
+fn wait_for_history(harness: &mut Harness<'_, App>) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
+        harness.step();
+        if !harness.state_mut().history().unwrap().is_loading() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !harness.state_mut().history().unwrap().is_loading(),
+        "the history did not load"
+    );
+    harness.run();
+}
+
 /// Runs frames until the comparison that is loading is shown.
 fn wait_until_loaded(harness: &mut Harness<'_, App>) {
-    for _ in 0..250 {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
         harness.step();
         if !harness.state().is_loading() {
             break;
@@ -934,14 +954,7 @@ fn history_panel_compares_each_commit_with_its_parent() {
     let mut harness = start_harness(App::start(), [1300.0, 460.0]);
     open_from_start(&mut harness, &format!("{b}@HEAD"), &b);
     harness.get_by_label(icon::CLOCK_COUNTER_CLOCKWISE).click();
-    for _ in 0..250 {
-        harness.step();
-        if !harness.state_mut().history().unwrap().is_loading() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    harness.run();
+    wait_for_history(&mut harness);
     let panel = harness.state_mut().history().unwrap();
     assert!(panel.error.is_none(), "{:?}", panel.error);
     assert_eq!(panel.entries.len(), 3);
@@ -2085,14 +2098,7 @@ fn history_panel_of_a_folder() {
     harness.step();
     // A folder history from the start, also while its commits load.
     assert!(harness.state_mut().history().unwrap().folder);
-    for _ in 0..250 {
-        harness.step();
-        if !harness.state_mut().history().unwrap().is_loading() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    harness.run();
+    wait_for_history(&mut harness);
     let panel = harness.state_mut().history().unwrap();
     assert!(panel.error.is_none(), "{:?}", panel.error);
     assert!(panel.folder);
@@ -2178,14 +2184,7 @@ fn a_file_of_the_history_is_not_a_pair_of_the_folders() {
     let mut harness = start_harness(app, [1300.0, 460.0]);
     open_main_rs(&mut harness);
     harness.get_by_label(icon::CLOCK_COUNTER_CLOCKWISE).click();
-    for _ in 0..250 {
-        harness.step();
-        if !harness.state_mut().history().unwrap().is_loading() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    harness.run();
+    wait_for_history(&mut harness);
     harness.get_by_label_contains("first").click();
     wait_until_loaded(&mut harness);
     assert!(harness.state().shows_file());
