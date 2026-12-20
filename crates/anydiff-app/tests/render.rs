@@ -1307,6 +1307,9 @@ fn tabs_hold_several_comparisons() {
     assert_eq!(titles, ["a.txt · b.txt", "c.txt · d.txt"]);
     assert_eq!(active, 1);
     save(&mut harness, "tabs");
+    harness.get_by_label("Close a.txt · b.txt").hover();
+    harness.run();
+    save(&mut harness, "tabs_close_hover");
 
     // A click on a tab shows it.
     harness.get_by_label("a.txt · b.txt").click();

@@ -1826,9 +1826,10 @@ pub(crate) enum TabEvent {
 
 /// Draws the tabs in the title bar, each with its close button inside it.
 fn tab_strip(ui: &mut Ui, titles: &[String], active: usize) -> Option<TabEvent> {
-    use egui_phosphor::regular as icon;
     const PADDING: f32 = 10.0;
-    const CLOSE: f32 = 18.0;
+    const CLOSE: f32 = 20.0;
+    /// Half the width of the cross that closes a tab
+    const ARM: f32 = 4.5;
     let mut event = None;
     ui.spacing_mut().item_spacing.x = 4.0;
     let height = ui.spacing().interact_size.y + 2.0;
@@ -1884,20 +1885,27 @@ fn tab_strip(ui: &mut Ui, titles: &[String], active: usize) -> Option<TabEvent> 
         );
         painter.galley(pos, galley, text_color);
         if close.hovered() {
-            painter.rect_filled(close_rect, 4.0, visuals.widgets.hovered.bg_fill);
+            painter.circle_filled(
+                close_rect.center(),
+                CLOSE / 2.0,
+                visuals.widgets.hovered.bg_fill,
+            );
         }
         let cross = if close.hovered() {
             visuals.strong_text_color()
         } else {
-            text_color.gamma_multiply(0.8)
+            text_color
         };
-        painter.text(
-            close_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            icon::X,
-            egui::FontId::proportional(12.0),
-            cross,
-        );
+        let center = {
+            use egui::emath::GuiRounding;
+            close_rect
+                .center()
+                .round_to_pixel_center(painter.pixels_per_point())
+        };
+        let stroke = egui::Stroke::new(1.5, cross);
+        for direction in [egui::vec2(ARM, ARM), egui::vec2(ARM, -ARM)] {
+            painter.line_segment([center - direction, center + direction], stroke);
+        }
         if close.clicked() || response.middle_clicked() {
             event = Some(TabEvent::Close(index));
         } else if response.clicked() {
