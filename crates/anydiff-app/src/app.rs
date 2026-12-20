@@ -1047,7 +1047,10 @@ impl Session {
             if left == right {
                 left
             } else {
-                format!("{left} · {right}")
+                format!(
+                    "{left}  {}  {right}",
+                    egui_phosphor::regular::ARROWS_HORIZONTAL
+                )
             }
         };
         match (
@@ -1879,10 +1882,16 @@ fn tab_strip(ui: &mut Ui, titles: &[String], active: usize) -> Option<TabEvent> 
             egui::text::LayoutJob::simple_singleline(title.clone(), font.clone(), text_color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(text_width);
         let galley = painter.layout_job(job);
-        let pos = egui::pos2(
-            rect.left() + PADDING,
-            rect.center().y - galley.size().y / 2.0,
-        );
+        // The middle of the capital letters, half the cap height of about 0.7 em above the
+        // baseline, goes to the middle of the tab, where the cross is
+        let baseline = galley.rows.first().map_or(galley.size().y, |row| {
+            row.pos.y + row.glyphs.first().map_or(row.height(), |glyph| glyph.pos.y)
+        });
+        let top = rect.center().y - baseline + 0.35 * font.size;
+        let pos = {
+            use egui::emath::GuiRounding;
+            egui::pos2(rect.left() + PADDING, top).round_to_pixels(painter.pixels_per_point())
+        };
         painter.galley(pos, galley, text_color);
         if close.hovered() {
             painter.circle_filled(

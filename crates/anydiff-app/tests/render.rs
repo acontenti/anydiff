@@ -1304,15 +1304,25 @@ fn tabs_hold_several_comparisons() {
     start.right.clear();
     open_from_start(&mut harness, &text("c.txt"), &text("d.txt"));
     let (titles, active) = harness.state().tabs();
-    assert_eq!(titles, ["a.txt · b.txt", "c.txt · d.txt"]);
+    assert_eq!(
+        titles,
+        [
+            pair_title("a.txt", "b.txt").as_str(),
+            pair_title("c.txt", "d.txt").as_str()
+        ]
+    );
     assert_eq!(active, 1);
     save(&mut harness, "tabs");
-    harness.get_by_label("Close a.txt · b.txt").hover();
+    harness
+        .get_by_label(&format!("Close {}", pair_title("a.txt", "b.txt")))
+        .hover();
     harness.run();
     save(&mut harness, "tabs_close_hover");
 
     // A click on a tab shows it.
-    harness.get_by_label("a.txt · b.txt").click();
+    harness
+        .get_by_label(pair_title("a.txt", "b.txt").as_str())
+        .click();
     harness.run();
     assert_eq!(harness.state().tabs().1, 0);
     assert_eq!(
@@ -1337,7 +1347,7 @@ fn tabs_hold_several_comparisons() {
     harness.get_by_label("Discard").click();
     harness.run();
     let (titles, active) = harness.state().tabs();
-    assert_eq!(titles, ["c.txt · d.txt"]);
+    assert_eq!(titles, [pair_title("c.txt", "d.txt").as_str()]);
     assert_eq!(active, 0);
     assert_eq!(
         std::fs::read_to_string(repo.path().join("b.txt")).unwrap(),
@@ -1688,7 +1698,7 @@ fn closed_tabs_open_again() {
     let (titles, active) = harness.state().tabs();
     assert_eq!(titles.len(), 2);
     assert_eq!(active, 1);
-    assert_eq!(titles[1], "c.txt · d.txt");
+    assert_eq!(titles[1], pair_title("c.txt", "d.txt").as_str());
     // Nothing more to open.
     harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
     harness.run();
@@ -2398,4 +2408,12 @@ fn git_points_are_chosen_from_lists() {
         format!("{}@v1  vs  {}", a.display(), a.display())
     );
     assert!(harness.state().message().is_none());
+}
+
+/// The title of a tab that compares two files with different names.
+fn pair_title(left: &str, right: &str) -> String {
+    format!(
+        "{left}  {}  {right}",
+        egui_phosphor::regular::ARROWS_HORIZONTAL
+    )
 }
