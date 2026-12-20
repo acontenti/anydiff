@@ -28,7 +28,12 @@ pub fn logo(
             [icon.width as usize, icon.height as usize],
             &icon.rgba,
         );
-        *texture = Some(ctx.load_texture("anydiff logo", image, egui::TextureOptions::LINEAR));
+        // Mipmaps keep the edges smooth at the small size of the title bar
+        let options = egui::TextureOptions {
+            mipmap_mode: Some(egui::TextureFilter::Linear),
+            ..egui::TextureOptions::LINEAR
+        };
+        *texture = Some(ctx.load_texture("anydiff logo", image, options));
     }
     texture.clone()
 }
