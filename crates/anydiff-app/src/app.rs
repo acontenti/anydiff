@@ -1717,7 +1717,8 @@ impl Session {
                             } => egui::RichText::new(view.labels()),
                             _ => egui::RichText::new("anydiff"),
                         };
-                        if self.strip.len() > 1 {
+                        // A window that a merge tool waits for has no other tabs
+                        if !self.is_merge_tool() && !self.strip.is_empty() {
                             if let Some(event) = tab_strip(ui, &self.strip, self.strip_index) {
                                 action = TitleAction::Tab(event);
                             }
@@ -1823,35 +1824,86 @@ pub(crate) enum TabEvent {
     Close(usize),
 }
 
-/// Draws the tabs in the title bar: one button for each, with a close button.
+/// Draws the tabs in the title bar, each with its close button inside it.
 fn tab_strip(ui: &mut Ui, titles: &[String], active: usize) -> Option<TabEvent> {
     use egui_phosphor::regular as icon;
+    const PADDING: f32 = 10.0;
+    const CLOSE: f32 = 18.0;
     let mut event = None;
-    ui.spacing_mut().item_spacing.x = 2.0;
-    let width = (ui.available_width() / titles.len() as f32 - 30.0).clamp(60.0, 220.0);
+    ui.spacing_mut().item_spacing.x = 4.0;
+    let height = ui.spacing().interact_size.y + 2.0;
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let max_width = (ui.available_width() / titles.len() as f32 - 4.0).clamp(80.0, 240.0);
     for (index, title) in titles.iter().enumerate() {
         let selected = index == active;
-        let response = ui
-            .scope(|ui| {
-                ui.set_max_width(width);
-                ui.add(egui::Button::selectable(selected, title.as_str()).truncate())
-            })
-            .inner
-            .on_hover_text(title.as_str());
-        if response.clicked() {
+        let visuals = ui.visuals().clone();
+        let text_color = if selected {
+            visuals.strong_text_color()
+        } else {
+            visuals.text_color()
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(title.clone(), font.clone(), text_color);
+        let width = (PADDING + galley.size().x + 6.0 + CLOSE + 4.0).min(max_width);
+        let (rect, response) =
+            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Tab, true, selected, title.as_str())
+        });
+        let close_rect = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 4.0 - CLOSE / 2.0, rect.center().y),
+            egui::vec2(CLOSE, CLOSE),
+        );
+        let close = ui
+            .interact(
+                close_rect,
+                ui.scope_id().with(("anydiff close tab", index)),
+                egui::Sense::click(),
+            )
+            .on_hover_text("Close the tab (Ctrl+W)");
+        close.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Close {title}"))
+        });
+        let painter = ui.painter();
+        if selected {
+            painter.rect_filled(rect, 6.0, visuals.selection.bg_fill);
+        } else if response.hovered() || close.hovered() {
+            painter.rect_filled(rect, 6.0, visuals.widgets.hovered.weak_bg_fill);
+        } else {
+            painter.rect_filled(rect, 6.0, visuals.widgets.inactive.weak_bg_fill);
+        }
+        let text_width = close_rect.left() - 6.0 - (rect.left() + PADDING);
+        let mut job =
+            egui::text::LayoutJob::simple_singleline(title.clone(), font.clone(), text_color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(text_width);
+        let galley = painter.layout_job(job);
+        let pos = egui::pos2(
+            rect.left() + PADDING,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        painter.galley(pos, galley, text_color);
+        if close.hovered() {
+            painter.rect_filled(close_rect, 4.0, visuals.widgets.hovered.bg_fill);
+        }
+        let cross = if close.hovered() {
+            visuals.strong_text_color()
+        } else {
+            text_color.gamma_multiply(0.8)
+        };
+        painter.text(
+            close_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            icon::X,
+            egui::FontId::proportional(12.0),
+            cross,
+        );
+        if close.clicked() || response.middle_clicked() {
+            event = Some(TabEvent::Close(index));
+        } else if response.clicked() {
             event = Some(TabEvent::Select(index));
         }
-        if response.middle_clicked() {
-            event = Some(TabEvent::Close(index));
-        }
-        if ui
-            .add(egui::Button::new(egui::RichText::new(icon::X).small()).frame(false))
-            .on_hover_text("Close the tab (Ctrl+W)")
-            .clicked()
-        {
-            event = Some(TabEvent::Close(index));
-        }
-        ui.add_space(6.0);
+        response.on_hover_text(title.as_str());
     }
     event
 }
