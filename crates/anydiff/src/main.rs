@@ -160,7 +160,12 @@ fn line_pattern(text: &str) -> Result<LinePattern, String> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let mut cli = Cli::parse();
+    // There is no terminal to return to, so the window opens in this process
+    if started_from_desktop() {
+        cli.wait = true;
+    }
+    match run(cli) {
         Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");
@@ -478,6 +483,34 @@ fn open_window() -> Result<()> {
     }
     command.spawn()?;
     Ok(())
+}
+
+/// True if Windows started this process without a console and without standard output,
+/// as it does from Explorer or a shortcut with the manifest of anydiff.
+#[cfg(windows)]
+fn started_from_desktop() -> bool {
+    use std::ffi::c_void;
+    unsafe extern "system" {
+        fn GetConsoleProcessList(process_ids: *mut u32, count: u32) -> u32;
+        fn GetStdHandle(std_handle: u32) -> *mut c_void;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    const INVALID_HANDLE_VALUE: isize = -1;
+    let mut process_ids = [0u32; 1];
+    // SAFETY: the buffer has room for the count that is passed. GetStdHandle has no preconditions.
+    let (processes, output) = unsafe {
+        (
+            GetConsoleProcessList(process_ids.as_mut_ptr(), 1),
+            GetStdHandle(STD_OUTPUT_HANDLE),
+        )
+    };
+    // GetConsoleProcessList returns 0 when the process has no console
+    processes == 0 && (output.is_null() || output as isize == INVALID_HANDLE_VALUE)
+}
+
+#[cfg(not(windows))]
+fn started_from_desktop() -> bool {
+    false
 }
 
 /// Marks the standard handles of this process as not inheritable.
