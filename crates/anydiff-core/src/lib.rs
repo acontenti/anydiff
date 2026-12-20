@@ -4,6 +4,7 @@ pub mod diff;
 pub mod history;
 pub mod locator;
 pub mod merge;
+pub mod repository;
 pub mod similarity;
 pub mod source;
 mod treediff;
@@ -16,6 +17,7 @@ pub use gix::ObjectId;
 pub use history::{CommitInfo, HistoryEntry, HistoryOptions};
 pub use locator::{Locator, Rev};
 pub use merge::{ChunkKind, Merge, MergeChunk};
+pub use repository::{RefKind, Reference, Repository};
 pub use source::{Entry, NodeKind, Source};
 pub use treediff::EqualFolder;
 

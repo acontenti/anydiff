@@ -436,7 +436,8 @@ pub struct FileView {
     pub message: Option<String>,
     /// A side whose file the user asked to replace: 0 for the left, 1 for the right.
     /// The app takes it.
-    pub change_request: Option<usize>,
+    /// A side to change, and whether to open the chooser of a Git point at once.
+    pub change_request: Option<(usize, bool)>,
     /// The change under the right click that opened the menu of the text, if any.
     menu_change: Option<usize>,
     /// Pane and position of the cursor in the last frame, and when it got there.
@@ -2291,9 +2292,9 @@ impl FileView {
                     .max_rect(header.shrink2(vec2(TEXT_MARGIN, 0.0)))
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
-            let (change, external) = self.header(&mut header_ui, side);
-            if change {
-                self.change_request = Some(side);
+            let (change, pick, external) = self.header(&mut header_ui, side);
+            if change || pick {
+                self.change_request = Some((side, pick));
             }
             if let Some((path, reveal)) = external
                 && let Err(error) = crate::external::open(&path, reveal)
@@ -2351,11 +2352,14 @@ impl FileView {
     /// Returns true if the button that replaces the file of a comparison was clicked,
     /// and a file to open with another program, from the menu of the name:
     /// with the default app, or in the file manager if the flag is set.
-    fn header(&self, ui: &mut Ui, side: usize) -> (bool, Option<(std::path::PathBuf, bool)>) {
+    /// Draws the header of a side. Returns whether to change the side, whether to choose
+    /// a Git point for it, and a file to open outside.
+    fn header(&self, ui: &mut Ui, side: usize) -> (bool, bool, Option<(std::path::PathBuf, bool)>) {
         use egui::RichText;
         use egui_phosphor::regular as icon;
         let pane = &self.panes[side];
         let mut change = false;
+        let mut pick = false;
         let mut external = None;
         ui.weak(RichText::new(pane.info()).small());
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -2428,12 +2432,20 @@ impl FileView {
                         ["left", "right"][side.min(1)]
                     ))
                     .clicked();
+            pick = self.merge.is_none()
+                && ui
+                    .add(egui::Button::new(icon::GIT_BRANCH).frame(false))
+                    .on_hover_text(format!(
+                        "Choose a repository and a point in it as the {} side",
+                        ["left", "right"][side.min(1)]
+                    ))
+                    .clicked();
             if pane.is_dirty() {
                 ui.label(RichText::new(icon::CIRCLE).color(ui.visuals().warn_fg_color))
                     .on_hover_text("Unsaved edits");
             }
             if let Some(revision) = &pane.revision {
-                egui::Frame::new()
+                let chip = egui::Frame::new()
                     .fill(ui.visuals().widgets.inactive.bg_fill)
                     .corner_radius(4)
                     .inner_margin(egui::Margin::symmetric(6, 1))
@@ -2441,7 +2453,14 @@ impl FileView {
                         ui.label(
                             RichText::new(format!("{}  {revision}", icon::GIT_COMMIT)).small(),
                         );
-                    });
+                    })
+                    .response;
+                pick |= self.merge.is_none()
+                    && chip
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Choose another point")
+                        .clicked();
             }
             if let Some(parent) = pane.path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 ui.add(
@@ -2451,7 +2470,7 @@ impl FileView {
                 .on_hover_text(&pane.label);
             }
         });
-        (change, external)
+        (change, pick, external)
     }
 
     /// Byte under a point of a pane, as a position in the editor text.

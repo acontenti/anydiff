@@ -1,0 +1,148 @@
+use std::path::{Path, PathBuf};
+
+use gix::ObjectId;
+use gix::revision::walk::Sorting;
+use gix::traverse::commit::simple::CommitTimeOrder;
+
+use crate::history::{CommitInfo, commit_info};
+use crate::source::{discover, git_err};
+use crate::{Error, Result};
+
+/// A Git repository with a working tree, to list the branches, tags and commits a side can show.
+pub struct Repository {
+    repo: gix::ThreadSafeRepository,
+    root: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefKind {
+    Branch,
+    Remote,
+    Tag,
+}
+
+/// A branch, remote branch or tag, and the commit it points to.
+#[derive(Debug, Clone)]
+pub struct Reference {
+    /// Short name, as `main`, `origin/main` or `v1.0`.
+    pub name: String,
+    pub kind: RefKind,
+    pub commit: CommitInfo,
+}
+
+impl Repository {
+    /// The repository that contains `path`, and the path relative to its working tree with `/`.
+    /// The path does not need to exist.
+    pub fn discover(path: &Path) -> Result<(Repository, String)> {
+        let (repo, rel) = discover(path)?;
+        let root = repo
+            .workdir()
+            .map(|dir| dunce::canonicalize(dir).unwrap_or(dir.to_path_buf()))
+            .ok_or_else(|| Error::NoRepository(path.to_path_buf()))?;
+        Ok((
+            Repository {
+                repo: repo.into_sync(),
+                root,
+            },
+            rel,
+        ))
+    }
+
+    /// The working tree.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The branch that `HEAD` points to. None if `HEAD` is detached.
+    pub fn head_branch(&self) -> Option<String> {
+        let name = self.repo.to_thread_local().head_name().ok()??;
+        Some(name.shorten().to_string())
+    }
+
+    /// Local branches, remote branches and tags, in this order.
+    /// Each group has the newest commit first. Tags of objects that are not commits are left out.
+    pub fn references(&self) -> Result<Vec<Reference>> {
+        let repo = self.repo.to_thread_local();
+        let platform = repo.references().map_err(git_err)?;
+        let groups = [
+            (RefKind::Branch, platform.local_branches().map_err(git_err)?),
+            (
+                RefKind::Remote,
+                platform.remote_branches().map_err(git_err)?,
+            ),
+            (RefKind::Tag, platform.tags().map_err(git_err)?),
+        ];
+        let mut all = Vec::new();
+        for (kind, iter) in groups {
+            let mut group = Vec::new();
+            for reference in iter {
+                let mut reference = reference.map_err(|e| Error::Git(e.to_string()))?;
+                let name = reference.name().shorten().to_string();
+                // The default branch of a remote, as origin/HEAD, repeats another branch
+                if kind == RefKind::Remote && name.ends_with("/HEAD") {
+                    continue;
+                }
+                let Ok(commit) = reference.peel_to_commit() else {
+                    continue;
+                };
+                group.push(Reference {
+                    name,
+                    kind,
+                    commit: commit_info(&commit)?,
+                });
+            }
+            group.sort_by(|a, b| {
+                b.commit
+                    .time
+                    .cmp(&a.commit.time)
+                    .then_with(|| a.name.cmp(&b.name))
+            });
+            all.extend(group);
+        }
+        Ok(all)
+    }
+
+    /// The commits reachable from `rev`, newest commit time first.
+    /// Skips the first `skip` and returns at most `limit`.
+    pub fn commits(&self, rev: &str, skip: usize, limit: usize) -> Result<Vec<CommitInfo>> {
+        let repo = self.repo.to_thread_local();
+        let start = self.resolve(rev)?;
+        let walk = repo
+            .rev_walk([start])
+            .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
+            .all()
+            .map_err(git_err)?;
+        let mut commits = Vec::new();
+        for info in walk.skip(skip).take(limit) {
+            let info = info.map_err(git_err)?;
+            let commit = repo.find_commit(info.id).map_err(git_err)?;
+            commits.push(commit_info(&commit)?);
+        }
+        Ok(commits)
+    }
+
+    /// The commit that a revision names, as a branch, tag, hash or `HEAD~2`.
+    pub fn resolve(&self, rev: &str) -> Result<ObjectId> {
+        let repo = self.repo.to_thread_local();
+        let bad_rev = |message: String| Error::BadRevision {
+            rev: rev.to_string(),
+            message,
+        };
+        let commit = repo
+            .rev_parse_single(rev)
+            .map_err(|e| bad_rev(e.to_string()))?
+            .object()
+            .map_err(git_err)?
+            .peel_to_commit()
+            .map_err(|e| bad_rev(e.to_string()))?;
+        Ok(commit.id)
+    }
+
+    /// The commit of a revision with its author, date and message.
+    pub fn commit(&self, rev: &str) -> Result<CommitInfo> {
+        let id = self.resolve(rev)?;
+        let repo = self.repo.to_thread_local();
+        let commit = repo.find_commit(id).map_err(git_err)?;
+        commit_info(&commit)
+    }
+}

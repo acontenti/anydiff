@@ -2290,3 +2290,109 @@ fn no_history_button_outside_git() {
 fn real(path: impl AsRef<std::path::Path>) -> std::path::PathBuf {
     dunce::canonicalize(path).unwrap()
 }
+
+/// Runs frames until the chooser of a Git point has loaded what it lists.
+fn wait_for_picker(harness: &mut Harness<'_, App>) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(30) {
+        harness.step();
+        if !harness.state_mut().point_picker().unwrap().is_loading() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !harness.state_mut().point_picker().unwrap().is_loading(),
+        "the chooser did not load"
+    );
+    harness.run();
+}
+
+#[test]
+fn git_points_are_chosen_from_lists() {
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("src/a.txt", "one\n");
+    repo.commit("first");
+    repo.git(&["tag", "v1"]);
+    repo.write("src/a.txt", "two\n");
+    let second = repo.commit("second");
+    repo.branch("feature");
+    repo.write("src/a.txt", "feature\n");
+    repo.commit("feature work");
+    repo.checkout("main");
+    let root = dunce::canonicalize(repo.path()).unwrap();
+
+    let mut harness = start_harness(App::start(), [1100.0, 720.0]);
+    harness.state_mut().start_screen().unwrap().left = root.display().to_string();
+    harness.run();
+
+    // The left field: the commit "second" of the branch feature, and the file src/a.txt.
+    harness
+        .get_all_by_label(icon::GIT_BRANCH)
+        .next()
+        .unwrap()
+        .click();
+    wait_for_picker(&mut harness);
+    save(&mut harness, "picker_branches");
+    harness.get_by_label_contains("feature work").click();
+    harness.run();
+    harness.get_by_label("Commits of feature").click();
+    wait_for_picker(&mut harness);
+    harness.get_by_label_contains("  second  ").click();
+    harness.run();
+    save(&mut harness, "picker_commits");
+    harness.get_by_label_contains("Browse").click();
+    wait_for_picker(&mut harness);
+    harness.get_by_label_contains("src/a.txt").click();
+    harness.run();
+    save(&mut harness, "picker_paths");
+    harness.get_by_label("Use").click();
+    harness.run();
+    let a = root.join("src").join("a.txt");
+    assert_eq!(
+        harness.state_mut().start_screen().unwrap().left,
+        format!("{}@{second}", a.display())
+    );
+
+    // The right field starts from the left side: the same repository and path, here on disk.
+    harness
+        .get_all_by_label(icon::GIT_BRANCH)
+        .nth(1)
+        .unwrap()
+        .click();
+    wait_for_picker(&mut harness);
+    harness.get_by_label_contains("Disk").click();
+    harness.run();
+    harness.get_by_label("Use").click();
+    harness.run();
+    assert_eq!(
+        harness.state_mut().start_screen().unwrap().right,
+        a.display().to_string()
+    );
+    harness
+        .get_by_label(&format!("{}  Compare", icon::ARROWS_LEFT_RIGHT))
+        .click();
+    wait_until_loaded(&mut harness);
+    assert!(harness.state().shows_file());
+
+    // The Git button of the left header changes the point of that side: the tag v1.
+    harness
+        .get_all_by_label(icon::GIT_BRANCH)
+        .next()
+        .unwrap()
+        .click();
+    wait_for_picker(&mut harness);
+    harness.get_by_label("Tags").click();
+    harness.run();
+    save(&mut harness, "picker_header");
+    harness.get_by_label_contains("v1").click();
+    harness.run();
+    harness.get_by_label("Use").click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        labels(&mut harness),
+        format!("{}@v1  vs  {}", a.display(), a.display())
+    );
+    assert!(harness.state().message().is_none());
+}

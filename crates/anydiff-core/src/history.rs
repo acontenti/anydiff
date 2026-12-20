@@ -640,7 +640,7 @@ impl<'a> Walker<'a> {
     }
 }
 
-fn commit_info(commit: &gix::Commit<'_>) -> Result<CommitInfo> {
+pub(crate) fn commit_info(commit: &gix::Commit<'_>) -> Result<CommitInfo> {
     let author = commit.author().map_err(git_err)?;
     let time = author.time().map_err(git_err)?;
     let summary = commit

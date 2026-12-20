@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use anydiff_core::Locator;
 use egui::{RichText, Ui};
 
+use crate::point_picker::{PickerAction, PointPicker, RecentRepos};
+
 /// Most comparisons kept in the recent list.
 const RECENT_LIMIT: usize = 12;
 
@@ -17,6 +19,8 @@ pub struct StartScreen {
     pub base: String,
     pub merge: bool,
     pub error: Option<String>,
+    /// The chooser of a Git point, and the field it fills: 0 left, 1 base, 2 right.
+    picker: Option<(usize, Box<PointPicker>)>,
 }
 
 impl StartScreen {
@@ -30,6 +34,7 @@ impl StartScreen {
                 right: get(2),
                 merge: true,
                 error: None,
+                picker: None,
             },
             _ => StartScreen {
                 left: get(0),
@@ -107,20 +112,43 @@ impl StartScreen {
                     );
                     ui.add_space(16.0);
                     let mut submit = false;
+                    let mut pick = None;
                     egui::Grid::new("anydiff start fields")
                         .num_columns(2)
                         .spacing([12.0, 8.0])
                         .min_col_width(48.0)
                         .show(ui, |ui| {
-                            submit |= field(ui, "Left", &mut self.left);
-                            ui.end_row();
-                            if self.merge {
-                                submit |= field(ui, "Base", &mut self.base);
+                            let fields = [
+                                ("Left", 0, &mut self.left),
+                                ("Base", 1, &mut self.base),
+                                ("Right", 2, &mut self.right),
+                            ];
+                            for (label, index, text) in fields {
+                                if index == 1 && !self.merge {
+                                    continue;
+                                }
+                                let (enter, picked) = field(ui, label, text);
+                                submit |= enter;
+                                if picked {
+                                    pick = Some(index);
+                                }
                                 ui.end_row();
                             }
-                            submit |= field(ui, "Right", &mut self.right);
-                            ui.end_row();
                         });
+                    if let Some(index) = pick {
+                        let name = ["left", "base", "right"][index];
+                        let other = match index {
+                            0 => &self.right,
+                            _ => &self.left,
+                        };
+                        let picker = PointPicker::new(
+                            format!("Choose a Git point for the {name} side"),
+                            self.field(index),
+                            other,
+                            ui.ctx(),
+                        );
+                        self.picker = Some((index, Box::new(picker)));
+                    }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut self.merge, "Three-way merge")
@@ -188,23 +216,54 @@ impl StartScreen {
                 });
             });
         });
+        if let Some((index, picker)) = &mut self.picker {
+            let index = *index;
+            match picker.show(ui.ctx(), &mut recents.repos) {
+                PickerAction::None => {}
+                PickerAction::Use(text) => {
+                    *self.field_mut(index) = text;
+                    self.picker = None;
+                    self.error = None;
+                }
+                PickerAction::Cancel => self.picker = None,
+            }
+        }
         open
+    }
+
+    /// The text of a field: 0 left, 1 base, 2 right.
+    fn field(&self, index: usize) -> &str {
+        [&self.left, &self.base, &self.right][index]
+    }
+
+    fn field_mut(&mut self, index: usize) -> &mut String {
+        match index {
+            0 => &mut self.left,
+            1 => &mut self.base,
+            _ => &mut self.right,
+        }
+    }
+
+    /// The chooser of a Git point, if it is open.
+    pub fn picker(&mut self) -> Option<&mut PointPicker> {
+        self.picker.as_mut().map(|(_, picker)| picker.as_mut())
     }
 }
 
-/// A label, a text field for a locator and buttons to browse for a file or folder.
-/// Returns true if Enter was pressed in the field.
-fn field(ui: &mut Ui, label: &str, text: &mut String) -> bool {
+/// A label, a text field for a locator and buttons to browse for a file, a folder or a Git point.
+/// Returns whether Enter was pressed in the field, and whether to choose a Git point.
+fn field(ui: &mut Ui, label: &str, text: &mut String) -> (bool, bool) {
     ui.label(label);
     ui.horizontal(|ui| locator_field(ui, label, text)).inner
 }
 
-/// A text field for a locator with buttons to browse for a file or folder, filling the width.
-/// Returns true if Enter was pressed in the field.
-pub fn locator_field(ui: &mut Ui, id: &str, text: &mut String) -> bool {
+/// A text field for a locator with buttons to browse for a file, a folder or a Git point,
+/// filling the width.
+/// Returns whether Enter was pressed in the field, and whether to choose a Git point.
+pub fn locator_field(ui: &mut Ui, id: &str, text: &mut String) -> (bool, bool) {
     use egui_phosphor::regular as icon;
     ui.spacing_mut().item_spacing.x = 4.0;
-    let buttons = 2.0 * (ui.spacing().interact_size.y + 8.0) + 8.0;
+    let buttons = 3.0 * (ui.spacing().interact_size.y + 8.0) + 8.0;
     let edit = ui.add(
         egui::TextEdit::singleline(text)
             .id_salt(("anydiff locator", id))
@@ -228,7 +287,11 @@ pub fn locator_field(ui: &mut Ui, id: &str, text: &mut String) -> bool {
     {
         *text = path.display().to_string();
     }
-    enter
+    let pick = ui
+        .button(icon::GIT_BRANCH)
+        .on_hover_text("Choose a repository and a point in it")
+        .clicked();
+    (enter, pick)
 }
 
 /// Opens the file dialog of the system, in the folder of the path in `text` if there is one.
@@ -282,18 +345,22 @@ fn describe(sides: &[String]) -> String {
     }
 }
 
-/// The comparisons opened last, newest first, kept in a file.
+/// The comparisons opened last, newest first, kept in a file, and the repositories chosen last.
 #[derive(Default)]
 pub struct Recents {
     pub list: Vec<Vec<String>>,
     file: Option<PathBuf>,
+    pub repos: RecentRepos,
 }
 
 impl Recents {
     /// The list kept in the data folder of the user.
     pub fn of_user() -> Recents {
         match dirs::data_dir() {
-            Some(dir) => Recents::load(dir.join("anydiff").join("recent.txt")),
+            Some(dir) => Recents {
+                repos: RecentRepos::of_user(),
+                ..Recents::load(dir.join("anydiff").join("recent.txt"))
+            },
             None => Recents::default(),
         }
     }
@@ -312,6 +379,7 @@ impl Recents {
         Recents {
             list,
             file: Some(file),
+            repos: RecentRepos::default(),
         }
     }
 

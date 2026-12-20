@@ -141,6 +141,11 @@ impl App {
         self.tab_mut().start_screen()
     }
 
+    /// The chooser of a Git point of the tab shown, if it is open.
+    pub fn point_picker(&mut self) -> Option<&mut crate::point_picker::PointPicker> {
+        self.tab_mut().point_picker()
+    }
+
     /// The history panel of the tab shown, if it is open.
     pub fn history(&mut self) -> Option<&mut HistoryPanel> {
         self.tab_mut().history()

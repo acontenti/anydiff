@@ -15,6 +15,7 @@ use crate::file_view::{Display, FileView, ViewMode};
 use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
 use crate::pane::FileInput;
+use crate::point_picker::{PickerAction, PointPicker};
 use crate::settings::Settings;
 use crate::start::{Recents, StartScreen};
 use crate::theme;
@@ -169,6 +170,13 @@ struct ChangeSide {
     /// Pasted text for the new side, if `paste` is set.
     pasted: String,
     paste: bool,
+    /// The locator of the other side, where the chooser of a Git point starts if `text` is empty.
+    other: String,
+    /// Open the chooser of a Git point on the next frame.
+    open_picker: bool,
+    /// The chooser was opened from a header: closing it closes the dialog too.
+    only_picker: bool,
+    picker: Option<Box<PointPicker>>,
 }
 
 pub struct Session {
@@ -405,6 +413,17 @@ impl Session {
     pub fn start_screen(&mut self) -> Option<&mut StartScreen> {
         match &mut self.screen {
             Screen::Start(start) => Some(start),
+            _ => None,
+        }
+    }
+
+    /// The chooser of a Git point, if it is open on the start screen or in the change side dialog.
+    pub fn point_picker(&mut self) -> Option<&mut PointPicker> {
+        if let Some(picker) = self.change.as_mut().and_then(|c| c.picker.as_mut()) {
+            return Some(picker.as_mut());
+        }
+        match &mut self.screen {
+            Screen::Start(start) => start.picker(),
             _ => None,
         }
     }
@@ -766,8 +785,8 @@ impl Session {
         if let Some(sides) = open {
             self.open_start_sides(&sides, &ctx);
         }
-        if let Some(side) = change {
-            self.open_change_dialog(side);
+        if let Some((side, pick)) = change {
+            self.open_change_dialog(side, pick);
         }
         if go_back {
             self.back();
@@ -877,7 +896,7 @@ impl Session {
 
     /// Does what the folder view asks for: open or expand a row, copy or delete files, change a side.
     /// Returns the side to change, and whether to compare the folders again.
-    fn folder_requests(&mut self, ctx: &egui::Context) -> (Option<usize>, bool) {
+    fn folder_requests(&mut self, ctx: &egui::Context) -> (Option<(usize, bool)>, bool) {
         let Screen::Ready {
             folders: Some(folders),
             file,
@@ -1174,7 +1193,8 @@ impl Session {
     }
 
     /// Opens the dialog that replaces a side of the comparison shown: 0 left, 1 right.
-    fn open_change_dialog(&mut self, side: usize) {
+    /// With `pick` the chooser of a Git point opens at once.
+    fn open_change_dialog(&mut self, side: usize, pick: bool) {
         let Some((sides, _)) = self.shown_sides() else {
             return;
         };
@@ -1188,6 +1208,10 @@ impl Session {
             },
             paste: pasted.is_some(),
             pasted: pasted.map(|t| t.to_string()).unwrap_or_default(),
+            other: sides[1 - side].to_string(),
+            open_picker: pick,
+            only_picker: pick,
+            picker: None,
         });
     }
 
@@ -1283,8 +1307,8 @@ impl Session {
             ZoomReset => self.set_zoom(1.0, ctx),
             Theme => ctx.set_theme(theme::next(ctx.options(|o| o.theme_preference))),
             SwapSides => self.swap(ctx),
-            ChangeLeft => self.open_change_dialog(0),
-            ChangeRight => self.open_change_dialog(1),
+            ChangeLeft => self.open_change_dialog(0, false),
+            ChangeRight => self.open_change_dialog(1, false),
             History => self.toggle_history(ctx),
             FilesPanel => self.files_panel = !self.files_panel,
             NextFile => self.step_file(true, ctx),
@@ -1424,43 +1448,75 @@ impl Session {
         let name = ["left", "right"][change.side];
         let files =
             self.file_sides.is_some() && matches!(self.screen, Screen::Ready { file: Some(_), .. });
-        egui::Modal::new(egui::Id::unique("anydiff change side")).show(ctx, |ui| {
-            ui.set_width(640.0);
-            ui.strong(format!("Compare another {name} side"));
-            if files {
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut change.paste, false, "File");
-                    ui.selectable_value(&mut change.paste, true, PASTED);
-                });
-            }
-            ui.add_space(4.0);
-            if change.paste && files {
-                egui::ScrollArea::vertical()
-                    .max_height(320.0)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut change.pasted)
-                                .id_salt("anydiff pasted text")
-                                .hint_text("Paste or type the text to compare")
-                                .code_editor()
-                                .desired_rows(14)
-                                .desired_width(f32::INFINITY),
-                        );
+        // The chooser of a Git point replaces the dialog while it is open
+        let dialog = change.picker.is_none() && !change.open_picker;
+        let modal = egui::Modal::new(egui::Id::unique("anydiff change side"));
+        dialog.then(|| {
+            modal.show(ctx, |ui| {
+                ui.set_width(640.0);
+                ui.strong(format!("Compare another {name} side"));
+                if files {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut change.paste, false, "File");
+                        ui.selectable_value(&mut change.paste, true, PASTED);
                     });
-            } else {
-                ui.weak("A path on disk, or PATH@REV for a Git revision.");
+                }
+                ui.add_space(4.0);
+                if change.paste && files {
+                    egui::ScrollArea::vertical()
+                        .max_height(320.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut change.pasted)
+                                    .id_salt("anydiff pasted text")
+                                    .hint_text("Paste or type the text to compare")
+                                    .code_editor()
+                                    .desired_rows(14)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        });
+                } else {
+                    ui.weak("A path on disk, or PATH@REV for a Git revision.");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let (enter, pick) =
+                            crate::start::locator_field(ui, "change side", &mut change.text);
+                        confirm |= enter;
+                        change.open_picker |= pick;
+                    });
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    confirm |= crate::start::locator_field(ui, "change side", &mut change.text);
+                    confirm |= ui.button("Replace").clicked();
+                    cancel = ui.button("Cancel").clicked();
                 });
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                confirm |= ui.button("Replace").clicked();
-                cancel = ui.button("Cancel").clicked();
-            });
-            cancel |= ui.input(|i| i.key_pressed(Key::Escape));
+                cancel |= ui.input(|i| i.key_pressed(Key::Escape));
+            })
         });
+        if std::mem::take(&mut change.open_picker) {
+            let title = format!("Choose a Git point for the {name} side");
+            let text = if change.paste {
+                ""
+            } else {
+                change.text.as_str()
+            };
+            change.picker = Some(Box::new(PointPicker::new(title, text, &change.other, ctx)));
+            change.paste = false;
+        }
+        if let Some(picker) = &mut change.picker {
+            match picker.show(ctx, &mut self.recents.borrow_mut().repos) {
+                PickerAction::None => {}
+                PickerAction::Use(text) => {
+                    change.text = text;
+                    change.picker = None;
+                    confirm = true;
+                }
+                PickerAction::Cancel => {
+                    change.picker = None;
+                    cancel = change.only_picker;
+                }
+            }
+        }
         if confirm && change.paste && files {
             let side = change.side;
             let text: Arc<str> = std::mem::take(&mut change.pasted).into();

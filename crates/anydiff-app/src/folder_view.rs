@@ -160,7 +160,8 @@ pub struct FolderView {
     pub expand_request: Option<usize>,
     /// A side whose folder the user asked to replace: 0 for the left, 1 for the right.
     /// The app takes it.
-    pub change_request: Option<usize>,
+    /// A side to change, and whether to open the chooser of a Git point at once.
+    pub change_request: Option<(usize, bool)>,
     /// The user asked to compare the folders again, with F5. The app takes it.
     pub refresh_request: bool,
     /// Which sides are folders on disk that can be changed: left and right.
@@ -794,14 +795,21 @@ impl FolderView {
                     ["left", "right"][side]
                 ));
             if response.clicked() {
-                self.change_request = Some(side);
+                self.change_request = Some((side, false));
+            }
+            let git = target.translate(vec2(button, 0.0));
+            let response = ui
+                .put(git, egui::Button::new(icon::GIT_BRANCH).frame(false))
+                .on_hover_text(format!(
+                    "Choose a repository and a point in it as the {} side",
+                    ["left", "right"][side]
+                ));
+            if response.clicked() {
+                self.change_request = Some((side, true));
             }
             let painter = ui.painter();
             let galley = painter.layout_no_wrap(text.clone(), font.clone(), color);
-            let pos = pos2(
-                target.right() + 2.0,
-                column.center().y - galley.size().y / 2.0,
-            );
+            let pos = pos2(git.right() + 2.0, column.center().y - galley.size().y / 2.0);
             painter.with_clip_rect(column).galley(pos, galley, color);
         }
     }

@@ -11,6 +11,7 @@ pub mod history_panel;
 pub mod layout;
 mod palette;
 mod pane;
+pub mod point_picker;
 mod settings;
 mod start;
 mod tabs;

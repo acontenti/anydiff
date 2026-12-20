@@ -485,7 +485,7 @@ fn resolve_in_commit(
 
 /// Finds the repository that contains `path` and the path relative to its working tree.
 /// The path itself does not need to exist, so a file deleted from disk can still be read from a commit.
-fn discover(path: &Path) -> Result<(gix::Repository, String)> {
+pub(crate) fn discover(path: &Path) -> Result<(gix::Repository, String)> {
     let io_err = |source| Error::Io {
         path: path.to_path_buf(),
         source,
