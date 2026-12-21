@@ -54,8 +54,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # The window tests render with wgpu. On Linux the software Vulkan driver
       # (lavapipe) is the adapter; Windows has WARP and macOS has Metal.
+      # The package has more Mesa drivers. The Vulkan loader of Ubuntu 26.04
+      # crashes when parallel tests load all of them. It loads lavapipe alone.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+        run: |
+          sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+          echo 'VK_LOADER_DRIVERS_SELECT=*lvp*' >> "$GITHUB_ENV"
       - if: runner.os == 'Linux'
         run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
