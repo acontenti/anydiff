@@ -249,7 +249,6 @@ pub struct Session {
     pub(crate) command: Option<Command>,
     /// The title of the window for this tab.
     pub(crate) window_title: String,
-    logo: Option<egui::TextureHandle>,
     /// Options of every file comparison that opens. They follow the toolbar of the file view.
     options: DiffOptions,
     mode: ViewMode,
@@ -314,7 +313,6 @@ impl Session {
             tab_event: None,
             command: None,
             window_title: "anydiff".to_string(),
-            logo: None,
             options: DiffOptions::default(),
             mode: ViewMode::SideBySide,
             collapse: true,
@@ -920,6 +918,9 @@ impl Session {
                     let mut restore = self.restore_tabs.get();
                     open = start.show(ui, &mut self.recents.borrow_mut(), &mut restore);
                     self.restore_tabs.set(restore);
+                    if std::mem::take(&mut start.about) {
+                        self.command = Some(Command::About);
+                    }
                 }
                 Screen::Ready { folders, file } => {
                     if let Some(text) = self.message.as_ref() {
@@ -2072,7 +2073,7 @@ impl Session {
     fn title_bar(&mut self, ui: &mut Ui) -> TitleAction {
         use egui_phosphor::regular as icon;
         let mut action = TitleAction::None;
-        let logo = window::logo(ui.ctx(), &mut self.logo);
+        let logo = window::logo(ui.ctx());
         // A window that a merge tool waits for stays on its merge.
         let free = self.merge_outcome.is_none();
         let on_start = !free || matches!(self.screen, Screen::Start(_));
@@ -2114,9 +2115,15 @@ impl Session {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add_space(10.0);
                         if let Some(logo) = &logo {
-                            ui.add(
-                                egui::Image::new(logo).fit_to_exact_size(egui::vec2(18.0, 18.0)),
-                            );
+                            let image =
+                                egui::Image::new(logo).fit_to_exact_size(egui::vec2(18.0, 18.0));
+                            let button = ui.add(egui::Button::image(image).frame(false));
+                            button.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, "About anydiff")
+                            });
+                            if button.on_hover_text("About anydiff").clicked() {
+                                action = TitleAction::Command(Command::About);
+                            }
                         }
                         let title = match &self.screen {
                             Screen::Ready {

@@ -1142,7 +1142,7 @@ fn f5_compares_the_folders_again_and_keeps_the_filter() {
         .write("b/two.rs", "2\n")
         .write("b/notes.md", "N\n");
     let dir = |name: &str| repo.path().join(name).display().to_string();
-    let mut harness = start_harness(App::start(), [900.0, 300.0]);
+    let mut harness = start_harness(App::start(), [900.0, 400.0]);
     open_from_start(&mut harness, &dir("a"), &dir("b"));
     harness
         .state_mut()
@@ -3018,6 +3018,65 @@ fn the_null_device_opens_as_an_empty_file() {
     assert_eq!(harness.state().message(), None);
     assert!(harness.state().shows_file());
     save(&mut harness, "null_device");
+}
+
+#[test]
+fn the_name_the_version_and_the_licenses_are_shown() {
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+    let mut harness = start_harness(App::start(), [900.0, 640.0]);
+    // The start screen has the name and a line with the version and the links.
+    harness.get_by_label("anydiff");
+    harness.get_by_label(&format!("anydiff {}", env!("CARGO_PKG_VERSION")));
+    harness.get_by_label("github.com/acontenti/anydiff");
+    save(&mut harness, "start_with_name");
+
+    // Its link opens the About window.
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Link, "About anydiff")
+        .click();
+    harness.run();
+    harness.get_by_label(&version);
+    harness.get_by_label("Copyright (c) 2026 Alessandro Contenti");
+    save(&mut harness, "about");
+
+    // The licenses: that of anydiff, then those of the crates.
+    harness.get_by_label("Licenses").click();
+    harness.run();
+    harness.get_by_label("MIT License");
+    save(&mut harness, "about_licenses");
+    // Esc goes back, then closes the window.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    harness.get_by_label(&version);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.query_by_label(&version).is_none());
+
+    // The logo of the title bar opens it too.
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::Button, "About anydiff")
+        .click();
+    harness.run();
+    harness.get_by_label(&version);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+
+    // The sheet of keys has the same line, and its link opens the About window.
+    harness.key_press(egui::Key::F1);
+    harness.run();
+    // The sheet takes a few frames to reach its size.
+    for _ in 0..5 {
+        harness.step();
+    }
+    save(&mut harness, "shortcuts_with_name");
+    // The link of the sheet comes after that of the start screen under it.
+    let about = egui_kittest::kittest::By::new()
+        .role(egui::accesskit::Role::Link)
+        .label("About anydiff");
+    harness.query_all(about).last().expect("the link").click();
+    harness.run();
+    harness.get_by_label(&version);
+    assert!(harness.query_by_label("Keyboard shortcuts").is_none());
 }
 
 const CONFIG_BEFORE: &str = r#"use std::collections::HashMap;

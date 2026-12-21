@@ -25,7 +25,7 @@ cargo test -p anydiff-app --test render -- --ignored readme_images
 
 ## Licenses of the dependencies
 
-`assets/third-party-licenses.txt` has the licenses of the crates in the executable. Each release archive has it as `THIRD-PARTY-LICENSES.txt`. CI checks that it matches `Cargo.lock`. After a change of dependencies, write it again with [cargo-about](https://github.com/EmbarkStudios/cargo-about):
+`assets/third-party-licenses.txt` has the licenses of the crates in the executable. The About window of the app shows it, and each release archive has it as `THIRD-PARTY-LICENSES.txt`. CI checks that it matches `Cargo.lock`. After a change of dependencies, write it again with [cargo-about](https://github.com/EmbarkStudios/cargo-about):
 
 ```
 cargo install cargo-about --locked --features cli

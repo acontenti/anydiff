@@ -18,11 +18,12 @@ pub fn icon() -> Option<Arc<egui::IconData>> {
 }
 
 /// The logo as a texture, loaded once.
-pub fn logo(
-    ctx: &egui::Context,
-    texture: &mut Option<egui::TextureHandle>,
-) -> Option<egui::TextureHandle> {
-    if texture.is_none() {
+pub fn logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::unique("anydiff logo");
+    if let Some(texture) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(texture);
+    }
+    {
         let icon = eframe::icon_data::from_png_bytes(LOGO_PNG).ok()?;
         let image = egui::ColorImage::from_rgba_unmultiplied(
             [icon.width as usize, icon.height as usize],
@@ -33,9 +34,10 @@ pub fn logo(
             mipmap_mode: Some(egui::TextureFilter::Linear),
             ..egui::TextureOptions::LINEAR
         };
-        *texture = Some(ctx.load_texture("anydiff logo", image, options));
+        let texture = ctx.load_texture("anydiff logo", image, options);
+        ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+        Some(texture)
     }
-    texture.clone()
 }
 
 fn is_maximized(ui: &Ui) -> bool {

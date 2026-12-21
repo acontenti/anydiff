@@ -15,6 +15,7 @@ pub enum Command {
     ZoomOut,
     ZoomReset,
     Theme,
+    About,
     SwapSides,
     ChangeLeft,
     ChangeRight,
@@ -81,7 +82,7 @@ use Command::*;
 
 impl Command {
     /// Every command, in the order of the sheet.
-    pub const ALL: [Command; 48] = [
+    pub const ALL: [Command; 49] = [
         Palette,
         Shortcuts,
         NewTab,
@@ -93,6 +94,7 @@ impl Command {
         ZoomOut,
         ZoomReset,
         Theme,
+        About,
         SwapSides,
         ChangeLeft,
         ChangeRight,
@@ -146,6 +148,7 @@ impl Command {
             ZoomOut => "Smaller text",
             ZoomReset => "Normal size of the text",
             Theme => "Next theme: system, light, dark",
+            About => "About anydiff",
             SwapSides => "Swap the left and right sides",
             ChangeLeft => "Compare another file or folder as the left side",
             ChangeRight => "Compare another file or folder as the right side",
@@ -189,7 +192,7 @@ impl Command {
     /// The group of the command in the sheet.
     pub fn group(self) -> &'static str {
         match self {
-            Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme => "Window",
+            Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme | About => "Window",
             NewTab | CloseTab | ReopenTab | NextTab | PreviousTab | RestoreTabs => "Tabs",
             SwapSides | ChangeLeft | ChangeRight | History => "Comparison",
             FilesPanel | NextFile | PreviousFile | ShowFolders | Refresh | FilterFiles
@@ -238,7 +241,7 @@ impl Command {
     pub fn available(self, c: &Context) -> bool {
         let free = !c.merge_tool;
         match self {
-            Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme => true,
+            Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme | About => true,
             NewTab | RestoreTabs => free,
             CloseTab => free,
             ReopenTab => free && c.closed_tabs,

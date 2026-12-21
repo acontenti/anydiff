@@ -129,8 +129,15 @@ pub fn take_sheet_keys(ctx: &egui::Context) -> bool {
     })
 }
 
-/// Draws the sheet of keyboard shortcuts. Returns true if it is to close.
-pub fn show_sheet(ctx: &egui::Context) -> bool {
+/// What the sheet of keyboard shortcuts asks for after a frame.
+pub enum Sheet {
+    Stay,
+    Close,
+    About,
+}
+
+/// Draws the sheet of keyboard shortcuts.
+pub fn show_sheet(ctx: &egui::Context) -> Sheet {
     // The groups of keys: those of the commands, then those of the text.
     let mut groups: Vec<(&str, Vec<(String, &str)>)> = Vec::new();
     for command in Command::ALL {
@@ -161,6 +168,7 @@ pub fn show_sheet(ctx: &egui::Context) -> bool {
         split += 1;
     }
     let mut close = false;
+    let mut about = false;
     // The sheet is as wide as its keys were in the last frame.
     let width_id = egui::Id::unique("anydiff keyboard shortcuts width");
     let width = ctx.data(|d| d.get_temp::<f32>(width_id)).unwrap_or(600.0);
@@ -211,6 +219,14 @@ pub fn show_sheet(ctx: &egui::Context) -> bool {
                 let measured = keys.response.rect.width();
                 ui.ctx().data_mut(|d| d.insert_temp(width_id, measured));
             });
+        ui.separator();
+        about = crate::about::footer(ui);
     });
-    close || modal.should_close()
+    if close || modal.should_close() {
+        Sheet::Close
+    } else if about {
+        Sheet::About
+    } else {
+        Sheet::Stay
+    }
 }

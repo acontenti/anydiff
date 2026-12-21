@@ -21,6 +21,8 @@ pub struct StartScreen {
     pub error: Option<String>,
     /// The chooser of a Git point, and the field it fills: 0 left, 1 base, 2 right.
     picker: Option<(usize, Box<PointPicker>)>,
+    /// The link to the About window was clicked.
+    pub about: bool,
 }
 
 impl StartScreen {
@@ -33,8 +35,7 @@ impl StartScreen {
                 base: get(1),
                 right: get(2),
                 merge: true,
-                error: None,
-                picker: None,
+                ..StartScreen::default()
             },
             _ => StartScreen {
                 left: get(0),
@@ -105,6 +106,15 @@ impl StartScreen {
                 ui.add_space(margin);
                 ui.vertical(|ui| {
                     ui.set_width(width);
+                    ui.horizontal(|ui| {
+                        if let Some(logo) = crate::window::logo(ui.ctx()) {
+                            ui.add(
+                                egui::Image::new(&logo).fit_to_exact_size(egui::vec2(32.0, 32.0)),
+                            );
+                        }
+                        ui.label(RichText::new("anydiff").size(24.0).strong());
+                    });
+                    ui.add_space(20.0);
                     ui.heading(RichText::new("Compare files and folders").strong());
                     ui.weak(
                         "Give a path on disk, or PATH@REV for a Git revision, such as \
@@ -213,6 +223,8 @@ impl StartScreen {
                             "When anydiff starts without files to compare, \
                              it opens again the tabs that were open when it was closed",
                         );
+                    ui.add_space(32.0);
+                    self.about |= crate::about::footer(ui);
                 });
             });
         });

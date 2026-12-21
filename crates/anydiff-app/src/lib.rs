@@ -1,3 +1,4 @@
+mod about;
 mod app;
 pub mod binary_view;
 mod colors;

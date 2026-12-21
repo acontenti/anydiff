@@ -4,6 +4,8 @@ This page describes the window. The [command line](command-line.md) page lists t
 
 The window shows two files side by side, or the tree of two folders. It uses the fonts of the system. A character that these fonts lack, as in Arabic, Chinese or Devanagari, takes a font of the system that has it, as the system itself chooses. The button at the top right switches between the system theme, light and dark.
 
+The About window shows the version, the copyright, the link to the repository and the licenses of anydiff and of the crates it uses. The logo at the left of the title bar opens it, and so do "About anydiff" in the command palette and the link at the bottom of the start screen and of the keyboard shortcuts.
+
 ## Choosing what to compare
 
 - Without files the window starts with fields for the left and right side. Each field takes a path or `PATH@REV`, or a file or folder chosen with the buttons next to it. With "Three-way merge" a Base field appears, and the result is saved to the base file.

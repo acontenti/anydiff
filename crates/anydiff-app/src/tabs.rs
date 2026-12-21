@@ -10,13 +10,14 @@ use std::sync::mpsc::Receiver;
 use anydiff_core::{CompareOptions, DiffOptions, Locator};
 use egui::{Key, Modifiers, Ui};
 
+use crate::about::About;
 use crate::app::{ClosedTab, Loaded, Session, StripTab, TabEvent, TabTarget};
 use crate::commands::{Command, Context};
 use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
 use crate::history_panel::HistoryPanel;
 use crate::instance::{self, Open, Registration};
-use crate::palette::{self, Outcome, Palette};
+use crate::palette::{self, Outcome, Palette, Sheet};
 use crate::settings::{STORAGE_KEY, Settings};
 use crate::start::{Recents, StartScreen};
 use crate::theme;
@@ -36,6 +37,8 @@ pub struct App {
     palette: Option<Palette>,
     /// The sheet of keyboard shortcuts is open.
     sheet: bool,
+    /// The About window, while it is open.
+    about: Option<About>,
     /// The comparisons that other anydiff commands send to this window.
     incoming: Option<Incoming>,
     /// The window had the focus in the last frame.
@@ -66,6 +69,7 @@ impl App {
             closed: Vec::new(),
             palette: None,
             sheet: false,
+            about: None,
             incoming: None,
             focused: false,
         }
@@ -332,6 +336,10 @@ impl App {
             }
         } else if self.sheet && palette::take_sheet_keys(&ctx) {
             self.sheet = false;
+        } else if let Some(about) = &mut self.about
+            && about.take_keys(&ctx)
+        {
+            self.about = None;
         }
         let (palette_key, sheet_key) = ctx.input_mut(|i| {
             (
@@ -344,7 +352,7 @@ impl App {
         } else if sheet_key {
             command = Some(Command::Shortcuts);
         }
-        let overlay = self.palette.is_some() || self.sheet;
+        let overlay = self.palette.is_some() || self.sheet || self.about.is_some();
         // A window that a merge tool waits for stays on its merge.
         let free = !self.tab().is_merge_tool();
         let shown = self.shown_target();
@@ -388,8 +396,17 @@ impl App {
                 }
             }
         }
-        if self.sheet && palette::show_sheet(&ctx) {
-            self.sheet = false;
+        if self.sheet {
+            match palette::show_sheet(&ctx) {
+                Sheet::Stay => {}
+                Sheet::Close => self.sheet = false,
+                Sheet::About => command = Some(Command::About),
+            }
+        }
+        if let Some(about) = &mut self.about
+            && about.show(&ctx)
+        {
+            self.about = None;
         }
         if let Some(command) = command.filter(|c| c.available(&context)) {
             event = event.or(self.run_command(command, &ctx));
@@ -499,6 +516,7 @@ impl App {
         match command {
             Command::Palette => {
                 self.sheet = false;
+                self.about = None;
                 self.palette = match self.palette {
                     Some(_) => None,
                     None => Some(Palette::new()),
@@ -506,7 +524,13 @@ impl App {
             }
             Command::Shortcuts => {
                 self.palette = None;
+                self.about = None;
                 self.sheet = !self.sheet;
+            }
+            Command::About => {
+                self.palette = None;
+                self.sheet = false;
+                self.about = Some(About::default());
             }
             Command::NewTab => return Some(TabEvent::New),
             Command::CloseTab => return Some(TabEvent::Close(self.shown_target())),
