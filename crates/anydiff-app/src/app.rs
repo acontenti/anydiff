@@ -2299,110 +2299,219 @@ fn pair_title(left: &Locator, right: &Locator) -> String {
     }
 }
 
-/// The color of a group of tabs. Groups next to each other have different colors.
-fn group_color(group: usize, dark: bool) -> egui::Color32 {
-    use egui::Color32;
-    const DARK: [Color32; 4] = [
-        Color32::from_rgb(0xe8, 0xb3, 0x3c),
-        Color32::from_rgb(0x6a, 0xb0, 0xe0),
-        Color32::from_rgb(0x7c, 0xc4, 0x7f),
-        Color32::from_rgb(0xc0, 0x96, 0xd8),
-    ];
-    const LIGHT: [Color32; 4] = [
-        Color32::from_rgb(0xc0, 0x80, 0x00),
-        Color32::from_rgb(0x2f, 0x74, 0xb5),
-        Color32::from_rgb(0x2e, 0x8b, 0x45),
-        Color32::from_rgb(0x8e, 0x5c, 0xab),
-    ];
-    let colors = if dark { DARK } else { LIGHT };
-    colors[group % colors.len()]
+/// Space between the tabs of the title bar.
+const TAB_GAP: f32 = 4.0;
+/// Space around the file tabs of a group, inside its box.
+const GROUP_INSET: f32 = 2.0;
+
+/// Draws the tabs in the title bar, each with its close button inside it. A group is one box
+/// as tall as a tab: the tab of the folders at the left, then a darker inset area with the
+/// smaller tabs of its files.
+fn tab_strip(ui: &mut Ui, tabs: &[StripTab], active: usize) -> Option<TabEvent> {
+    let mut event = None;
+    ui.spacing_mut().item_spacing.x = TAB_GAP;
+    let height = ui.spacing().interact_size.y + 2.0;
+    let file_height = height - 4.0 * GROUP_INSET;
+    let max_width = (ui.available_width() / tabs.len() as f32 - TAB_GAP).clamp(80.0, 240.0);
+    let visuals = ui.visuals().clone();
+    let fill = |selected: bool, hovered: bool| {
+        if selected {
+            visuals.selection.bg_fill
+        } else if hovered {
+            visuals.widgets.hovered.weak_bg_fill
+        } else {
+            visuals.widgets.inactive.weak_bg_fill
+        }
+    };
+    let mut index = 0;
+    while index < tabs.len() {
+        let head = StripLabel::new(ui, &tabs[index], index, true);
+        // The files of a group follow its first tab.
+        let group = tabs[index].group;
+        let end = if group.is_some() {
+            tabs[index + 1..]
+                .iter()
+                .position(|tab| tab.group != group || tab.target.file.is_none())
+                .map_or(tabs.len(), |n| index + 1 + n)
+        } else {
+            index + 1
+        };
+        let files: Vec<StripLabel> = (index + 1..end)
+            .map(|i| StripLabel::new(ui, &tabs[i], i, false))
+            .collect();
+        let head_width = head.width(ui, max_width, height);
+        let file_widths: Vec<f32> = files
+            .iter()
+            .map(|file| file.width(ui, max_width, file_height))
+            .collect();
+        let tray_width = if files.is_empty() {
+            0.0
+        } else {
+            file_widths.iter().sum::<f32>() + GROUP_INSET * (files.len() + 2) as f32
+        };
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(head_width + tray_width, height),
+            egui::Sense::hover(),
+        );
+        let head_rect = egui::Rect::from_min_size(rect.min, egui::vec2(head_width, height));
+        let (response, close) = head.interact(ui, head_rect, index == active);
+        let hovered = response.hovered() || close.hovered();
+        ui.painter()
+            .rect_filled(rect, 6.0, fill(index == active, hovered));
+        head.paint(ui, head_rect, index == active, &close);
+        event = event.or(head.event(&response, &close));
+        if !files.is_empty() {
+            let tray = egui::Rect::from_min_max(
+                egui::pos2(head_rect.right(), rect.top() + GROUP_INSET),
+                egui::pos2(rect.right() - GROUP_INSET, rect.bottom() - GROUP_INSET),
+            );
+            ui.painter().rect_filled(tray, 4.0, visuals.panel_fill);
+            let mut left = tray.left() + GROUP_INSET;
+            for (file, width) in files.iter().zip(file_widths) {
+                let file_rect = egui::Rect::from_min_size(
+                    egui::pos2(left, tray.center().y - file_height / 2.0),
+                    egui::vec2(width, file_height),
+                );
+                left += width + GROUP_INSET;
+                let selected = file.index == active;
+                let (response, close) = file.interact(ui, file_rect, selected);
+                let hovered = response.hovered() || close.hovered();
+                if selected || hovered {
+                    ui.painter()
+                        .rect_filled(file_rect, 4.0, fill(selected, hovered));
+                }
+                file.paint(ui, file_rect, selected, &close);
+                event = event.or(file.event(&response, &close));
+            }
+        }
+        index = end;
+    }
+    event
 }
 
-/// Draws the tabs in the title bar, each with its close button inside it. The first tab of a
-/// group has the color of the group, and a line of that color is under the tabs of the group.
-fn tab_strip(ui: &mut Ui, tabs: &[StripTab], active: usize) -> Option<TabEvent> {
+/// The text of a tab of the title bar, and how it is laid out.
+struct StripLabel {
+    /// The name of the tab, with a dot for unsaved edits.
+    label: String,
+    /// What the tab shows: the name, after an icon for the folders of a group.
+    shown: String,
+    target: TabTarget,
+    /// The index of the tab in the title bar.
+    index: usize,
+    /// The first tab of a group, which closes the whole group.
+    head: bool,
+    font: egui::FontId,
+}
+
+impl StripLabel {
+    /// Space at the left of the text.
     const PADDING: f32 = 10.0;
-    const CLOSE: f32 = 20.0;
-    /// Half the width of the cross that closes a tab
+    /// Half the width of the cross that closes a tab.
     const ARM: f32 = 4.5;
-    let mut event = None;
-    ui.spacing_mut().item_spacing.x = 4.0;
-    let height = ui.spacing().interact_size.y + 2.0;
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let max_width = (ui.available_width() / tabs.len() as f32 - 4.0).clamp(80.0, 240.0);
-    let dark = ui.visuals().dark_mode;
-    // The left and right edges of each group.
-    let mut groups: Vec<(usize, f32, f32, f32)> = Vec::new();
-    for (index, tab) in tabs.iter().enumerate() {
-        let selected = index == active;
-        let head = tab.group.is_some() && tab.target.file.is_none();
-        let visuals = ui.visuals().clone();
-        let color = tab.group.map(|group| group_color(group, dark));
-        let text_color = if selected {
-            visuals.strong_text_color()
-        } else {
-            visuals.text_color()
-        };
+
+    fn new(ui: &Ui, tab: &StripTab, index: usize, first: bool) -> StripLabel {
         let mut label = tab.title.clone();
         if tab.dirty {
             label.push_str("  \u{25cf}");
         }
+        let head = first && tab.group.is_some();
         let shown = if head {
             format!("{}  {label}", egui_phosphor::regular::FOLDERS)
         } else {
             label.clone()
         };
-        let galley = ui
-            .painter()
-            .layout_no_wrap(shown.clone(), font.clone(), text_color);
-        let width = (PADDING + galley.size().x + 6.0 + CLOSE + 4.0).min(max_width);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label.as_str())
-        });
-        if let Some(group) = tab.group {
-            match groups.last_mut() {
-                Some(last) if last.0 == group => last.2 = rect.right(),
-                _ => groups.push((group, rect.left(), rect.right(), rect.bottom())),
-            }
+        StripLabel {
+            label,
+            shown,
+            target: tab.target,
+            index,
+            head,
+            font: egui::TextStyle::Button.resolve(ui.style()),
         }
-        let close_rect = egui::Rect::from_center_size(
-            egui::pos2(rect.right() - 4.0 - CLOSE / 2.0, rect.center().y),
-            egui::vec2(CLOSE, CLOSE),
+    }
+
+    /// The width of the tab with all its text, up to `max_width`.
+    fn width(&self, ui: &Ui, max_width: f32, height: f32) -> f32 {
+        let text = ui
+            .painter()
+            .layout_no_wrap(self.shown.clone(), self.font.clone(), egui::Color32::WHITE)
+            .size()
+            .x;
+        (Self::PADDING + text + 6.0 + Self::close_size(height) + 4.0).min(max_width)
+    }
+
+    /// The size of the round close button of a tab of this height.
+    fn close_size(height: f32) -> f32 {
+        (height - 6.0).min(20.0)
+    }
+
+    fn close_rect(rect: egui::Rect) -> egui::Rect {
+        let size = Self::close_size(rect.height());
+        egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 4.0 - size / 2.0, rect.center().y),
+            egui::vec2(size, size),
+        )
+    }
+
+    /// The tab and its close button, as widgets.
+    fn interact(
+        &self,
+        ui: &Ui,
+        rect: egui::Rect,
+        selected: bool,
+    ) -> (egui::Response, egui::Response) {
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("anydiff tab", self.index)),
+            egui::Sense::click(),
         );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Tab, true, selected, self.label.as_str())
+        });
         let close = ui
             .interact(
-                close_rect,
-                ui.scope_id().with(("anydiff close tab", index)),
+                Self::close_rect(rect),
+                ui.scope_id().with(("anydiff close tab", self.index)),
                 egui::Sense::click(),
             )
-            .on_hover_text(if head {
+            .on_hover_text(if self.head {
                 "Close the folder comparison and its files (Ctrl+W)"
             } else {
                 "Close the tab (Ctrl+W)"
             });
         close.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Close {label}"))
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Close {}", self.label))
         });
-        let painter = ui.painter();
-        if selected {
-            painter.rect_filled(rect, 6.0, visuals.selection.bg_fill);
-        } else if response.hovered() || close.hovered() {
-            painter.rect_filled(rect, 6.0, visuals.widgets.hovered.weak_bg_fill);
+        (response.on_hover_text(self.label.as_str()), close)
+    }
+
+    fn event(&self, response: &egui::Response, close: &egui::Response) -> Option<TabEvent> {
+        if close.clicked() || response.middle_clicked() {
+            Some(TabEvent::Close(self.target))
+        } else if response.clicked() {
+            Some(TabEvent::Select(self.target))
         } else {
-            painter.rect_filled(rect, 6.0, visuals.widgets.inactive.weak_bg_fill);
+            None
         }
-        if head && let Some(color) = color {
-            painter.rect_stroke(
-                rect,
-                6.0,
-                egui::Stroke::new(1.5, color),
-                egui::StrokeKind::Inside,
-            );
-        }
-        let text_width = close_rect.left() - 6.0 - (rect.left() + PADDING);
-        let mut job = egui::text::LayoutJob::simple_singleline(shown, font.clone(), text_color);
+    }
+
+    /// Draws the name and the cross of the tab, over its background.
+    fn paint(&self, ui: &Ui, rect: egui::Rect, selected: bool, close: &egui::Response) {
+        use egui::emath::GuiRounding;
+        let visuals = ui.visuals();
+        let painter = ui.painter();
+        let text_color = if selected {
+            visuals.strong_text_color()
+        } else {
+            visuals.text_color()
+        };
+        let close_rect = Self::close_rect(rect);
+        let text_width = close_rect.left() - 6.0 - (rect.left() + Self::PADDING);
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            self.shown.clone(),
+            self.font.clone(),
+            text_color,
+        );
         job.wrap = egui::text::TextWrapping::truncate_at_width(text_width);
         let galley = painter.layout_job(job);
         // The middle of the capital letters, half the cap height of about 0.7 em above the
@@ -2410,16 +2519,14 @@ fn tab_strip(ui: &mut Ui, tabs: &[StripTab], active: usize) -> Option<TabEvent> 
         let baseline = galley.rows.first().map_or(galley.size().y, |row| {
             row.pos.y + row.glyphs.first().map_or(row.height(), |glyph| glyph.pos.y)
         });
-        let top = rect.center().y - baseline + 0.35 * font.size;
-        let pos = {
-            use egui::emath::GuiRounding;
-            egui::pos2(rect.left() + PADDING, top).round_to_pixels(painter.pixels_per_point())
-        };
+        let top = rect.center().y - baseline + 0.35 * self.font.size;
+        let pos = egui::pos2(rect.left() + Self::PADDING, top)
+            .round_to_pixels(painter.pixels_per_point());
         painter.galley(pos, galley, text_color);
         if close.hovered() {
             painter.circle_filled(
                 close_rect.center(),
-                CLOSE / 2.0,
+                close_rect.width() / 2.0,
                 visuals.widgets.hovered.bg_fill,
             );
         }
@@ -2428,33 +2535,17 @@ fn tab_strip(ui: &mut Ui, tabs: &[StripTab], active: usize) -> Option<TabEvent> 
         } else {
             text_color
         };
-        let center = {
-            use egui::emath::GuiRounding;
-            close_rect
-                .center()
-                .round_to_pixel_center(painter.pixels_per_point())
-        };
+        let center = close_rect
+            .center()
+            .round_to_pixel_center(painter.pixels_per_point());
         let stroke = egui::Stroke::new(1.5, cross);
-        for direction in [egui::vec2(ARM, ARM), egui::vec2(ARM, -ARM)] {
+        for direction in [
+            egui::vec2(Self::ARM, Self::ARM),
+            egui::vec2(Self::ARM, -Self::ARM),
+        ] {
             painter.line_segment([center - direction, center + direction], stroke);
         }
-        if close.clicked() || response.middle_clicked() {
-            event = Some(TabEvent::Close(tab.target));
-        } else if response.clicked() {
-            event = Some(TabEvent::Select(tab.target));
-        }
-        response.on_hover_text(label.as_str());
     }
-    // The line is under the tabs, outside the area of the strip.
-    let painter = ui.ctx().layer_painter(ui.layer_id());
-    for (group, left, right, bottom) in groups {
-        let line = egui::Rect::from_min_max(
-            egui::pos2(left + 4.0, bottom + 1.0),
-            egui::pos2(right - 4.0, bottom + 3.0),
-        );
-        painter.rect_filled(line, 1.0, group_color(group, dark));
-    }
-    event
 }
 
 /// True if a side is a folder on disk that can be changed.
