@@ -1,41 +1,29 @@
 use egui::{Key, Modifiers, RichText};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const COPYRIGHT: &str = "Copyright (c) 2026 Alessandro Contenti";
 const DESCRIPTION: &str = "Compare and merge files and folders, on disk and in Git.";
 const LICENSE: &str = include_str!("../../../LICENSE");
 const THIRD_PARTY_LICENSES: &str = include_str!("../../../assets/third-party-licenses.txt");
 
-/// The repository address without `https://`, for a link.
-pub fn repository_name() -> &'static str {
-    REPOSITORY.trim_start_matches("https://")
-}
-
-/// Opens the repository in the browser.
-pub fn open_repository() {
-    // Without a browser the link does nothing.
-    let _ = opener::open_browser(REPOSITORY);
-}
-
-/// A link to the repository.
-pub fn repository_link(ui: &mut egui::Ui) {
+/// A link that opens the repository in the browser.
+fn repository_link(ui: &mut egui::Ui) {
     if ui
-        .link(repository_name())
+        .link(REPOSITORY.trim_start_matches("https://"))
         .on_hover_text("Open the repository in the browser")
         .clicked()
     {
-        open_repository();
+        // Without a browser the link does nothing.
+        let _ = opener::open_browser(REPOSITORY);
     }
 }
 
-/// One line with the version, the repository and a link to the About window.
-/// Returns true if the link to the About window is clicked.
+/// One line with the version and a link to the About window.
+/// Returns true if the link is clicked.
 pub fn footer(ui: &mut egui::Ui) -> bool {
     ui.horizontal(|ui| {
         ui.weak(format!("anydiff {VERSION}"));
-        ui.weak("\u{b7}");
-        repository_link(ui);
         ui.weak("\u{b7}");
         ui.link("About anydiff").clicked()
     })

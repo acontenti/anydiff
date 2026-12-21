@@ -3024,10 +3024,14 @@ fn the_null_device_opens_as_an_empty_file() {
 fn the_name_the_version_and_the_licenses_are_shown() {
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     let mut harness = start_harness(App::start(), [900.0, 640.0]);
-    // The start screen has the name and a line with the version and the links.
+    // The start screen has the name and a line with the version and a link.
     harness.get_by_label("anydiff");
     harness.get_by_label(&format!("anydiff {}", env!("CARGO_PKG_VERSION")));
-    harness.get_by_label("github.com/acontenti/anydiff");
+    assert!(
+        harness
+            .query_by_label("github.com/acontenti/anydiff")
+            .is_none()
+    );
     save(&mut harness, "start_with_name");
 
     // Its link opens the About window.
@@ -3037,6 +3041,7 @@ fn the_name_the_version_and_the_licenses_are_shown() {
     harness.run();
     harness.get_by_label(&version);
     harness.get_by_label("Copyright (c) 2026 Alessandro Contenti");
+    harness.get_by_label("github.com/acontenti/anydiff");
     save(&mut harness, "about");
 
     // The licenses: that of anydiff, then those of the crates.
