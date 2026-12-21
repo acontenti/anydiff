@@ -2107,7 +2107,8 @@ impl FileView {
         let font = text_font(ui);
         let line_height = ui.fonts_mut(|f| f.row_height(&font));
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
-        let header_height = line_height + 8.0;
+        // The buttons of the headers have the size of the other buttons, also with a small text.
+        let header_height = line_height.max(ui.spacing().interact_size.y) + 6.0;
         let body = Rect::from_min_max(
             pos2(rect.left(), rect.top() + header_height),
             pos2(rect.right(), rect.bottom() - SCROLL_BAR_HEIGHT),
@@ -2271,14 +2272,10 @@ impl FileView {
         let painter = ui.painter_at(rect);
         let header_height = geometry.panes[0].top() - rect.top();
         let regex = self.find_regex();
-        // The bands have the color of the gutters also next to the headers.
-        for middle in &geometry.middles {
-            let above = Rect::from_min_max(
-                pos2(middle.left(), rect.top()),
-                pos2(middle.right(), middle.top()),
-            );
-            ui.painter().rect_filled(above, 0.0, palette.gutter);
-        }
+        // The headers and the bands next to them have the color of the gutters,
+        // from the left edge to the right edge.
+        let headers = Rect::from_min_max(rect.min, pos2(rect.right(), geometry.panes[0].top()));
+        ui.painter().rect_filled(headers, 0.0, palette.gutter);
         for side in 0..self.panes.len() {
             let i = side;
             let pane_rect = geometry.panes[i];
@@ -2286,12 +2283,12 @@ impl FileView {
                 pos2(pane_rect.left(), rect.top()),
                 vec2(pane_rect.width(), header_height),
             );
-            ui.painter().rect_filled(header, 0.0, palette.gutter);
             let mut header_ui = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(header.shrink2(vec2(TEXT_MARGIN, 0.0)))
                     .layout(egui::Layout::right_to_left(egui::Align::Center)),
             );
+            header_ui.shrink_clip_rect(header);
             let (change, pick, external) = self.header(&mut header_ui, side);
             if change || pick {
                 self.change_request = Some((side, pick));
@@ -2445,22 +2442,8 @@ impl FileView {
                     .on_hover_text("Unsaved edits");
             }
             if let Some(revision) = &pane.revision {
-                let chip = egui::Frame::new()
-                    .fill(ui.visuals().widgets.inactive.bg_fill)
-                    .corner_radius(4)
-                    .inner_margin(egui::Margin::symmetric(6, 1))
-                    .show(ui, |ui| {
-                        ui.label(
-                            RichText::new(format!("{}  {revision}", icon::GIT_COMMIT)).small(),
-                        );
-                    })
-                    .response;
-                pick |= self.merge.is_none()
-                    && chip
-                        .interact(egui::Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Choose another point")
-                        .clicked();
+                let chip = revision_chip(ui, revision, self.merge.is_none());
+                pick |= chip.clicked();
             }
             if let Some(parent) = pane.path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 ui.add(
@@ -3996,6 +3979,41 @@ fn convert_line_breaks(text: &str, line_break: &str) -> String {
 }
 
 /// The font of the text of the panes: the monospace style, which the zoom of the window scales.
+/// Draws the revision of a side in a rounded box, lower than the buttons.
+/// The box is a button if `clickable` is set.
+fn revision_chip(ui: &mut Ui, revision: &str, clickable: bool) -> egui::Response {
+    let text = format!("{}  {revision}", egui_phosphor::regular::GIT_COMMIT);
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.clone(), font, ui.visuals().text_color());
+    let height = ui.spacing().interact_size.y - 4.0;
+    let size = vec2(galley.size().x + 12.0, height);
+    let sense = if clickable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clickable, &text));
+    let fill = if response.hovered() && clickable {
+        ui.visuals().widgets.hovered.weak_bg_fill
+    } else {
+        ui.visuals().widgets.inactive.bg_fill
+    };
+    ui.painter().rect_filled(rect, 4.0, fill);
+    let pos = pos2(rect.left() + 6.0, rect.center().y - galley.size().y / 2.0);
+    let pos = egui::emath::GuiRounding::round_to_pixels(pos, ui.pixels_per_point());
+    ui.painter().galley(pos, galley, Color32::PLACEHOLDER);
+    if clickable {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Choose another point")
+    } else {
+        response
+    }
+}
+
 fn text_font(ui: &Ui) -> FontId {
     egui::TextStyle::Monospace.resolve(ui.style())
 }

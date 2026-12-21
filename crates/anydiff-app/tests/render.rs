@@ -1792,7 +1792,7 @@ fn long_lines_wrap() {
     save(&mut harness, "wrap");
 
     // A click on the second row of a wrapped line puts the cursor in that row.
-    click(&mut harness, egui::pos2(60.0, 142.0));
+    click(&mut harness, egui::pos2(60.0, 150.0));
     let (line, column) = harness.state_mut().file_view().unwrap().cursor();
     assert_eq!(line, 1);
     assert!((40..60).contains(&column), "{column}");
@@ -1844,7 +1844,7 @@ fn a_very_long_line_wraps_by_itself() {
     save(&mut harness, "auto_wrap");
 
     // Down goes to the next row of the screen, in the same long line.
-    click(&mut harness, egui::pos2(60.0, 127.0));
+    click(&mut harness, egui::pos2(60.0, 137.0));
     let (line, column) = harness.state_mut().file_view().unwrap().cursor();
     assert_eq!(line, 1, "{column}");
     harness.key_press(egui::Key::ArrowDown);
@@ -1955,21 +1955,21 @@ fn the_lines_of_a_change_are_copied_from_its_menu() {
     let mut harness = start_harness(app, [1000.0, 400.0]);
     harness.run();
     save(&mut harness, "block_menu_before");
-    right_click(&mut harness, egui::pos2(200.0, 130.0));
+    right_click(&mut harness, egui::pos2(200.0, 137.0));
     save(&mut harness, "block_menu");
     let copy_left = format!("{}  Copy the 2 left lines", icon::COPY);
     assert_eq!(
         copied_by(&mut harness, &copy_left).as_deref(),
         Some("old one\nold two\n")
     );
-    right_click(&mut harness, egui::pos2(700.0, 130.0));
+    right_click(&mut harness, egui::pos2(700.0, 137.0));
     let copy_right = format!("{}  Copy the right line", icon::COPY);
     assert_eq!(
         copied_by(&mut harness, &copy_right).as_deref(),
         Some("new one\n")
     );
     // Outside a change, the menu has only Copy, off without a selection.
-    right_click(&mut harness, egui::pos2(200.0, 112.0));
+    right_click(&mut harness, egui::pos2(200.0, 122.0));
     assert!(harness.query_by_label(&copy_left).is_none());
 }
 
