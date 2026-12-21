@@ -2470,8 +2470,10 @@ fn tab_strip(ui: &mut Ui, tabs: &[StripTab], active: usize, width: f32) -> Optio
 
 /// The text of a tab of the title bar, and how it is laid out.
 struct StripLabel {
-    /// The name of the tab, with a dot for unsaved edits.
+    /// The name of the tab, and a note of unsaved edits.
     label: String,
+    /// The tab has unsaved edits, which a dot before the cross shows.
+    dirty: bool,
     /// What the tab shows: the name, after an icon for the folders of a group.
     shown: String,
     target: TabTarget,
@@ -2487,20 +2489,23 @@ impl StripLabel {
     const PADDING: f32 = 10.0;
     /// Half the width of the cross that closes a tab.
     const ARM: f32 = 4.5;
+    /// Width of the dot of unsaved edits, with its space.
+    const DOT: f32 = 12.0;
 
     fn new(ui: &Ui, tab: &StripTab, index: usize, first: bool) -> StripLabel {
         let mut label = tab.title.clone();
         if tab.dirty {
-            label.push_str("  \u{25cf}");
+            label.push_str(" (unsaved edits)");
         }
         let head = first && tab.group.is_some();
         let shown = if head {
-            format!("{}  {label}", egui_phosphor::regular::FOLDERS)
+            format!("{}  {}", egui_phosphor::regular::FOLDERS, tab.title)
         } else {
-            label.clone()
+            tab.title.clone()
         };
         StripLabel {
             label,
+            dirty: tab.dirty,
             shown,
             target: tab.target,
             index,
@@ -2516,7 +2521,8 @@ impl StripLabel {
             .layout_no_wrap(self.shown.clone(), self.font.clone(), egui::Color32::WHITE)
             .size()
             .x;
-        (Self::PADDING + text + 6.0 + Self::close_size(height) + 4.0).min(max_width)
+        let dot = if self.dirty { Self::DOT } else { 0.0 };
+        (Self::PADDING + text + 6.0 + dot + Self::close_size(height) + 4.0).min(max_width)
     }
 
     /// The size of the round close button of a tab of this height.
@@ -2585,7 +2591,13 @@ impl StripLabel {
             visuals.text_color()
         };
         let close_rect = Self::close_rect(rect);
-        let text_width = close_rect.left() - 6.0 - (rect.left() + Self::PADDING);
+        let dot = if self.dirty { Self::DOT } else { 0.0 };
+        let text_width = close_rect.left() - 6.0 - dot - (rect.left() + Self::PADDING);
+        // The dot is painted. The font of the system may not have ●.
+        if self.dirty {
+            let center = egui::pos2(close_rect.left() - Self::DOT / 2.0, rect.center().y);
+            painter.circle_filled(center, 3.5, text_color);
+        }
         let mut job = egui::text::LayoutJob::simple_singleline(
             self.shown.clone(),
             self.font.clone(),
