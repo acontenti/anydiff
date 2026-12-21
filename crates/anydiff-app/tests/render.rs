@@ -2999,6 +2999,27 @@ fn the_wheel_scrolls_by_whole_lines() {
     assert_eq!(after, before.round() + 3.0);
 }
 
+#[test]
+fn the_null_device_opens_as_an_empty_file() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("added.txt", "one\ntwo\n");
+    let null = if cfg!(windows) { "nul" } else { "/dev/null" };
+    let mut harness = start_harness(App::start(), [900.0, 300.0]);
+    let open = anydiff_app::Open {
+        sides: vec![
+            anydiff_core::Locator::disk(null),
+            anydiff_core::Locator::disk(repo.path().join("added.txt")),
+        ],
+        ..Default::default()
+    };
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open_tab(open, &ctx);
+    wait_until_loaded(&mut harness);
+    assert_eq!(harness.state().message(), None);
+    assert!(harness.state().shows_file());
+    save(&mut harness, "null_device");
+}
+
 const CONFIG_BEFORE: &str = r#"use std::collections::HashMap;
 use std::fs;
 use std::path::Path;

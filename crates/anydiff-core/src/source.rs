@@ -56,7 +56,7 @@ enum Origin {
         id: Option<ObjectId>,
     },
     /// A folder with no files: the side of a folder that does not exist there,
-    /// as before the commit that added it.
+    /// as before the commit that added it. For a file it is the null device, which is empty.
     Empty,
 }
 
@@ -123,7 +123,7 @@ impl Source {
             }
             Origin::Commit { repo, id, .. } => (repo, *id),
             Origin::Index { repo, id, .. } => (repo, id.expect("index file has a blob id")),
-            Origin::Empty => return Err(Error::IsDir(self.locator.to_string())),
+            Origin::Empty => return Ok(Vec::new()),
         };
         if self.kind == NodeKind::Submodule {
             return Ok(format!("Subproject commit {id}\n").into_bytes());
@@ -379,6 +379,13 @@ impl EntryReader<'_> {
 
 fn open_disk(locator: &Locator) -> Result<Source> {
     let path = &locator.path;
+    if is_null_device(path) {
+        return Ok(Source {
+            locator: locator.clone(),
+            kind: NodeKind::File,
+            origin: Origin::Empty,
+        });
+    }
     let meta = fs::metadata(path).map_err(|source| {
         if source.kind() == io::ErrorKind::NotFound {
             Error::NotFound(locator.to_string())
@@ -406,6 +413,15 @@ fn open_disk(locator: &Locator) -> Result<Source> {
             writable: !meta.permissions().readonly(),
         },
     })
+}
+
+/// True for `/dev/null`, and for `nul` on Windows.
+/// Git passes it for the missing side of an added or deleted file.
+fn is_null_device(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    text == "/dev/null"
+        || (cfg!(windows)
+            && (text.eq_ignore_ascii_case("nul") || text.eq_ignore_ascii_case(r"\\.\nul")))
 }
 
 fn open_git(locator: &Locator, rev: &Rev) -> Result<Source> {
@@ -723,6 +739,24 @@ mod tests {
             .unwrap()
             .set_modified(old)
             .unwrap();
+    }
+
+    #[test]
+    fn the_null_device_is_an_empty_read_only_file() {
+        let mut paths = vec![PathBuf::from("/dev/null")];
+        if cfg!(windows) {
+            paths.extend(["nul", "NUL", r"\\.\nul"].map(PathBuf::from));
+            // The window gets the absolute path of each side.
+            paths.push(std::path::absolute("nul").unwrap());
+        }
+        for path in paths {
+            let source = Source::open(&Locator::disk(&path)).unwrap();
+            let path = path.display();
+            assert_eq!(source.kind(), NodeKind::File, "{path}");
+            assert_eq!(source.read().unwrap(), b"", "{path}");
+            assert!(!source.is_writable(), "{path}");
+            assert_eq!(source.disk_path(), None, "{path}");
+        }
     }
 
     #[test]

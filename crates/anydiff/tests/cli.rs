@@ -46,6 +46,29 @@ fn diff_equal_files_exits_zero() {
 }
 
 #[test]
+fn the_null_device_is_an_empty_side() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "one\ntwo\n");
+    let null = if cfg!(windows) { "nul" } else { "/dev/null" };
+
+    let added = anydiff(&repo, &["--print", null, "a.txt"]);
+    assert_eq!(added.status.code(), Some(1), "{}", stderr(&added));
+    assert!(
+        stdout(&added).ends_with("+one\n+two\n"),
+        "{}",
+        stdout(&added)
+    );
+
+    let deleted = anydiff(&repo, &["--print", "a.txt", null]);
+    assert_eq!(deleted.status.code(), Some(1), "{}", stderr(&deleted));
+    assert!(
+        stdout(&deleted).ends_with("-one\n-two\n"),
+        "{}",
+        stdout(&deleted)
+    );
+}
+
+#[test]
 fn diff_disk_against_file_in_other_repository() {
     let one = TestRepo::new();
     one.write("lib/x.c", "int x;\n");
