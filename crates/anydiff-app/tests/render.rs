@@ -2623,3 +2623,63 @@ fn comparisons_of_other_commands_open_in_new_tabs() {
     assert_eq!(harness.state().tabs().1, 2);
     assert!(harness.state_mut().start_screen().is_some());
 }
+
+#[test]
+fn long_lists_and_many_tabs_fit_the_window() {
+    let repo = anydiff_testutil::TestRepo::new();
+    for i in 0..60 {
+        repo.write(&format!("a/f{i:02}.txt"), "a\n")
+            .write(&format!("b/f{i:02}.txt"), "b\n");
+    }
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    let size = [760.0, 420.0];
+    let mut harness = start_harness(App::start(), size);
+    open_from_start(&mut harness, &path("a"), &path("b"));
+    for i in 0..10 {
+        harness.state_mut().folder_view().unwrap().open_request = Some((i, true));
+        harness.run();
+    }
+    assert_eq!(harness.state().tabs(), {
+        let mut titles = vec![pair_title("a", "b")];
+        titles.extend((0..10).map(|i| format!("f{i:02}.txt")));
+        (titles, 10)
+    });
+
+    // The tabs scroll, so that the tab on the screen is left of the buttons of the bar.
+    let plus = harness
+        .get_by_label(egui_phosphor::regular::PLUS)
+        .rect()
+        .left();
+    let shown = harness
+        .get_by_role_and_label(egui::accesskit::Role::Tab, "f09.txt")
+        .rect();
+    assert!(shown.right() <= plus, "{shown:?} {plus}");
+    save(&mut harness, "many_tabs");
+
+    // At the end of the list of files, the last file is at the bottom of the panel.
+    let first = harness
+        .get_by_role_and_label(egui::accesskit::Role::TreeItem, "f00.txt")
+        .rect()
+        .center();
+    harness.hover_at(first);
+    harness.run();
+    for _ in 0..10 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+    }
+    let last = harness
+        .get_by_role_and_label(egui::accesskit::Role::TreeItem, "f59.txt")
+        .rect();
+    save(&mut harness, "files_panel_end");
+    assert!(
+        last.bottom() > size[1] - 2.0 * last.height(),
+        "{last:?} {}",
+        size[1]
+    );
+}

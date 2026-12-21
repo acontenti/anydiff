@@ -2093,7 +2093,23 @@ impl Session {
                         };
                         // A window that a merge tool waits for has no other tabs
                         if !self.is_merge_tool() && !self.strip.is_empty() {
-                            if let Some(event) = tab_strip(ui, &self.strip, self.strip_index) {
+                            // Tabs that do not fit scroll with the mouse wheel.
+                            let width = ui.available_width();
+                            let event = egui::ScrollArea::horizontal()
+                                .id_salt("anydiff tabs")
+                                .max_width(width)
+                                .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
+                                .scroll_bar_visibility(
+                                    egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                )
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        tab_strip(ui, &self.strip, self.strip_index, width)
+                                    })
+                                    .inner
+                                })
+                                .inner;
+                            if let Some(event) = event {
                                 action = TitleAction::Tab(event);
                             }
                         } else {
@@ -2307,12 +2323,27 @@ const GROUP_INSET: f32 = 2.0;
 /// Draws the tabs in the title bar, each with its close button inside it. A group is one box
 /// as tall as a tab: the tab of the folders at the left, then a darker inset area with the
 /// smaller tabs of its files.
-fn tab_strip(ui: &mut Ui, tabs: &[StripTab], active: usize) -> Option<TabEvent> {
+/// `width` is the space of the strip: tabs that do not fit in it scroll.
+fn tab_strip(ui: &mut Ui, tabs: &[StripTab], active: usize, width: f32) -> Option<TabEvent> {
     let mut event = None;
     ui.spacing_mut().item_spacing.x = TAB_GAP;
     let height = ui.spacing().interact_size.y + 2.0;
     let file_height = height - 4.0 * GROUP_INSET;
-    let max_width = (ui.available_width() / tabs.len() as f32 - TAB_GAP).clamp(80.0, 240.0);
+    let max_width = (width / tabs.len() as f32 - TAB_GAP).clamp(80.0, 240.0);
+    // The tab on the screen scrolls into view when it changes. A new tab can take more than
+    // one frame, as the strip knows its new width only after the frame that adds it.
+    let shown_id = egui::Id::unique("anydiff shown tab");
+    let reveal = ui.data(|d| d.get_temp::<usize>(shown_id)) != Some(active);
+    let reveal_tab = |ui: &Ui, response: &egui::Response| {
+        response.scroll_to_me(None);
+        let clip = ui.clip_rect();
+        let rect = response.rect;
+        if rect.width() >= clip.width() || clip.expand(0.5).contains_rect(rect) {
+            ui.data_mut(|d| d.insert_temp(shown_id, active));
+        } else {
+            ui.ctx().request_repaint();
+        }
+    };
     let visuals = ui.visuals().clone();
     let fill = |selected: bool, hovered: bool| {
         if selected {
@@ -2355,6 +2386,9 @@ fn tab_strip(ui: &mut Ui, tabs: &[StripTab], active: usize) -> Option<TabEvent> 
         );
         let head_rect = egui::Rect::from_min_size(rect.min, egui::vec2(head_width, height));
         let (response, close) = head.interact(ui, head_rect, index == active);
+        if reveal && index == active {
+            reveal_tab(ui, &response);
+        }
         let hovered = response.hovered() || close.hovered();
         ui.painter()
             .rect_filled(rect, 6.0, fill(index == active, hovered));
@@ -2375,6 +2409,9 @@ fn tab_strip(ui: &mut Ui, tabs: &[StripTab], active: usize) -> Option<TabEvent> 
                 left += width + GROUP_INSET;
                 let selected = file.index == active;
                 let (response, close) = file.interact(ui, file_rect, selected);
+                if reveal && selected {
+                    reveal_tab(ui, &response);
+                }
                 let hovered = response.hovered() || close.hovered();
                 if selected || hovered {
                     ui.painter()

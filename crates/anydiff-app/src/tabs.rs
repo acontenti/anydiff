@@ -361,6 +361,10 @@ impl App {
         });
         let strip = self.strip();
         let index = self.shown_in_strip(&strip);
+        let drawn: Vec<(String, TabTarget)> = strip
+            .iter()
+            .map(|tab| (tab.title.clone(), tab.target))
+            .collect();
         let tab = self.tab_mut();
         tab.strip = strip;
         tab.strip_index = index;
@@ -423,6 +427,15 @@ impl App {
             _ => {}
         }
         self.remove_closed_tabs(&ctx);
+        // Tabs that changed after the title bar was drawn are drawn again.
+        let strip = self.strip();
+        let now: Vec<(String, TabTarget)> = strip
+            .iter()
+            .map(|tab| (tab.title.clone(), tab.target))
+            .collect();
+        if now != drawn || self.shown_in_strip(&strip) != index {
+            ctx.request_repaint();
+        }
     }
 
     /// The tabs that can be opened again in the next session, one line each, and the line of
