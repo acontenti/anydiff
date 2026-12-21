@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anydiff_core::{DiffOptions, Locator};
 use egui::{Key, Modifiers, Ui};
 
-use crate::app::{ClosedTab, Loaded, Session, TabEvent};
+use crate::app::{ClosedTab, Loaded, Session, StripTab, TabEvent, TabTarget};
 use crate::commands::{Command, Context};
 use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
@@ -181,12 +181,56 @@ impl App {
         self.tab().zoom()
     }
 
-    /// The titles of the tabs, and the index of the one shown.
+    /// The titles of the tabs of the title bar, and the index of the one shown.
+    /// A folder comparison has a tab for the folders and one for each file open in a tab.
     pub fn tabs(&self) -> (Vec<String>, usize) {
-        (
-            self.tabs.iter().map(Session::tab_title).collect(),
-            self.active,
-        )
+        let strip = self.strip();
+        let shown = self.shown_in_strip(&strip);
+        (strip.into_iter().map(|tab| tab.title).collect(), shown)
+    }
+
+    /// The tabs of the title bar, with the groups of the folder comparisons.
+    fn strip(&self) -> Vec<StripTab> {
+        let mut groups = 0;
+        let mut strip = Vec::new();
+        for (index, tab) in self.tabs.iter().enumerate() {
+            let group = tab.is_group().then(|| {
+                groups += 1;
+                groups - 1
+            });
+            strip.extend(tab.strip_tabs(index, group));
+        }
+        strip
+    }
+
+    /// The tab of the title bar that is on the screen.
+    fn shown_target(&self) -> TabTarget {
+        TabTarget {
+            session: self.active,
+            file: self.tab().file_tab(),
+        }
+    }
+
+    /// The index in `strip` of the tab on the screen.
+    fn shown_in_strip(&self, strip: &[StripTab]) -> usize {
+        let shown = self.shown_target();
+        strip
+            .iter()
+            .position(|tab| tab.target == shown)
+            .unwrap_or(0)
+    }
+
+    /// The tab of the title bar after the one on the screen, or before it if not `forward`.
+    fn neighbour_tab(&self, forward: bool) -> TabTarget {
+        let strip = self.strip();
+        let count = strip.len();
+        let shown = self.shown_in_strip(&strip);
+        let next = if forward {
+            (shown + 1) % count
+        } else {
+            (shown + count - 1) % count
+        };
+        strip[next].target
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
@@ -225,6 +269,8 @@ impl App {
         let overlay = self.palette.is_some() || self.sheet;
         // A window that a merge tool waits for stays on its merge.
         let free = !self.tab().is_merge_tool();
+        let shown = self.shown_target();
+        let (next, previous) = (self.neighbour_tab(true), self.neighbour_tab(false));
         let keys = ctx.input_mut(|i| {
             if !free || overlay {
                 None
@@ -233,32 +279,20 @@ impl App {
             } else if i.consume_key(Modifiers::COMMAND, Key::T) {
                 Some(TabEvent::New)
             } else if i.consume_key(Modifiers::COMMAND, Key::W) {
-                Some(TabEvent::Close(self.active))
+                Some(TabEvent::Close(shown))
             } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab) {
-                let count = self.tabs.len();
-                Some(TabEvent::Select((self.active + count - 1) % count))
+                Some(TabEvent::Select(previous))
             } else if i.consume_key(Modifiers::COMMAND, Key::Tab) {
-                Some(TabEvent::Select((self.active + 1) % self.tabs.len()))
+                Some(TabEvent::Select(next))
             } else {
                 None
             }
         });
-        let titles: Vec<String> = self
-            .tabs
-            .iter()
-            .map(|tab| {
-                let title = tab.tab_title();
-                if tab.has_unsaved_edits() {
-                    format!("{title}  ●")
-                } else {
-                    title
-                }
-            })
-            .collect();
-        let active = self.active;
+        let strip = self.strip();
+        let index = self.shown_in_strip(&strip);
         let tab = self.tab_mut();
-        tab.strip = titles;
-        tab.strip_index = active;
+        tab.strip = strip;
+        tab.strip_index = index;
         tab.show(ui);
         let mut event = keys.or(tab.tab_event.take());
         command = command.or(tab.command.take());
@@ -302,12 +336,18 @@ impl App {
                     self.select(last, &ctx);
                 }
             }
-            Some(TabEvent::Select(index)) => self.select(index, &ctx),
-            Some(TabEvent::Close(index)) if index < self.tabs.len() => {
-                if index != self.active {
-                    self.select(index, &ctx);
+            Some(TabEvent::Select(target)) if target.session < self.tabs.len() => {
+                self.select(target.session, &ctx);
+                if self.tab().is_group() {
+                    self.tab_mut().select_file_tab(target.file, &ctx);
                 }
-                self.tab_mut().ask_to_close_tab();
+            }
+            Some(TabEvent::Close(target)) if target.session < self.tabs.len() => {
+                self.select(target.session, &ctx);
+                match target.file {
+                    Some(file) => self.tab_mut().close_file_tab(file, &ctx),
+                    None => self.tab_mut().ask_to_close_tab(),
+                }
             }
             _ => {}
         }
@@ -356,7 +396,7 @@ impl App {
     /// What is on the screen, for the commands that can run.
     fn context(&self) -> Context {
         Context {
-            tabs: self.tabs.len() > 1,
+            tabs: self.strip().len() > 1,
             closed_tabs: !self.closed.is_empty(),
             ..self.tab().context()
         }
@@ -365,7 +405,6 @@ impl App {
     /// Runs a command of the palette or of its keys. The commands of the tabs come back as
     /// events, which the tabs then handle.
     fn run_command(&mut self, command: Command, ctx: &egui::Context) -> Option<TabEvent> {
-        let count = self.tabs.len();
         match command {
             Command::Palette => {
                 self.sheet = false;
@@ -379,12 +418,10 @@ impl App {
                 self.sheet = !self.sheet;
             }
             Command::NewTab => return Some(TabEvent::New),
-            Command::CloseTab => return Some(TabEvent::Close(self.active)),
+            Command::CloseTab => return Some(TabEvent::Close(self.shown_target())),
             Command::ReopenTab => return Some(TabEvent::Reopen),
-            Command::NextTab => return Some(TabEvent::Select((self.active + 1) % count)),
-            Command::PreviousTab => {
-                return Some(TabEvent::Select((self.active + count - 1) % count));
-            }
+            Command::NextTab => return Some(TabEvent::Select(self.neighbour_tab(true))),
+            Command::PreviousTab => return Some(TabEvent::Select(self.neighbour_tab(false))),
             _ => self.tab_mut().run_command(command, ctx),
         }
         None

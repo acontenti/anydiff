@@ -174,9 +174,11 @@ fn folder_view_and_open_file() {
     assert!(harness.state().shows_file());
     save(&mut harness, "folder_open_file");
 
-    harness.key_press(egui::Key::Escape);
+    // Ctrl+W closes the tab of the file, and the folders show.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
     harness.run();
     assert!(!harness.state().shows_file());
+    assert_eq!(harness.state().tabs().0.len(), 1);
 }
 
 #[test]
@@ -292,7 +294,7 @@ fn edit_save_undo_and_find() {
 }
 
 #[test]
-fn unsaved_edits_ask_before_going_back() {
+fn unsaved_edits_ask_before_closing_a_file_tab() {
     use anydiff_core::{CompareOptions, Locator, Source, compare::compare};
     use egui::{Event, Key};
 
@@ -314,7 +316,7 @@ fn unsaved_edits_ask_before_going_back() {
         .wgpu()
         .build_ui_state(|ui, app: &mut App| app.show(ui), app);
     harness.run();
-    harness.state_mut().folder_view().unwrap().open_request = Some(0);
+    harness.state_mut().folder_view().unwrap().open_request = Some((0, false));
     harness.run();
     assert!(
         harness
@@ -329,7 +331,7 @@ fn unsaved_edits_ask_before_going_back() {
     harness.run();
     assert!(harness.state().has_unsaved_edits());
 
-    harness.key_press(Key::Escape);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, Key::W);
     harness.run();
     assert!(harness.state().shows_file());
     save(&mut harness, "unsaved_dialog");
@@ -1682,7 +1684,13 @@ fn closed_tabs_open_again() {
     open_from_start(&mut harness, &path("c.txt"), &path("d.txt"));
     harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
     harness.run();
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    // The cross of the tab of the folders closes their file too, after a question.
+    harness
+        .get_by_label(&format!("Close {}", pair_title("a", "b")))
+        .click();
+    harness.run();
+    assert_eq!(harness.state().tabs().0.len(), 2);
+    harness.get_by_label("Close all").click();
     harness.run();
     assert!(harness.state_mut().start_screen().is_some());
 
@@ -1690,19 +1698,19 @@ fn closed_tabs_open_again() {
     // with the file of the folders that was open.
     harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
     wait_until_loaded(&mut harness);
-    assert_eq!(harness.state().tabs().0.len(), 1);
+    assert_eq!(harness.state().tabs().0.len(), 2);
     assert!(shown_file(&mut harness).ends_with("two.txt"));
     assert!(harness.state_mut().folder_view().is_some());
     harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
     wait_until_loaded(&mut harness);
     let (titles, active) = harness.state().tabs();
-    assert_eq!(titles.len(), 2);
-    assert_eq!(active, 1);
-    assert_eq!(titles[1], pair_title("c.txt", "d.txt").as_str());
+    assert_eq!(titles.len(), 3);
+    assert_eq!(active, 2);
+    assert_eq!(titles[2], pair_title("c.txt", "d.txt").as_str());
     // Nothing more to open.
     harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
     harness.run();
-    assert_eq!(harness.state().tabs().0.len(), 2);
+    assert_eq!(harness.state().tabs().0.len(), 3);
 }
 
 #[test]
@@ -2027,10 +2035,10 @@ fn shortcuts_sheet_and_command_palette() {
     harness.run();
     assert!(harness.state().shows_file());
 
-    // A command of the folders: back, then collapse all folders.
+    // A command of the folders: show them, then collapse all folders.
     harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
     harness.run();
-    type_text(&mut harness, "back to");
+    type_text(&mut harness, "show the folders");
     harness.key_press(Key::Enter);
     harness.run();
     assert!(!harness.state().shows_file());
@@ -2078,9 +2086,10 @@ fn the_tabs_of_the_last_session_open_again() {
     let mut harness = start_harness(app, [1100.0, 360.0]);
     wait_until_loaded(&mut harness);
     assert_eq!(harness.state().session_text(), text);
+    // The tab of the folders and the tab of the file, after the tab of c.txt and d.txt.
     let (titles, active) = harness.state().tabs();
-    assert_eq!(titles.len(), 2);
-    assert_eq!(active, 1);
+    assert_eq!(titles.len(), 3);
+    assert_eq!(active, 2);
     assert!(shown_file(&mut harness).ends_with("two.txt"));
     assert!(harness.state_mut().folder_view().is_some());
 
@@ -2259,10 +2268,10 @@ fn escape_closes_a_menu_and_leaves_the_file_open() {
     harness.key_press(egui::Key::Escape);
     harness.run();
     assert!(harness.state().shows_file());
-    // Without a menu, Esc goes back to the folders.
+    // Without a menu, Esc leaves the file open too.
     harness.key_press(egui::Key::Escape);
     harness.run();
-    assert!(!harness.state().shows_file());
+    assert!(harness.state().shows_file());
 }
 
 #[test]
@@ -2416,4 +2425,161 @@ fn pair_title(left: &str, right: &str) -> String {
         "{left}  {}  {right}",
         egui_phosphor::regular::ARROWS_LEFT_RIGHT
     )
+}
+
+/// A harness with short frames, so that two clicks one frame apart are a double click.
+fn quick_harness(app: App, size: [f32; 2]) -> Harness<'static, App> {
+    let mut harness = Harness::builder()
+        .with_size(size)
+        .with_max_steps(64)
+        .with_step_dt(0.05)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
+    harness.run();
+    harness
+}
+
+/// Clicks twice at a point, one frame apart, as a double click.
+fn double_click(harness: &mut Harness<'_, App>, pos: egui::Pos2) {
+    harness.hover_at(pos);
+    harness.run();
+    for frame in 0..2 {
+        for pressed in [true, false] {
+            harness.event(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        if frame == 0 {
+            harness.step();
+        }
+    }
+    harness.run();
+}
+
+#[test]
+fn files_of_folders_open_in_tabs_of_a_group() {
+    use egui::{Key, Modifiers};
+    let (_repo, app) = folder_app();
+    let mut harness = quick_harness(app, [1100.0, 360.0]);
+    open_main_rs(&mut harness);
+    let main = "main.rs".to_string();
+    let moved = pair_title("old_name.rs", "new_name.rs");
+    assert_eq!(
+        harness.state().tabs(),
+        (vec!["anydiff".to_string(), main], 1)
+    );
+
+    // A click in the list of files opens the file in the tab on the screen.
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::TreeItem, "CHANGELOG.md")
+        .click();
+    harness.run();
+    let changelog = "CHANGELOG.md".to_string();
+    assert_eq!(
+        harness.state().tabs(),
+        (vec!["anydiff".to_string(), changelog.clone()], 1)
+    );
+
+    // A double click opens it in a new tab, and the tab keeps its file.
+    let row = harness
+        .get_by_label("src/parser/new_name.rs")
+        .rect()
+        .center();
+    double_click(&mut harness, row);
+    assert_eq!(
+        harness.state().tabs(),
+        (
+            vec!["anydiff".to_string(), changelog.clone(), moved.clone()],
+            2
+        )
+    );
+    save(&mut harness, "group_tabs");
+
+    // A file that a tab shows already is shown in its tab.
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::TreeItem, "CHANGELOG.md")
+        .click();
+    harness.run();
+    assert_eq!(harness.state().tabs().0.len(), 3);
+    assert_eq!(harness.state().tabs().1, 1);
+
+    // The first tab of the group shows the folders.
+    harness.get_by_label("anydiff").click();
+    harness.run();
+    assert!(!harness.state().shows_file());
+    assert_eq!(harness.state().tabs().1, 0);
+    save(&mut harness, "group_folders");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Tab);
+    harness.run();
+    assert!(shown_file(&mut harness).contains("CHANGELOG.md"));
+
+    // Ctrl+W closes the tab of the file, and the next tab shows.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    harness.run();
+    assert_eq!(
+        harness.state().tabs(),
+        (vec!["anydiff".to_string(), moved.clone()], 1)
+    );
+
+    // Closing the folders asks first, as their files close too.
+    harness.get_by_label("Close anydiff").click();
+    harness.run();
+    save(&mut harness, "group_close");
+    harness.get_by_label("Cancel").click();
+    harness.run();
+    assert_eq!(harness.state().tabs().0.len(), 2);
+}
+
+#[test]
+fn swapped_folders_open_their_files_again() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/one.txt", "1\n")
+        .write("a/two.txt", "2\n")
+        .write("b/one.txt", "one\n")
+        .write("b/two.txt", "two\n");
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = quick_harness(App::start(), [1100.0, 360.0]);
+    open_from_start(&mut harness, &path("a"), &path("b"));
+    for key in [egui::Key::ArrowDown, egui::Key::Enter] {
+        harness.key_press(key);
+        harness.run();
+    }
+    harness
+        .get_by_role_and_label(egui::accesskit::Role::TreeItem, "two.txt")
+        .click();
+    harness.run();
+    let row = harness
+        .get_by_role_and_label(egui::accesskit::Role::TreeItem, "one.txt")
+        .rect()
+        .center();
+    double_click(&mut harness, row);
+    let one = "one.txt".to_string();
+    let two = "two.txt".to_string();
+    assert_eq!(
+        harness.state().tabs(),
+        (vec![pair_title("a", "b"), two.clone(), one.clone()], 2)
+    );
+    // Swapping the folders, from their tab, opens the same files in the swapped folders.
+    harness.get_by_label(&pair_title("a", "b")).click();
+    harness.run();
+    assert!(!harness.state().shows_file());
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::P,
+    );
+    harness.run();
+    type_text(&mut harness, "swap");
+    harness.key_press(egui::Key::Enter);
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        harness.state().tabs(),
+        (vec![pair_title("b", "a"), two, one], 0)
+    );
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Tab);
+    harness.run();
+    let separator = std::path::MAIN_SEPARATOR;
+    assert!(shown_file(&mut harness).contains(&format!("a{separator}two.txt")));
 }

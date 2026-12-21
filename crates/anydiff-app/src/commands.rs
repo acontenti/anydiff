@@ -22,7 +22,7 @@ pub enum Command {
     FilesPanel,
     NextFile,
     PreviousFile,
-    BackToFolders,
+    ShowFolders,
     Refresh,
     FilterFiles,
     ExpandFolders,
@@ -100,7 +100,7 @@ impl Command {
         FilesPanel,
         NextFile,
         PreviousFile,
-        BackToFolders,
+        ShowFolders,
         Refresh,
         FilterFiles,
         ExpandFolders,
@@ -153,7 +153,7 @@ impl Command {
             FilesPanel => "Show or hide the list of files",
             NextFile => "Next file of the folders",
             PreviousFile => "Previous file of the folders",
-            BackToFolders => "Back to the folders",
+            ShowFolders => "Show the folders",
             Refresh => "Compare the folders again",
             FilterFiles => "Filter the files by name",
             ExpandFolders => "Expand all folders",
@@ -192,7 +192,7 @@ impl Command {
             Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme => "Window",
             NewTab | CloseTab | ReopenTab | NextTab | PreviousTab | RestoreTabs => "Tabs",
             SwapSides | ChangeLeft | ChangeRight | History => "Comparison",
-            FilesPanel | NextFile | PreviousFile | BackToFolders | Refresh | FilterFiles
+            FilesPanel | NextFile | PreviousFile | ShowFolders | Refresh | FilterFiles
             | ExpandFolders | CollapseFolders => "Folders",
             NextChange | PreviousChange | Find | FindNext | FindPrevious | GoToLine | Save
             | Undo | Redo | ApplyNonConflicting => "Text",
@@ -218,7 +218,6 @@ impl Command {
             FilesPanel => "Ctrl+B",
             NextFile => "Alt+Down",
             PreviousFile => "Alt+Up",
-            BackToFolders => "Esc",
             Refresh => "F5",
             FilterFiles => "Ctrl+F",
             NextChange => "F7",
@@ -247,7 +246,7 @@ impl Command {
             SwapSides => free && c.sides && !c.merge,
             ChangeLeft | ChangeRight => free && c.sides && !c.merge,
             History => free && c.history,
-            FilesPanel | NextFile | PreviousFile | BackToFolders => c.folders && c.file,
+            FilesPanel | NextFile | PreviousFile | ShowFolders => c.folders && c.file,
             Refresh | ExpandFolders | CollapseFolders => c.folders && !c.file,
             FilterFiles => c.folders && !c.file,
             NextChange | PreviousChange | Find | FindNext | FindPrevious | GoToLine | Save

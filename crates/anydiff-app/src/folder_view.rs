@@ -156,8 +156,8 @@ pub struct FolderView {
     expanded: HashSet<usize>,
     rows: Vec<Row>,
     selected: Option<usize>,
-    /// A pair the user asked to open. The app takes it.
-    pub open_request: Option<usize>,
+    /// A pair the user asked to open, and whether to open it in a new tab. The app takes it.
+    pub open_request: Option<(usize, bool)>,
     /// An equal folder the user asked to expand. The app lists its files and calls `expand_equal_folder`.
     pub expand_request: Option<usize>,
     /// A side to change, 0 for the left and 1 for the right, and whether to open the chooser
@@ -330,6 +330,16 @@ impl FolderView {
     pub fn set_roots(&mut self, roots: [Option<&std::path::Path>; 2]) {
         self.on_disk = roots.map(|root| root.is_some());
         self.roots = roots.map(|root| root.map(std::path::Path::to_path_buf));
+    }
+
+    /// The pair with a file at `path` on the left or on the right.
+    pub fn pair_with_path(&self, path: &str) -> Option<usize> {
+        self.comparison.pairs.iter().position(|pair| {
+            [&pair.left, &pair.right]
+                .into_iter()
+                .flatten()
+                .any(|entry| entry.path == path)
+        })
     }
 
     /// The pair whose file is open over the view, wherever its row is now.
@@ -575,7 +585,7 @@ impl FolderView {
                     if response.double_clicked()
                         && let Row::Pair { index, .. } = row
                     {
-                        open = Some(*index);
+                        open = Some((*index, true));
                     }
                     if let Row::Pair { index, .. } = row {
                         let pair = &self.comparison.pairs[*index];
@@ -1211,9 +1221,14 @@ impl FolderView {
                         Row::EqualFolder { index, .. } => expand = Some(*index),
                         Row::Pair { index, .. } => {
                             select = Some(row_index);
-                            open = Some(*index);
+                            open = Some((*index, false));
                         }
                     }
+                }
+                if response.double_clicked()
+                    && let Row::Pair { index, .. } = row
+                {
+                    open = Some((*index, true));
                 }
                 if let Row::Pair { index, .. } = row {
                     let pair = &self.comparison.pairs[*index];
@@ -1383,7 +1398,7 @@ impl FolderView {
             return;
         };
         match &self.rows[selected] {
-            Row::Pair { index, .. } if enter => self.open_request = Some(*index),
+            Row::Pair { index, .. } if enter => self.open_request = Some((*index, true)),
             Row::EqualFolder { index, .. } if right || enter => self.expand_request = Some(*index),
             Row::Folder { path, .. } if left || right || enter => {
                 let path = path.clone();

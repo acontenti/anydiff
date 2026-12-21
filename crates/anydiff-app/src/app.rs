@@ -53,6 +53,16 @@ struct Folders {
     right: Source,
 }
 
+/// A file of a folder comparison in a tab of its group.
+struct FileTab {
+    /// The view, or None for the tab on the screen, whose view is in the screen.
+    view: Option<Box<FileView>>,
+    /// The path of the pair of the folders. None for a file that is not a pair, as from the history.
+    path: Option<String>,
+    sides: Option<[Locator; 2]>,
+    texts: Texts,
+}
+
 enum Screen {
     /// Choose what to compare.
     Start(StartScreen),
@@ -98,10 +108,11 @@ struct Load {
 /// An action that waits for an answer about unsaved edits.
 #[derive(Debug, Clone)]
 enum Pending {
-    Back,
     Close,
     /// Close this tab.
     CloseTab,
+    /// Close the tab of the file on the screen, in the group of a folder comparison.
+    CloseFileTab,
     Open(Request),
     /// Open a pair of the folder view. With a step, it was the next file, or the previous one
     /// if false: the panel of files shows it, and the file view goes to its first or last change.
@@ -111,9 +122,14 @@ enum Pending {
 /// What a closed tab showed, to open it again.
 pub(crate) struct ClosedTab {
     request: Request,
-    /// The file of the folders that was open, by its path in the folders.
-    file: Option<String>,
+    /// The files of the folders that were open in tabs, by their paths in the folders.
+    files: Vec<String>,
+    /// The file of `files` that was on the screen, if a file was.
+    shown: Option<usize>,
 }
+
+/// Separates the paths of the files of a closed tab in its line.
+const PATH_SEPARATOR: char = '\u{1f}';
 
 impl ClosedTab {
     /// The tab as one line, for the next session: the file of the folders, or nothing, a mark
@@ -124,8 +140,27 @@ impl ClosedTab {
         if request.output.is_some() || request.texts.iter().any(Option::is_some) {
             return None;
         }
+        // The file on the screen, then every file. One file on the screen is its path alone.
+        let shown = self
+            .shown
+            .and_then(|i| self.files.get(i))
+            .cloned()
+            .unwrap_or_default();
+        let files = if self.files.len() == 1 && self.shown == Some(0) {
+            shown
+        } else if self.files.is_empty() {
+            String::new()
+        } else {
+            std::iter::once(shown)
+                .chain(self.files.iter().cloned())
+                .collect::<Vec<_>>()
+                .join(&PATH_SEPARATOR.to_string())
+        };
+        if self.files.iter().any(|f| f.contains(PATH_SEPARATOR)) {
+            return None;
+        }
         let mut fields = vec![
-            self.file.clone().unwrap_or_default(),
+            files,
             if request.missing_ok { "missing" } else { "" }.to_string(),
         ];
         // Absolute paths, so that the next session finds them from any folder.
@@ -141,7 +176,13 @@ impl ClosedTab {
     /// Reads a line of `to_line`.
     pub(crate) fn from_line(line: &str) -> Option<ClosedTab> {
         let mut fields = line.split('\t');
-        let file = fields.next()?;
+        let mut paths = fields.next()?.split(PATH_SEPARATOR);
+        let shown = paths.next().unwrap_or_default();
+        let mut files: Vec<String> = paths.map(str::to_string).collect();
+        if files.is_empty() && !shown.is_empty() {
+            files.push(shown.to_string());
+        }
+        let shown = files.iter().position(|f| !shown.is_empty() && f == shown);
         let missing_ok = fields.next()? == "missing";
         let sides: Vec<Locator> = fields.map(Locator::parse).collect();
         if !(2..=3).contains(&sides.len()) {
@@ -157,7 +198,8 @@ impl ClosedTab {
                 texts: Texts::default(),
                 refresh: false,
             },
-            file: (!file.is_empty()).then(|| file.to_string()),
+            files,
+            shown,
         })
     }
 }
@@ -191,8 +233,9 @@ pub struct Session {
     pub(crate) closing: bool,
     /// The user chose to close this tab. The tabs remove it.
     pub(crate) close_tab: bool,
-    /// Titles of the tabs and the index of this one, set by the tabs before each frame.
-    pub(crate) strip: Vec<String>,
+    /// The tabs of the title bar and the index of the one on the screen, set by the tabs
+    /// before each frame.
+    pub(crate) strip: Vec<StripTab>,
     pub(crate) strip_index: usize,
     /// What a click on the tabs of the title bar asks for. The tabs take it.
     pub(crate) tab_event: Option<TabEvent>,
@@ -233,8 +276,18 @@ pub struct Session {
     zoom: f32,
     /// The request of the comparison on the screen, without the files opened over folders.
     shown_request: Option<Request>,
-    /// The path of a file to open once the folders of the comparison that loads are on the screen.
-    open_after_load: Option<String>,
+    /// The files to open in tabs once the folders of the comparison that loads are on the screen,
+    /// by their paths, and the one to show.
+    open_after_load: Option<(Vec<String>, Option<usize>)>,
+    /// The files of the folder comparison open in tabs, in their order.
+    file_tabs: Vec<FileTab>,
+    /// The tab of `file_tabs` on the screen. None while the folders are on the screen.
+    file_tab: Option<usize>,
+    /// What a click in the list of files replaced in the tab on the screen, and when.
+    /// A double click puts it back and opens the file in a new tab.
+    replaced: Option<(f64, FileTab)>,
+    /// Ask to confirm closing the folder comparison with its file tabs.
+    confirm_close: bool,
     /// Show the list of files of the folder comparison at the left of a file, and its width.
     files_panel: bool,
     files_panel_width: f32,
@@ -275,6 +328,10 @@ impl Session {
             zoom: 1.0,
             shown_request: None,
             open_after_load: None,
+            file_tabs: Vec::new(),
+            file_tab: None,
+            replaced: None,
+            confirm_close: false,
             files_panel: true,
             files_panel_width: crate::settings::FILES_PANEL_WIDTH,
         }
@@ -439,8 +496,18 @@ impl Session {
         self.message.as_deref()
     }
 
-    /// True if the file view has edits that are not saved.
+    /// True if a file view of the tab, on the screen or in a file tab, has edits that are
+    /// not saved.
     pub fn has_unsaved_edits(&self) -> bool {
+        self.shown_is_dirty()
+            || self
+                .file_tabs
+                .iter()
+                .any(|tab| tab.view.as_ref().is_some_and(|view| view.is_dirty()))
+    }
+
+    /// True if the file view on the screen has edits that are not saved.
+    fn shown_is_dirty(&self) -> bool {
         matches!(&self.screen, Screen::Ready { file: Some(view), .. } if view.is_dirty())
     }
 
@@ -450,8 +517,14 @@ impl Session {
     }
 
     /// Opens a comparison, after asking about unsaved edits that it would close.
+    /// Files over the folders replace only the file on the screen.
     fn request(&mut self, request: Request, ctx: &egui::Context) {
-        if self.has_unsaved_edits() {
+        let dirty = if request.over_folders {
+            self.shown_is_dirty()
+        } else {
+            self.has_unsaved_edits()
+        };
+        if dirty {
             self.pending = Some(Pending::Open(request));
         } else {
             self.open(request, ctx);
@@ -524,6 +597,13 @@ impl Session {
                 view.adopt_state(&folders.view);
                 view.writable = [on_disk(&left), on_disk(&right)];
                 view.set_roots([left.disk_path(), right.disk_path()]);
+                let shown = self
+                    .file_tab
+                    .and_then(|i| self.file_tabs[i].path.as_deref())
+                    .and_then(|path| view.pair_with_path(path));
+                if let Some(index) = shown {
+                    view.select_pair(index, false);
+                }
                 **folders = Folders { view, left, right };
             }
             return;
@@ -543,18 +623,41 @@ impl Session {
             }
             _ => None,
         };
+        // Folders that replace folders open again the files of their tabs.
+        let reopen = (!over_folders && matches!(loaded, Loaded::Folders(_)))
+            .then(|| self.group_files())
+            .filter(|(files, _)| !files.is_empty());
         if over_folders {
             if let Loaded::Files(left, right) = loaded {
                 let view = self.file_view_for(left, right);
+                if self.file_tab.is_none() {
+                    self.file_tabs.push(FileTab {
+                        view: None,
+                        path: None,
+                        sides: None,
+                        texts: Texts::default(),
+                    });
+                    self.file_tab = Some(self.file_tabs.len() - 1);
+                }
+                if let Some(tab) = self.file_tab {
+                    // A file of the history is no pair of the folders.
+                    self.file_tabs[tab].path = None;
+                }
+                self.replaced = None;
                 if let Screen::Ready { file, folders } = &mut self.screen {
                     *file = Some(Box::new(view));
-                    // A file of the history is no pair of the folders.
                     if let Some(folders) = folders {
                         folders.view.forget_opened();
                     }
                 }
             }
         } else {
+            self.file_tabs.clear();
+            self.file_tab = None;
+            self.replaced = None;
+            if reopen.is_some() && self.open_after_load.is_none() {
+                self.open_after_load = reopen;
+            }
             self.shown_request = Some(request.clone());
             self.screen = screen_for(loaded, self.options, self.mode, self.collapse, self.display);
             if request.remember && request.texts.iter().all(Option::is_none) {
@@ -570,20 +673,46 @@ impl Session {
             Texts::default()
         };
         self.file_sides = file_sides;
-        if let Some(path) = self.open_after_load.take()
-            && let Screen::Ready {
-                folders: Some(folders),
-                file: None,
-            } = &self.screen
-            && let Some(index) = folders
-                .view
-                .comparison
-                .pairs
-                .iter()
-                .position(|pair| pair.path() == path)
-        {
-            self.open_pair_at(index, Some(true), ctx);
+        if let Some((files, shown)) = self.open_after_load.take() {
+            self.open_files(&files, shown, ctx);
         }
+    }
+
+    /// Opens files of the folders on the screen in tabs, by their paths, and shows the file
+    /// `shown` of them, or the folders. Files that the folders do not have are left out.
+    fn open_files(&mut self, files: &[String], shown: Option<usize>, ctx: &egui::Context) {
+        let mut shown_tab = None;
+        for (i, path) in files.iter().enumerate() {
+            let Screen::Ready {
+                folders: Some(folders),
+                ..
+            } = &self.screen
+            else {
+                return;
+            };
+            if let Some(index) = folders.view.pair_with_path(path) {
+                self.open_pair_at(index, Some(true), true, ctx);
+                if shown == Some(i) {
+                    shown_tab = self.file_tab;
+                }
+            }
+        }
+        self.select_file_tab(shown_tab, ctx);
+    }
+
+    /// The paths of the files of the folders open in tabs, and the one on the screen.
+    fn group_files(&self) -> (Vec<String>, Option<usize>) {
+        let mut files = Vec::new();
+        let mut shown = None;
+        for (i, tab) in self.file_tabs.iter().enumerate() {
+            if let Some(path) = &tab.path {
+                if self.file_tab == Some(i) {
+                    shown = Some(files.len());
+                }
+                files.push(path.clone());
+            }
+        }
+        (files, shown)
     }
 
     fn file_view_for(&self, left: FileInput, right: FileInput) -> FileView {
@@ -675,12 +804,6 @@ impl Session {
 
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        // Esc closes a menu or a dialog that is open, and only that: not also the file.
-        let overlay = egui::Popup::is_any_open(&ctx)
-            || self.folder_action.is_some()
-            || self.change.is_some()
-            || self.dropped.is_some()
-            || self.pending.is_some();
         if let Some(load) = &self.loading
             && let Ok(result) = load.receiver.try_recv()
         {
@@ -708,7 +831,6 @@ impl Session {
         let action = self.title_bar(ui);
         match action {
             TitleAction::None => {}
-            TitleAction::Back => self.back(),
             TitleAction::Start => self.tab_event = Some(TabEvent::New),
             TitleAction::Tab(event) => self.tab_event = Some(event),
             TitleAction::Command(command) => self.command = Some(command),
@@ -742,7 +864,6 @@ impl Session {
         }
         let mut open = None;
         let mut change = None;
-        let mut go_back = false;
         let mut step_file = None;
         let mut refresh = false;
         let loading = self.loading.is_some();
@@ -767,17 +888,9 @@ impl Session {
                         ui.colored_label(ui.visuals().error_fg_color, text.as_str());
                     }
                     if let Some(view) = file {
-                        if folders.is_some()
-                            && !overlay
-                            && !view.uses_escape()
-                            && ui.input(|i| i.key_pressed(Key::Escape))
-                        {
-                            go_back = true;
-                        } else {
-                            view.show(ui);
-                            change = view.change_request.take();
-                            step_file = view.step_past_end.take().filter(|_| folders.is_some());
-                        }
+                        view.show(ui);
+                        change = view.change_request.take();
+                        step_file = view.step_past_end.take().filter(|_| folders.is_some());
                         return;
                     }
                     if let Some(folders) = folders {
@@ -808,9 +921,6 @@ impl Session {
         if let Some((side, pick)) = change {
             self.open_change_dialog(side, pick);
         }
-        if go_back {
-            self.back();
-        }
         if let Some(forward) = step_file {
             self.step_file(forward, &ctx);
         }
@@ -835,6 +945,7 @@ impl Session {
         }
         self.change_side_dialog(&ctx);
         self.dropped_file_dialog(&ctx);
+        self.confirm_close_dialog(&ctx);
         self.ask_about_unsaved_edits(&ctx);
         self.paint_drop_hint(ui, window);
         window::resize_edges(ui, window);
@@ -960,11 +1071,16 @@ impl Session {
                 Err(error) => self.message = Some(error),
             }
         }
-        if let Some(index) = folders.view.open_request.take() {
-            if file.as_ref().is_some_and(|view| view.is_dirty()) {
-                self.pending = Some(Pending::OpenPair(index, None));
+        let open = folders.view.open_request.take();
+        let shown_dirty = file.as_ref().is_some_and(|view| view.is_dirty());
+        if let Some((index, new_tab)) = open {
+            if new_tab {
+                self.put_back_replaced(index, ctx);
+            }
+            if new_tab || self.file_tab_of(index).is_some() || !shown_dirty {
+                self.open_pair_at(index, None, new_tab, ctx);
             } else {
-                self.open_pair_at(index, None, ctx);
+                self.pending = Some(Pending::OpenPair(index, None));
             }
         }
         (change, refresh)
@@ -985,42 +1101,275 @@ impl Session {
         else {
             return;
         };
-        if view.is_dirty() {
+        if view.is_dirty() && self.file_tab_of(index).is_none() {
             self.pending = Some(Pending::OpenPair(index, Some(forward)));
         } else {
-            self.open_pair_at(index, Some(forward), ctx);
+            self.open_pair_at(index, Some(forward), false, ctx);
         }
     }
 
-    /// Opens a pair of the folder view over it. With a step, as for [`Pending::OpenPair`],
-    /// the panel of files scrolls to it and the view goes to its first or last change.
-    fn open_pair_at(&mut self, index: usize, step: Option<bool>, ctx: &egui::Context) {
+    /// Opens a pair of the folder view in the tab of the file on the screen, or in a new tab
+    /// after it with `new_tab`, or without a file on the screen. A pair that a tab shows
+    /// already is shown in its tab. With a step, as for [`Pending::OpenPair`], the panel of
+    /// files scrolls to it and the view goes to its first or last change.
+    fn open_pair_at(
+        &mut self,
+        index: usize,
+        step: Option<bool>,
+        new_tab: bool,
+        ctx: &egui::Context,
+    ) {
+        if let Some(tab) = self.file_tab_of(index) {
+            self.select_file_tab(Some(tab), ctx);
+            if let (
+                Some(forward),
+                Screen::Ready {
+                    file: Some(view), ..
+                },
+            ) = (step, &mut self.screen)
+            {
+                view.go_to_end_change(forward);
+            }
+            return;
+        }
         let Screen::Ready {
             folders: Some(folders),
-            file,
-        } = &mut self.screen
+            ..
+        } = &self.screen
         else {
             return;
         };
-        match open_pair(folders, index, self.options) {
-            Ok((mut view, sides)) => {
-                view.mode = self.mode;
-                view.set_collapse(self.collapse);
-                view.set_display(self.display);
-                if let Some(forward) = step {
-                    view.go_to_end_change(forward);
-                }
-                *file = Some(Box::new(view));
-                folders.view.select_pair(index, step.is_some());
-                // The history of a file follows the file; that of the folders stays.
-                if self.history.as_ref().is_some_and(|panel| !panel.folder) {
-                    self.history = Some(HistoryPanel::load(sides[1].clone(), false, ctx));
-                }
-                self.file_sides = Some(sides);
-                self.file_texts = Texts::default();
-                self.message = None;
+        let path = folders.view.comparison.pairs[index].path().to_string();
+        let (mut view, sides) = match open_pair(folders, index, self.options) {
+            Ok(opened) => opened,
+            Err(error) => {
+                self.message = Some(error);
+                return;
             }
-            Err(error) => self.message = Some(error),
+        };
+        view.mode = self.mode;
+        view.set_collapse(self.collapse);
+        view.set_display(self.display);
+        if let Some(forward) = step {
+            view.go_to_end_change(forward);
+        }
+        let now = ctx.input(|i| i.time);
+        match self.file_tab {
+            Some(tab) if !new_tab => {
+                let old = self.take_shown_file(tab);
+                // A double click can put back what the click replaced, unless it had edits.
+                self.replaced = old
+                    .view
+                    .as_ref()
+                    .is_some_and(|view| !view.is_dirty())
+                    .then_some((now, old));
+                self.file_tabs[tab].path = Some(path);
+            }
+            shown => {
+                self.park();
+                let at = shown.map_or(self.file_tabs.len(), |tab| tab + 1);
+                self.file_tabs.insert(
+                    at,
+                    FileTab {
+                        view: None,
+                        path: Some(path),
+                        sides: None,
+                        texts: Texts::default(),
+                    },
+                );
+                self.file_tab = Some(at);
+                self.replaced = None;
+            }
+        }
+        if let Screen::Ready {
+            folders: Some(folders),
+            file,
+        } = &mut self.screen
+        {
+            *file = Some(Box::new(view));
+            folders.view.select_pair(index, step.is_some());
+        }
+        self.file_sides = Some(sides);
+        self.file_texts = Texts::default();
+        self.message = None;
+        self.follow_history(ctx);
+    }
+
+    /// The file tab that shows a pair of the folders.
+    fn file_tab_of(&self, index: usize) -> Option<usize> {
+        let Screen::Ready {
+            folders: Some(folders),
+            ..
+        } = &self.screen
+        else {
+            return None;
+        };
+        let path = folders.view.comparison.pairs.get(index)?.path();
+        self.file_tabs
+            .iter()
+            .position(|tab| tab.path.as_deref() == Some(path))
+    }
+
+    /// Takes the file on the screen out of the screen, for the file tab `tab` that shows it.
+    fn take_shown_file(&mut self, tab: usize) -> FileTab {
+        let view = match &mut self.screen {
+            Screen::Ready { file, .. } => file.take(),
+            Screen::Start(_) => None,
+        };
+        FileTab {
+            view,
+            path: self.file_tabs[tab].path.clone(),
+            sides: self.file_sides.take(),
+            texts: std::mem::take(&mut self.file_texts),
+        }
+    }
+
+    /// Keeps the file on the screen in its tab, and shows the folders.
+    fn park(&mut self) {
+        if let Some(tab) = self.file_tab.take() {
+            self.file_tabs[tab] = self.take_shown_file(tab);
+        }
+        if let Screen::Ready {
+            folders: Some(folders),
+            ..
+        } = &mut self.screen
+        {
+            folders.view.forget_opened();
+        }
+    }
+
+    /// Shows a file tab of the group, or the folders for None.
+    pub(crate) fn select_file_tab(&mut self, tab: Option<usize>, ctx: &egui::Context) {
+        if tab == self.file_tab || tab.is_some_and(|tab| tab >= self.file_tabs.len()) {
+            return;
+        }
+        self.park();
+        self.replaced = None;
+        if let Some(tab) = tab {
+            let FileTab {
+                view,
+                path,
+                sides,
+                texts,
+            } = &mut self.file_tabs[tab];
+            if let Screen::Ready {
+                folders: Some(folders),
+                file,
+            } = &mut self.screen
+            {
+                *file = view.take();
+                if let Some(index) = path.as_deref().and_then(|p| folders.view.pair_with_path(p)) {
+                    folders.view.select_pair(index, true);
+                }
+            }
+            self.file_sides = sides.take();
+            self.file_texts = std::mem::take(texts);
+            self.file_tab = Some(tab);
+        }
+        self.follow_history(ctx);
+    }
+
+    /// The file tab on the screen, in the group of a folder comparison.
+    pub(crate) fn file_tab(&self) -> Option<usize> {
+        self.file_tab
+    }
+
+    /// True if the tab is a folder comparison, which has a group of tabs in the title bar.
+    pub(crate) fn is_group(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Ready {
+                folders: Some(_),
+                ..
+            }
+        )
+    }
+
+    /// After a click replaced the file on the screen with the pair `index`, and the double
+    /// click of that click opens the pair in a new tab, the replaced file comes back.
+    fn put_back_replaced(&mut self, index: usize, ctx: &egui::Context) {
+        let delay = ctx.options(|o| o.input_options.max_double_click_delay);
+        let now = ctx.input(|i| i.time);
+        let Some((time, old)) = self.replaced.take() else {
+            return;
+        };
+        let Some(tab) = self
+            .file_tab
+            .filter(|&tab| self.file_tab_of(index) == Some(tab))
+        else {
+            return;
+        };
+        if now - time > delay {
+            return;
+        }
+        let FileTab {
+            view,
+            path,
+            sides,
+            texts,
+        } = old;
+        if let Screen::Ready {
+            folders: Some(folders),
+            file,
+        } = &mut self.screen
+        {
+            *file = view;
+            match path.as_deref().and_then(|p| folders.view.pair_with_path(p)) {
+                Some(index) => folders.view.select_pair(index, false),
+                None => folders.view.forget_opened(),
+            }
+        }
+        self.file_tabs[tab].path = path;
+        self.file_sides = sides;
+        self.file_texts = texts;
+    }
+
+    /// Closes a file tab of the group, after asking about its unsaved edits.
+    pub(crate) fn close_file_tab(&mut self, tab: usize, ctx: &egui::Context) {
+        if tab >= self.file_tabs.len() {
+            return;
+        }
+        let dirty = if self.file_tab == Some(tab) {
+            self.shown_is_dirty()
+        } else {
+            self.file_tabs[tab]
+                .view
+                .as_ref()
+                .is_some_and(|view| view.is_dirty())
+        };
+        if dirty {
+            self.select_file_tab(Some(tab), ctx);
+            self.pending = Some(Pending::CloseFileTab);
+        } else {
+            self.remove_file_tab(tab, ctx);
+        }
+    }
+
+    /// Removes a file tab. If it was on the screen, the next tab shows, or the one before it,
+    /// or the folders.
+    fn remove_file_tab(&mut self, tab: usize, ctx: &egui::Context) {
+        let shown = self.file_tab;
+        if shown == Some(tab) {
+            self.park();
+        }
+        self.file_tabs.remove(tab);
+        self.replaced = None;
+        match shown {
+            Some(shown) if shown == tab => {
+                let next = (!self.file_tabs.is_empty()).then(|| tab.min(self.file_tabs.len() - 1));
+                self.select_file_tab(next, ctx);
+            }
+            Some(shown) if shown > tab => self.file_tab = Some(shown - 1),
+            _ => {}
+        }
+    }
+
+    /// A history of a file follows the file on the screen. That of the folders stays.
+    fn follow_history(&mut self, ctx: &egui::Context) {
+        if self.history.as_ref().is_some_and(|panel| !panel.folder)
+            && let Some([_, right]) = &self.file_sides
+        {
+            self.history = Some(HistoryPanel::load(right.clone(), false, ctx));
         }
     }
 
@@ -1068,35 +1417,59 @@ impl Session {
     }
 
     /// The title of the tab: the file or folder names of the comparison.
+    /// For a folder comparison, the names of the folders.
     pub(crate) fn tab_title(&self) -> String {
-        let name = |locator: &Locator| {
-            locator
-                .path
-                .file_name()
-                .map_or_else(|| locator.to_string(), |n| n.to_string_lossy().into_owned())
-        };
-        let pair = |left: &Locator, right: &Locator| {
-            let (left, right) = (name(left), name(right));
-            if left == right {
-                left
-            } else {
-                format!(
-                    "{left}  {}  {right}",
-                    egui_phosphor::regular::ARROWS_LEFT_RIGHT
-                )
-            }
-        };
-        match (
-            &self.screen,
-            self.file_sides.as_ref(),
-            self.sides.as_slice(),
-        ) {
+        let file_sides = self.file_sides.as_ref().filter(|_| !self.is_group());
+        match (&self.screen, file_sides, self.sides.as_slice()) {
             (Screen::Start(_), ..) => "New comparison".to_string(),
-            (_, Some([left, right]), _) => pair(left, right),
-            (_, None, [_, base, _]) => format!("Merge {}", name(base)),
-            (_, None, [left, right]) => pair(left, right),
+            (_, Some([left, right]), _) => pair_title(left, right),
+            (_, None, [_, base, _]) => format!("Merge {}", side_name(base)),
+            (_, None, [left, right]) => pair_title(left, right),
             _ => "anydiff".to_string(),
         }
+    }
+
+    /// The tabs of this tab in the title bar: one, or the folders and their files for a
+    /// folder comparison. `session` is the index of this tab, and `group` that of its group.
+    pub(crate) fn strip_tabs(&self, session: usize, group: Option<usize>) -> Vec<StripTab> {
+        let mut tabs = vec![StripTab {
+            title: self.tab_title(),
+            dirty: !self.is_group() && self.has_unsaved_edits(),
+            target: TabTarget {
+                session,
+                file: None,
+            },
+            group,
+        }];
+        if !self.is_group() {
+            return tabs;
+        }
+        for (index, tab) in self.file_tabs.iter().enumerate() {
+            let shown = self.file_tab == Some(index);
+            let (view, sides) = if shown {
+                let view = match &self.screen {
+                    Screen::Ready { file, .. } => file.as_deref(),
+                    Screen::Start(_) => None,
+                };
+                (view, self.file_sides.as_ref())
+            } else {
+                (tab.view.as_deref(), tab.sides.as_ref())
+            };
+            tabs.push(StripTab {
+                title: match (sides, view) {
+                    (Some([left, right]), _) => pair_title(left, right),
+                    (None, Some(view)) => view.title(),
+                    (None, None) => "File".to_string(),
+                },
+                dirty: view.is_some_and(FileView::is_dirty),
+                target: TabTarget {
+                    session,
+                    file: Some(index),
+                },
+                group,
+            });
+        }
+        tabs
     }
 
     /// A new tab with the start screen, with the preferences of this one,
@@ -1127,23 +1500,20 @@ impl Session {
             .as_ref()
             .filter(|load| !load.request.over_folders && !load.request.refresh);
         if let Some(load) = loading {
+            let (files, shown) = self.open_after_load.clone().unwrap_or_default();
             return Some(ClosedTab {
                 request: load.request.clone(),
-                file: self.open_after_load.clone(),
+                files,
+                shown,
             });
         }
         let request = self.shown_request.clone()?;
-        let file = match &self.screen {
-            Screen::Ready {
-                folders: Some(folders),
-                file: Some(_),
-            } => folders
-                .view
-                .opened_pair()
-                .map(|index| folders.view.comparison.pairs[index].path().to_string()),
-            _ => None,
-        };
-        Some(ClosedTab { request, file })
+        let (files, shown) = self.group_files();
+        Some(ClosedTab {
+            request,
+            files,
+            shown,
+        })
     }
 
     /// A new tab that opens again what a closed tab showed.
@@ -1156,7 +1526,7 @@ impl Session {
             .map(ToString::to_string)
             .collect();
         tab.screen = Screen::Start(StartScreen::with_sides(&sides));
-        tab.open_after_load = closed.file;
+        tab.open_after_load = Some((closed.files, closed.shown));
         let request = Request {
             remember: false,
             ..closed.request
@@ -1165,9 +1535,12 @@ impl Session {
         tab
     }
 
-    /// Asks to close this tab, after the question about unsaved edits.
+    /// Asks to close this tab, after the question about unsaved edits. A folder comparison
+    /// with files open in tabs asks first to close them all.
     pub(crate) fn ask_to_close_tab(&mut self) {
-        if self.has_unsaved_edits() {
+        if !self.file_tabs.is_empty() {
+            self.confirm_close = true;
+        } else if self.has_unsaved_edits() {
             self.pending = Some(Pending::CloseTab);
         } else {
             self.close_tab = true;
@@ -1348,8 +1721,8 @@ impl Session {
             History => self.toggle_history(ctx),
             FilesPanel => self.files_panel = !self.files_panel,
             NextFile => self.step_file(true, ctx),
+            ShowFolders => self.select_file_tab(None, ctx),
             PreviousFile => self.step_file(false, ctx),
-            BackToFolders => self.back(),
             RestoreTabs => self.restore_tabs.set(!self.restore_tabs.get()),
             _ => match &mut self.screen {
                 Screen::Ready {
@@ -1367,20 +1740,6 @@ impl Session {
     /// The zoom of the text: 1 is the normal size.
     pub fn zoom(&self) -> f32 {
         self.zoom
-    }
-
-    /// Leaves the file comparison for the folder comparison under it.
-    fn back(&mut self) {
-        if self.has_unsaved_edits() {
-            self.pending = Some(Pending::Back);
-        } else if let Screen::Ready {
-            folders: Some(_),
-            file,
-        } = &mut self.screen
-        {
-            *file = None;
-            self.file_sides = None;
-        }
     }
 
     /// Opens the sides that the start screen gives.
@@ -1694,21 +2053,9 @@ impl Session {
                         }
                         let title = match &self.screen {
                             Screen::Ready {
-                                folders: Some(folders),
+                                folders: Some(_),
                                 file: Some(view),
-                            } => {
-                                if ui
-                                    .button(format!("{}  Folders", icon::ARROW_LEFT))
-                                    .on_hover_text(format!(
-                                        "Back to the folder comparison (Esc)\n{}",
-                                        folders.view.title()
-                                    ))
-                                    .clicked()
-                                {
-                                    action = TitleAction::Back;
-                                }
-                                egui::RichText::new(view.title()).strong()
-                            }
+                            } => egui::RichText::new(view.title()).strong(),
                             Screen::Ready {
                                 folders: Some(folders),
                                 file: None,
@@ -1733,26 +2080,72 @@ impl Session {
         action
     }
 
+    /// Asks to confirm closing a folder comparison that has files open in tabs.
+    fn confirm_close_dialog(&mut self, ctx: &egui::Context) {
+        if !self.confirm_close {
+            return;
+        }
+        let count = self.file_tabs.len();
+        let (mut close, mut cancel) = (false, false);
+        let modal =
+            egui::Modal::new(egui::Id::unique("anydiff close group dialog")).show(ctx, |ui| {
+                ui.strong("Close the folder comparison?");
+                ui.label(if count == 1 {
+                    "Its file open in a tab closes too.".to_string()
+                } else {
+                    format!("Its {count} files open in tabs close too.")
+                });
+                ui.horizontal(|ui| {
+                    close = ui.button("Close all").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        if close {
+            self.confirm_close = false;
+            if self.has_unsaved_edits() {
+                self.pending = Some(Pending::CloseTab);
+            } else {
+                self.close_tab = true;
+            }
+        } else if cancel || modal.should_close() {
+            self.confirm_close = false;
+        }
+    }
+
     fn ask_about_unsaved_edits(&mut self, ctx: &egui::Context) {
         let Some(pending) = self.pending.clone() else {
             return;
         };
-        let Screen::Ready {
-            file: Some(view), ..
-        } = &mut self.screen
-        else {
+        // These leave only the file on the screen. The others leave the whole tab.
+        let only_shown = match &pending {
+            Pending::OpenPair(..) | Pending::CloseFileTab => true,
+            Pending::Open(request) => request.over_folders,
+            Pending::Close | Pending::CloseTab => false,
+        };
+        let Screen::Ready { file, .. } = &mut self.screen else {
             self.pending = None;
             return;
         };
+        let mut views: Vec<&mut FileView> = file.as_deref_mut().into_iter().collect();
+        if !only_shown {
+            views.extend(
+                self.file_tabs
+                    .iter_mut()
+                    .filter_map(|tab| tab.view.as_deref_mut()),
+            );
+        }
+        views.retain(|view| view.is_dirty());
         let (mut save, mut cancel) = (false, false);
         // Saved in the meantime, for example with Ctrl+S: nothing to ask.
-        let mut discard = !view.is_dirty();
-        let unresolved = view.unresolved();
+        let mut discard = views.is_empty();
+        let unresolved: usize = views.iter().map(|view| view.unresolved()).sum();
+        let merge = views.first().is_some_and(|view| view.is_merge());
+        let names: Vec<String> = views.iter().map(|view| view.title()).collect();
         egui::Modal::new(egui::Id::unique("anydiff unsaved dialog")).show(ctx, |ui| {
             if discard {
                 return;
             }
-            if view.is_merge() {
+            if merge {
                 ui.strong("The merge result is not saved");
                 if unresolved > 0 {
                     let count = if unresolved == 1 {
@@ -1766,6 +2159,14 @@ impl Session {
                 } else {
                     ui.label("Save the result before closing?");
                 }
+            } else if names.len() > 1 {
+                ui.strong("Unsaved edits");
+                ui.label(format!(
+                    "{} files have unsaved edits: {}.",
+                    names.len(),
+                    names.join(", ")
+                ));
+                ui.label("Save the edits before closing them?");
             } else {
                 ui.strong("Unsaved edits");
                 ui.label("Save the edits before leaving this comparison?");
@@ -1777,26 +2178,35 @@ impl Session {
                 cancel = ui.button("Cancel").clicked();
             });
         });
-        let proceed = (save && view.save_all()) || discard;
+        let proceed = (save && views.into_iter().all(FileView::save_all)) || discard;
         if proceed {
             self.pending = None;
             match pending {
-                Pending::Back => {
-                    if let Screen::Ready { file, .. } = &mut self.screen {
-                        *file = None;
-                    }
-                    self.file_sides = None;
-                }
                 Pending::Close => {
                     self.closing = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 Pending::CloseTab => self.close_tab = true,
+                Pending::CloseFileTab => {
+                    if let Some(tab) = self.file_tab {
+                        self.remove_file_tab(tab, ctx);
+                    }
+                }
                 Pending::Open(request) => self.open(request, ctx),
-                Pending::OpenPair(index, step) => self.open_pair_at(index, step, ctx),
+                Pending::OpenPair(index, step) => self.open_pair_at(index, step, false, ctx),
             }
         } else if cancel || save {
             self.pending = None;
+            // A file that did not save shows the reason, as a conflict with the disk.
+            if save && !self.shown_is_dirty() {
+                let dirty = self
+                    .file_tabs
+                    .iter()
+                    .position(|tab| tab.view.as_ref().is_some_and(|view| view.is_dirty()));
+                if dirty.is_some() {
+                    self.select_file_tab(dirty, ctx);
+                }
+            }
         }
     }
 }
@@ -1806,7 +2216,6 @@ enum TitleAction {
     /// A command for the tabs, such as the sheet of keys.
     Command(Command),
     None,
-    Back,
     Start,
     Tab(TabEvent),
 }
@@ -1818,12 +2227,75 @@ pub(crate) enum TabEvent {
     Reopen,
     /// A new tab with the start screen.
     New,
-    Select(usize),
-    Close(usize),
+    Select(TabTarget),
+    Close(TabTarget),
 }
 
-/// Draws the tabs in the title bar, each with its close button inside it.
-fn tab_strip(ui: &mut Ui, titles: &[String], active: usize) -> Option<TabEvent> {
+/// A tab of the title bar: a tab of the window, or a file tab in the group of a folder
+/// comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TabTarget {
+    /// The index of the tab of the window.
+    pub(crate) session: usize,
+    /// The file tab of a group. None for the tab of the window itself, which is the first tab
+    /// of a group.
+    pub(crate) file: Option<usize>,
+}
+
+/// What the title bar shows for a tab.
+#[derive(Debug, Clone)]
+pub(crate) struct StripTab {
+    pub(crate) title: String,
+    /// The tab has unsaved edits.
+    pub(crate) dirty: bool,
+    pub(crate) target: TabTarget,
+    /// The group of a folder comparison that the tab is in, counted from the left.
+    pub(crate) group: Option<usize>,
+}
+
+/// The name of a side in a title.
+fn side_name(locator: &Locator) -> String {
+    locator
+        .path
+        .file_name()
+        .map_or_else(|| locator.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The title of a comparison of two sides: their names, or one name if they are the same.
+fn pair_title(left: &Locator, right: &Locator) -> String {
+    let (left, right) = (side_name(left), side_name(right));
+    if left == right {
+        left
+    } else {
+        format!(
+            "{left}  {}  {right}",
+            egui_phosphor::regular::ARROWS_LEFT_RIGHT
+        )
+    }
+}
+
+/// The color of a group of tabs. Groups next to each other have different colors.
+fn group_color(group: usize, dark: bool) -> egui::Color32 {
+    use egui::Color32;
+    const DARK: [Color32; 4] = [
+        Color32::from_rgb(0xe8, 0xb3, 0x3c),
+        Color32::from_rgb(0x6a, 0xb0, 0xe0),
+        Color32::from_rgb(0x7c, 0xc4, 0x7f),
+        Color32::from_rgb(0xc0, 0x96, 0xd8),
+    ];
+    const LIGHT: [Color32; 4] = [
+        Color32::from_rgb(0xc0, 0x80, 0x00),
+        Color32::from_rgb(0x2f, 0x74, 0xb5),
+        Color32::from_rgb(0x2e, 0x8b, 0x45),
+        Color32::from_rgb(0x8e, 0x5c, 0xab),
+    ];
+    let colors = if dark { DARK } else { LIGHT };
+    colors[group % colors.len()]
+}
+
+/// Draws the tabs in the title bar, each with its close button inside it. The first tab of a
+/// group has the color of the group, and a line of that color is under the tabs of the group.
+fn tab_strip(ui: &mut Ui, tabs: &[StripTab], active: usize) -> Option<TabEvent> {
     const PADDING: f32 = 10.0;
     const CLOSE: f32 = 20.0;
     /// Half the width of the cross that closes a tab
@@ -1832,24 +2304,44 @@ fn tab_strip(ui: &mut Ui, titles: &[String], active: usize) -> Option<TabEvent> 
     ui.spacing_mut().item_spacing.x = 4.0;
     let height = ui.spacing().interact_size.y + 2.0;
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let max_width = (ui.available_width() / titles.len() as f32 - 4.0).clamp(80.0, 240.0);
-    for (index, title) in titles.iter().enumerate() {
+    let max_width = (ui.available_width() / tabs.len() as f32 - 4.0).clamp(80.0, 240.0);
+    let dark = ui.visuals().dark_mode;
+    // The left and right edges of each group.
+    let mut groups: Vec<(usize, f32, f32, f32)> = Vec::new();
+    for (index, tab) in tabs.iter().enumerate() {
         let selected = index == active;
+        let head = tab.group.is_some() && tab.target.file.is_none();
         let visuals = ui.visuals().clone();
+        let color = tab.group.map(|group| group_color(group, dark));
         let text_color = if selected {
             visuals.strong_text_color()
         } else {
             visuals.text_color()
         };
+        let mut label = tab.title.clone();
+        if tab.dirty {
+            label.push_str("  \u{25cf}");
+        }
+        let shown = if head {
+            format!("{}  {label}", egui_phosphor::regular::FOLDERS)
+        } else {
+            label.clone()
+        };
         let galley = ui
             .painter()
-            .layout_no_wrap(title.clone(), font.clone(), text_color);
+            .layout_no_wrap(shown.clone(), font.clone(), text_color);
         let width = (PADDING + galley.size().x + 6.0 + CLOSE + 4.0).min(max_width);
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Tab, true, selected, title.as_str())
+            egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label.as_str())
         });
+        if let Some(group) = tab.group {
+            match groups.last_mut() {
+                Some(last) if last.0 == group => last.2 = rect.right(),
+                _ => groups.push((group, rect.left(), rect.right(), rect.bottom())),
+            }
+        }
         let close_rect = egui::Rect::from_center_size(
             egui::pos2(rect.right() - 4.0 - CLOSE / 2.0, rect.center().y),
             egui::vec2(CLOSE, CLOSE),
@@ -1860,9 +2352,13 @@ fn tab_strip(ui: &mut Ui, titles: &[String], active: usize) -> Option<TabEvent> 
                 ui.scope_id().with(("anydiff close tab", index)),
                 egui::Sense::click(),
             )
-            .on_hover_text("Close the tab (Ctrl+W)");
+            .on_hover_text(if head {
+                "Close the folder comparison and its files (Ctrl+W)"
+            } else {
+                "Close the tab (Ctrl+W)"
+            });
         close.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Close {title}"))
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Close {label}"))
         });
         let painter = ui.painter();
         if selected {
@@ -1872,9 +2368,16 @@ fn tab_strip(ui: &mut Ui, titles: &[String], active: usize) -> Option<TabEvent> 
         } else {
             painter.rect_filled(rect, 6.0, visuals.widgets.inactive.weak_bg_fill);
         }
+        if head && let Some(color) = color {
+            painter.rect_stroke(
+                rect,
+                6.0,
+                egui::Stroke::new(1.5, color),
+                egui::StrokeKind::Inside,
+            );
+        }
         let text_width = close_rect.left() - 6.0 - (rect.left() + PADDING);
-        let mut job =
-            egui::text::LayoutJob::simple_singleline(title.clone(), font.clone(), text_color);
+        let mut job = egui::text::LayoutJob::simple_singleline(shown, font.clone(), text_color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(text_width);
         let galley = painter.layout_job(job);
         // The middle of the capital letters, half the cap height of about 0.7 em above the
@@ -1911,11 +2414,20 @@ fn tab_strip(ui: &mut Ui, titles: &[String], active: usize) -> Option<TabEvent> 
             painter.line_segment([center - direction, center + direction], stroke);
         }
         if close.clicked() || response.middle_clicked() {
-            event = Some(TabEvent::Close(index));
+            event = Some(TabEvent::Close(tab.target));
         } else if response.clicked() {
-            event = Some(TabEvent::Select(index));
+            event = Some(TabEvent::Select(tab.target));
         }
-        response.on_hover_text(title.as_str());
+        response.on_hover_text(label.as_str());
+    }
+    // The line is under the tabs, outside the area of the strip.
+    let painter = ui.ctx().layer_painter(ui.layer_id());
+    for (group, left, right, bottom) in groups {
+        let line = egui::Rect::from_min_max(
+            egui::pos2(left + 4.0, bottom + 1.0),
+            egui::pos2(right - 4.0, bottom + 3.0),
+        );
+        painter.rect_filled(line, 1.0, group_color(group, dark));
     }
     event
 }
