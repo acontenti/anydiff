@@ -131,13 +131,48 @@ pub fn take_sheet_keys(ctx: &egui::Context) -> bool {
 
 /// Draws the sheet of keyboard shortcuts. Returns true if it is to close.
 pub fn show_sheet(ctx: &egui::Context) -> bool {
+    // The groups of keys: those of the commands, then those of the text.
+    let mut groups: Vec<(&str, Vec<(String, &str)>)> = Vec::new();
+    for command in Command::ALL {
+        let Some(keys) = command.keys() else {
+            continue;
+        };
+        let group = command.group();
+        if !groups.iter().any(|(name, _)| *name == group) {
+            groups.push((group, Vec::new()));
+        }
+        if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| *name == group) {
+            rows.push((keys, command.name()));
+        }
+    }
+    groups.push((
+        "Editing",
+        TEXT_KEYS
+            .iter()
+            .map(|(keys, what)| (crate::commands::system_keys(keys), *what))
+            .collect(),
+    ));
+    // The groups go in two columns of about the same height, in their order.
+    let rows: usize = groups.iter().map(|(_, rows)| rows.len() + 1).sum();
+    let mut split = 0;
+    let mut first = 0;
+    while split < groups.len() && first + groups[split].1.len().div_ceil(2) <= rows / 2 {
+        first += groups[split].1.len() + 1;
+        split += 1;
+    }
     let mut close = false;
+    // The sheet is as wide as its keys were in the last frame.
+    let width_id = egui::Id::unique("anydiff keyboard shortcuts width");
+    let width = ctx.data(|d| d.get_temp::<f32>(width_id)).unwrap_or(600.0);
     let modal = egui::Modal::new(egui::Id::unique("anydiff keyboard shortcuts")).show(ctx, |ui| {
-        ui.set_width(560.0);
+        ui.set_width(width);
         ui.horizontal(|ui| {
             ui.heading("Keyboard shortcuts");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                close = ui.button("Close").clicked();
+                close = ui
+                    .add(egui::Button::new(egui_phosphor::regular::X).frame(false))
+                    .on_hover_text("Close (Esc)")
+                    .clicked();
             });
         });
         ui.weak(format!(
@@ -148,43 +183,33 @@ pub fn show_sheet(ctx: &egui::Context) -> bool {
         egui::ScrollArea::vertical()
             .max_height(ctx.content_rect().height() * 0.7)
             .show(ui, |ui| {
-                let mut groups: Vec<&str> = Vec::new();
-                for command in Command::ALL {
-                    if command.keys().is_some() && !groups.contains(&command.group()) {
-                        groups.push(command.group());
-                    }
-                }
-                // One grid, so that the keys of every group are in one column.
-                egui::Grid::new("anydiff keys")
-                    .num_columns(2)
-                    .spacing([24.0, 4.0])
-                    .show(ui, |ui| {
-                        // A group name with some space above it, in the first column.
-                        let heading = |ui: &mut egui::Ui, name: &str| {
-                            ui.vertical(|ui| {
-                                ui.add_space(6.0);
-                                ui.strong(name);
-                            });
-                            ui.end_row();
-                        };
-                        for group in groups {
-                            heading(ui, group);
-                            for command in Command::ALL.iter().filter(|c| c.group() == group) {
-                                if let Some(keys) = command.keys() {
-                                    ui.label(RichText::new(keys).monospace());
-                                    ui.label(command.name());
+                let keys = ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 48.0;
+                    for (column, part) in
+                        [&groups[..split], &groups[split..]].into_iter().enumerate()
+                    {
+                        // One grid for each column, so that its keys are in one column.
+                        egui::Grid::new(("anydiff keys", column))
+                            .num_columns(2)
+                            .spacing([24.0, 4.0])
+                            .show(ui, |ui| {
+                                for (name, rows) in part {
+                                    ui.vertical(|ui| {
+                                        ui.add_space(6.0);
+                                        ui.strong(*name);
+                                    });
                                     ui.end_row();
+                                    for (keys, what) in rows {
+                                        ui.label(RichText::new(keys.as_str()).monospace());
+                                        ui.label(*what);
+                                        ui.end_row();
+                                    }
                                 }
-                            }
-                        }
-                        heading(ui, "Editing");
-                        for (keys, what) in TEXT_KEYS {
-                            let keys = crate::commands::system_keys(keys);
-                            ui.label(RichText::new(keys).monospace());
-                            ui.label(what);
-                            ui.end_row();
-                        }
-                    });
+                            });
+                    }
+                });
+                let measured = keys.response.rect.width();
+                ui.ctx().data_mut(|d| d.insert_temp(width_id, measured));
             });
     });
     close || modal.should_close()
