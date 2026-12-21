@@ -1012,7 +1012,8 @@ impl FileView {
                 let text = editor.line(line);
                 let expanded = expanded_index(text, col);
                 let rows = crate::text::wrapped_rows(text, Some(cols));
-                start + ((expanded / cols) as u32).min(rows - 1) as f32
+                let row = crate::text::row_of(text, expanded, Some(cols)) as u32;
+                start + row.min(rows - 1) as f32
             }
             _ => start,
         }
@@ -2494,8 +2495,9 @@ impl FileView {
         let x = point.x - text_rect.left() + self.horizontal;
         let y = (sub as f32 + 0.5) * geometry.line_height;
         let index = galley.cursor_from_pos(vec2(x, y)).index.0;
-        let index = crate::text::expanded_from_galley(index, self.wrap_cols);
-        editor.pos(line, byte_at_expanded(editor.line(line), index))
+        let text = editor.line(line);
+        let index = crate::text::expanded_from_galley(text, index, self.wrap_cols);
+        editor.pos(line, byte_at_expanded(text, index))
     }
 
     fn line_galley(&self, ui: &Ui, side: usize, line: usize, font: &FontId) -> Arc<Galley> {
@@ -2529,7 +2531,8 @@ impl FileView {
             0.0
         } else {
             let galley = self.line_galley(ui, side, line, font);
-            let index = galley_index(expanded_index(editor.line(line), col), self.wrap_cols);
+            let text = editor.line(line);
+            let index = galley_index(text, expanded_index(text, col), self.wrap_cols);
             let pos = galley.pos_from_cursor(CCursor::new(index)).min;
             y += pos.y;
             pos.x
@@ -3033,6 +3036,7 @@ impl FileView {
             let spans = |start: usize, end: usize| {
                 span_rects(
                     &galley,
+                    text,
                     origin,
                     expanded_index(text, start),
                     expanded_index(text, end),
@@ -3064,7 +3068,7 @@ impl FileView {
                 let end = selection.end.min(range.end) - range.start;
                 let mut rects = spans(start, end);
                 if rects.is_empty() {
-                    let index = galley_index(expanded_index(text, start), wrap);
+                    let index = galley_index(text, expanded_index(text, start), wrap);
                     let pos = origin + galley.pos_from_cursor(CCursor::new(index)).min.to_vec2();
                     rects.push(Rect::from_min_size(pos, vec2(0.0, line_height)));
                 }
@@ -3081,13 +3085,7 @@ impl FileView {
                 crate::text::paint_whitespace(
                     &text_painter,
                     text,
-                    |index| {
-                        origin
-                            + galley
-                                .pos_from_cursor(CCursor::new(galley_index(index, wrap)))
-                                .min
-                                .to_vec2()
-                    },
+                    |index| origin + galley.pos_from_cursor(CCursor::new(index)).min.to_vec2(),
                     geometry.digit_width,
                     line_height,
                     wrap,
@@ -3818,7 +3816,7 @@ impl FileView {
                 let (start, end) = (word.start as usize, (word.end as usize).min(text.len()));
                 if start < end && text.is_char_boundary(start) && text.is_char_boundary(end) {
                     let (start, end) = (expanded_index(text, start), expanded_index(text, end));
-                    for r in span_rects(&galley, origin, start, end, wrap, line_height) {
+                    for r in span_rects(&galley, text, origin, start, end, wrap, line_height) {
                         text_painter.rect_filled(r, 0.0, word_color);
                     }
                 }
@@ -3827,10 +3825,7 @@ impl FileView {
                 crate::text::paint_whitespace(
                     &text_painter,
                     text,
-                    |index| {
-                        let index = galley_index(index, wrap);
-                        origin + galley.pos_from_cursor(CCursor::new(index)).min.to_vec2()
-                    },
+                    |index| origin + galley.pos_from_cursor(CCursor::new(index)).min.to_vec2(),
                     digit_width,
                     line_height,
                     wrap,
@@ -3923,26 +3918,31 @@ fn row_starts(counts: &[u32]) -> Vec<u32> {
     starts
 }
 
-/// Rects of the characters `start..end` of a tab-expanded line laid out by `line_job` with
+/// Rects of the characters `start..end` of a tab-expanded `line` laid out by `line_job` with
 /// `wrap`, one for each row that they are on. `origin` is the top left corner of the line.
 fn span_rects(
     galley: &Galley,
+    line: &str,
     origin: egui::Pos2,
     start: usize,
     end: usize,
     wrap: Option<usize>,
     height: f32,
 ) -> Vec<Rect> {
+    let breaks: Vec<usize> = wrap.map_or_else(Vec::new, |cols| {
+        crate::text::row_breaks(line, cols).collect()
+    });
+    // Index in the laid out text: a line break comes before each row after the first.
+    let laid_out = |index: usize| index + breaks.partition_point(|&start| start <= index);
     let mut rects = Vec::new();
     let mut from = start;
     while from < end {
-        let to = wrap.map_or(end, |cols| end.min((from / cols + 1) * cols));
-        let left = galley
-            .pos_from_cursor(CCursor::new(galley_index(from, wrap)))
-            .min;
+        let next_row = breaks.iter().copied().find(|&start| start > from);
+        let to = next_row.map_or(end, |start| end.min(start));
+        let left = galley.pos_from_cursor(CCursor::new(laid_out(from))).min;
         // After the last character of a row comes its line break, or the end of the text.
         let right = galley
-            .pos_from_cursor(CCursor::new(galley_index(to - 1, wrap) + 1))
+            .pos_from_cursor(CCursor::new(laid_out(to - 1) + 1))
             .min
             .x;
         rects.push(Rect::from_min_max(

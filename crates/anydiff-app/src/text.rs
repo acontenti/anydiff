@@ -25,9 +25,105 @@ pub fn set_tab_width(width: usize) {
     TAB_WIDTH.set(width.clamp(1, 16));
 }
 
+/// Columns that a character takes on the screen: two for the wide characters of Chinese,
+/// Japanese and Korean, and one for the others.
+pub fn char_columns(c: char) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    if c.width() == Some(2) { 2 } else { 1 }
+}
+
+/// A character of a line as `line_job` lays it out, after tabs became spaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextCell {
+    /// Byte offset of the character in the line. The spaces of a tab have the offset of the tab.
+    pub byte: usize,
+    /// The character drawn: a space for each column of a tab.
+    pub shown: char,
+    /// Index of the character in the tab-expanded line.
+    pub index: usize,
+    /// Columns on the screen before the character.
+    pub column: usize,
+    /// Columns that the character takes.
+    pub width: usize,
+}
+
+/// The characters of a line as `line_job` lays them out. A tab is a space for each column up to
+/// the next multiple of `tab_width()` columns.
+pub fn cells(line: &str) -> Cells<'_> {
+    Cells {
+        chars: line.char_indices(),
+        tab: None,
+        index: 0,
+        column: 0,
+    }
+}
+
+/// The iterator of [`cells`].
+pub struct Cells<'a> {
+    chars: std::str::CharIndices<'a>,
+    /// The byte of a tab and the spaces of it still to come.
+    tab: Option<(usize, usize)>,
+    index: usize,
+    column: usize,
+}
+
+impl Iterator for Cells<'_> {
+    type Item = TextCell;
+
+    fn next(&mut self) -> Option<TextCell> {
+        let (byte, shown) = match self.tab {
+            Some((byte, left)) => {
+                self.tab = (left > 1).then_some((byte, left - 1));
+                (byte, ' ')
+            }
+            None => {
+                let (byte, c) = self.chars.next()?;
+                if c == '\t' {
+                    let spaces = tab_width() - self.column % tab_width();
+                    self.tab = (spaces > 1).then_some((byte, spaces - 1));
+                    (byte, ' ')
+                } else {
+                    (byte, c)
+                }
+            }
+        };
+        let width = char_columns(shown);
+        let cell = TextCell {
+            byte,
+            shown,
+            index: self.index,
+            column: self.column,
+            width,
+        };
+        self.index += 1;
+        self.column += width;
+        Some(cell)
+    }
+}
+
+/// Indexes of the tab-expanded line where the rows after the first one start, for a line
+/// wrapped at `cols` columns. A row ends before a character that does not fit in it.
+pub fn row_breaks(line: &str, cols: usize) -> impl Iterator<Item = usize> + '_ {
+    let mut in_row = 0;
+    cells(line).filter_map(move |cell| {
+        let breaks = in_row > 0 && in_row + cell.width > cols;
+        if breaks {
+            in_row = 0;
+        }
+        in_row += cell.width;
+        breaks.then_some(cell.index)
+    })
+}
+
+/// Columns that a line takes on the screen, with tabs expanded.
+pub fn line_columns(line: &str) -> usize {
+    cells(line).map(|cell| cell.width).sum()
+}
+
 /// Draws a dot for each space and an arrow for each tab of a line, faint over the text.
-/// `pos_of` gives the top left corner of the character at an index of the tab-expanded line;
-/// `cell` is the width of one column. A line wrapped at `wrap` columns ends a tab at its row.
+/// `pos_of` gives the top left corner of the character at an index of the text laid out by
+/// `line_job`. `cell` is the width of one column. A line wrapped at `wrap` columns ends a tab
+/// at its row.
 pub fn paint_whitespace(
     painter: &egui::Painter,
     line: &str,
@@ -37,34 +133,40 @@ pub fn paint_whitespace(
     wrap: Option<usize>,
     color: Color32,
 ) {
-    let mut column = 0;
-    for c in line.chars() {
-        let cells = if c == '\t' {
-            tab_width() - column % tab_width()
+    let breaks: Vec<usize> = wrap.map_or_else(Vec::new, |cols| row_breaks(line, cols).collect());
+    let mut cells = cells(line).peekable();
+    for (byte, c) in line.char_indices() {
+        let first = cells.next().expect("a cell for each character");
+        // The spaces of a tab
+        let mut count = 1;
+        while cells.peek().is_some_and(|next| next.byte == byte) {
+            cells.next();
+            count += 1;
+        }
+        if c != ' ' && c != '\t' {
+            continue;
+        }
+        let rows_before = breaks.partition_point(|&start| start <= first.index);
+        let in_row = breaks
+            .get(rows_before)
+            .map_or(count, |&start| count.min(start - first.index));
+        let top_left = pos_of(first.index + rows_before);
+        let middle = top_left.y + height / 2.0;
+        let (left, right) = (top_left.x, top_left.x + in_row as f32 * cell);
+        if c == ' ' {
+            painter.circle_filled(egui::pos2((left + right) / 2.0, middle), 1.0, color);
         } else {
-            1
-        };
-        if c == ' ' || c == '\t' {
-            let top_left = pos_of(column);
-            let middle = top_left.y + height / 2.0;
-            let in_row = wrap.map_or(cells, |cols| cells.min(cols - column % cols));
-            let (left, right) = (top_left.x, top_left.x + in_row as f32 * cell);
-            if c == ' ' {
-                painter.circle_filled(egui::pos2((left + right) / 2.0, middle), 1.0, color);
-            } else {
-                let (start, end) = (left + 2.0, (right - 2.0).max(left + 4.0));
-                let stroke = egui::Stroke::new(1.0, color);
-                painter.line_segment([egui::pos2(start, middle), egui::pos2(end, middle)], stroke);
-                let head = (height * 0.18).min(3.0);
-                for dy in [-head, head] {
-                    painter.line_segment(
-                        [egui::pos2(end - head, middle + dy), egui::pos2(end, middle)],
-                        stroke,
-                    );
-                }
+            let (start, end) = (left + 2.0, (right - 2.0).max(left + 4.0));
+            let stroke = egui::Stroke::new(1.0, color);
+            painter.line_segment([egui::pos2(start, middle), egui::pos2(end, middle)], stroke);
+            let head = (height * 0.18).min(3.0);
+            for dy in [-head, head] {
+                painter.line_segment(
+                    [egui::pos2(end - head, middle + dy), egui::pos2(end, middle)],
+                    stroke,
+                );
             }
         }
-        column += cells;
     }
 }
 
@@ -72,26 +174,46 @@ pub fn paint_whitespace(
 pub fn wrapped_rows(line: &str, wrap: Option<usize>) -> u32 {
     match wrap {
         None => 1,
-        Some(cols) => expanded_index(line, usize::MAX).div_ceil(cols).max(1) as u32,
+        Some(cols) => 1 + row_breaks(line, cols).count() as u32,
+    }
+}
+
+/// The row of a wrapped line that has the character at an index of the tab-expanded line.
+/// The index of the end of a row is the start of the next one.
+pub fn row_of(line: &str, index: usize, wrap: Option<usize>) -> usize {
+    wrap.map_or(0, |cols| {
+        row_breaks(line, cols)
+            .take_while(|&start| start <= index)
+            .count()
+    })
+}
+
+/// The index of the tab-expanded line where a row of a wrapped line starts.
+pub fn row_start(line: &str, row: usize, wrap: Option<usize>) -> usize {
+    match (row, wrap) {
+        (0, _) | (_, None) => 0,
+        (row, Some(cols)) => row_breaks(line, cols).nth(row - 1).unwrap_or(usize::MAX),
     }
 }
 
 /// Index in the text laid out by `line_job` of an index of the tab-expanded line:
 /// a wrapped line has a line break before each row after the first.
-pub fn galley_index(expanded: usize, wrap: Option<usize>) -> usize {
-    match wrap {
-        None => expanded,
-        Some(cols) => expanded + expanded / cols,
-    }
+pub fn galley_index(line: &str, expanded: usize, wrap: Option<usize>) -> usize {
+    expanded + row_of(line, expanded, wrap)
 }
 
 /// Index of the tab-expanded line of an index in the text laid out by `line_job`.
 /// The line break at the end of a row counts as the start of the next row.
-pub fn expanded_from_galley(index: usize, wrap: Option<usize>) -> usize {
-    match wrap {
-        None => index,
-        Some(cols) => index - index / (cols + 1),
-    }
+pub fn expanded_from_galley(line: &str, index: usize, wrap: Option<usize>) -> usize {
+    let Some(cols) = wrap else {
+        return index;
+    };
+    // The k-th row start, counted from 1, is at its index plus k in the laid out text.
+    let breaks = row_breaks(line, cols)
+        .enumerate()
+        .take_while(|&(k, start)| index > start + k)
+        .count();
+    index - breaks
 }
 
 /// Byte ranges of the lines of a text, without line breaks.
@@ -138,7 +260,8 @@ pub fn line_job(
     cuts.dedup();
 
     let mut job = LayoutJob::default();
-    let mut column = 0;
+    let mut cells = cells(line).peekable();
+    let mut in_row = 0;
     for pair in cuts.windows(2) {
         let (start, end) = (pair[0], pair[1]);
         if start == end {
@@ -150,23 +273,15 @@ pub fn line_job(
             .map_or(default_color, |(_, color)| *color);
         let in_word = words.iter().any(|w| w.start <= start && start < w.end);
         let mut segment = String::new();
-        // A wrapped line breaks before each column that starts a row.
-        let push = |segment: &mut String, c: char, column: &mut usize| {
-            if wrap.is_some_and(|cols| *column > 0 && column.is_multiple_of(cols)) {
+        // A wrapped line breaks before each character that does not fit in its row,
+        // as `row_breaks` finds them.
+        while let Some(cell) = cells.next_if(|cell| (cell.byte as u32) < end) {
+            if wrap.is_some_and(|cols| in_row > 0 && in_row + cell.width > cols) {
                 segment.push('\n');
+                in_row = 0;
             }
-            segment.push(c);
-            *column += 1;
-        };
-        for c in line[start as usize..end as usize].chars() {
-            if c == '\t' {
-                let tab = tab_width();
-                for _ in 0..tab - column % tab {
-                    push(&mut segment, ' ', &mut column);
-                }
-            } else {
-                push(&mut segment, c, &mut column);
-            }
+            segment.push(cell.shown);
+            in_row += cell.width;
         }
         job.append(
             &segment,
@@ -183,38 +298,26 @@ pub fn line_job(
 
 /// Character index in the tab-expanded line of a byte offset in the line.
 pub fn expanded_index(line: &str, byte: usize) -> usize {
-    let mut index = 0;
-    for (i, c) in line.char_indices() {
-        if i >= byte {
-            break;
-        }
-        index += if c == '\t' {
-            tab_width() - index % tab_width()
-        } else {
-            1
-        };
-    }
-    index
+    cells(line).take_while(|cell| cell.byte < byte).count()
 }
 
 /// Byte offset of a character index in the tab-expanded line.
 /// An index inside the spaces of a tab goes to the nearer side of the tab.
 pub fn byte_at_expanded(line: &str, index: usize) -> usize {
-    let mut expanded = 0;
-    for (i, c) in line.char_indices() {
-        let width = if c == '\t' {
-            tab_width() - expanded % tab_width()
-        } else {
-            1
-        };
-        if expanded + width > index {
-            return if index - expanded > width / 2 {
-                i + c.len_utf8()
+    let mut cells = cells(line).peekable();
+    while let Some(first) = cells.next() {
+        let mut count = 1;
+        while cells.peek().is_some_and(|next| next.byte == first.byte) {
+            cells.next();
+            count += 1;
+        }
+        if first.index + count > index {
+            return if index - first.index > count / 2 {
+                first.byte + line[first.byte..].chars().next().map_or(1, char::len_utf8)
             } else {
-                i
+                first.byte
             };
         }
-        expanded += width;
     }
     line.len()
 }
@@ -349,11 +452,45 @@ mod tests {
         );
         assert_eq!(job.text, "ab \n c");
         // Indexes of the expanded line and of the laid out text.
-        assert_eq!(galley_index(3, Some(3)), 4);
-        assert_eq!(galley_index(7, Some(3)), 9);
-        assert_eq!(expanded_from_galley(4, Some(3)), 3);
-        assert_eq!(expanded_from_galley(3, Some(3)), 3);
-        assert_eq!(expanded_from_galley(9, Some(3)), 7);
+        let line = "abcdefg";
+        assert_eq!(galley_index(line, 3, Some(3)), 4);
+        assert_eq!(galley_index(line, 7, Some(3)), 9);
+        assert_eq!(expanded_from_galley(line, 4, Some(3)), 3);
+        assert_eq!(expanded_from_galley(line, 3, Some(3)), 3);
+        assert_eq!(expanded_from_galley(line, 9, Some(3)), 7);
+        assert_eq!(row_of(line, 2, Some(3)), 0);
+        assert_eq!(row_of(line, 3, Some(3)), 1);
+        assert_eq!(row_start(line, 2, Some(3)), 6);
+    }
+
+    #[test]
+    fn wide_characters_take_two_columns() {
+        let font = FontId::monospace(12.0);
+        let job = |line: &str, wrap| {
+            line_job(
+                line,
+                &[],
+                &[],
+                [Color32::TRANSPARENT; 2],
+                Color32::WHITE,
+                &font,
+                wrap,
+            )
+            .text
+        };
+        // A row ends before a character that does not fit in it.
+        assert_eq!(job("a漢字b", Some(3)), "a漢\n字b");
+        assert_eq!(wrapped_rows("a漢字b", Some(3)), 2);
+        assert_eq!(job("漢字漢", Some(5)), "漢字\n漢");
+        assert_eq!(row_breaks("漢字漢", 5).collect::<Vec<_>>(), [2]);
+        assert_eq!(galley_index("漢字漢", 2, Some(5)), 3);
+        assert_eq!(expanded_from_galley("漢字漢", 3, Some(5)), 2);
+        assert_eq!(line_columns("漢字漢"), 6);
+        // A tab goes to the next stop of screen columns.
+        assert_eq!(job("漢\tx", None), "漢  x");
+        assert_eq!(expanded_index("漢\tx", "漢\t".len()), 3);
+        assert_eq!(byte_at_expanded("漢\tx", 3), "漢\t".len());
+        assert_eq!(line_columns("漢\tx"), 5);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::text::{line_ranges, tab_width};
+use crate::text::line_ranges;
 
 /// Selected bytes. `head` is the cursor and `anchor` is the other end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -306,19 +306,7 @@ impl Editor {
         let Some(range) = self.lines.get(line) else {
             return 0;
         };
-        let text = &self.text[range.clone()];
-        let mut column = 0;
-        for (i, c) in text.char_indices() {
-            if i >= col {
-                break;
-            }
-            column += if c == '\t' {
-                tab_width() - column % tab_width()
-            } else {
-                1
-            };
-        }
-        column
+        crate::text::expanded_index(&self.text[range.clone()], col)
     }
 
     /// The byte offset in a line nearest to a visual column.
@@ -326,24 +314,7 @@ impl Editor {
         let Some(range) = self.lines.get(line) else {
             return 0;
         };
-        let text = &self.text[range.clone()];
-        let mut column = 0;
-        for (i, c) in text.char_indices() {
-            let width = if c == '\t' {
-                tab_width() - column % tab_width()
-            } else {
-                1
-            };
-            if column + width > target {
-                return if target - column > width / 2 {
-                    i + c.len_utf8()
-                } else {
-                    i
-                };
-            }
-            column += width;
-        }
-        text.len()
+        crate::text::byte_at_expanded(&self.text[range.clone()], target)
     }
 
     pub fn selected_text(&self) -> &str {
@@ -635,16 +606,19 @@ impl Editor {
         let rows_of = |editor: &Editor, line: usize| -> isize {
             crate::text::wrapped_rows(editor.line(line), Some(cols)) as isize
         };
+        let wrap = Some(cols);
         let (line, col) = self.line_col(self.selection.head);
         let new_head = if self.lines.is_empty() {
             0
         } else {
             let visual = self.visual_column(line, col);
-            // The end of a full row is in that row, not at the start of the next one.
-            let mut row = ((visual / cols) as isize).min(rows_of(self, line) - 1);
+            let text = self.line(line);
+            // The end of the last row is in that row.
+            let mut row =
+                (crate::text::row_of(text, visual, wrap) as isize).min(rows_of(self, line) - 1);
             let column = self
                 .preferred_column
-                .unwrap_or(visual - row as usize * cols);
+                .unwrap_or(visual - crate::text::row_start(text, row as usize, wrap));
             self.preferred_column = Some(column);
             let (mut line, last) = (line as isize, self.lines.len() as isize - 1);
             row += rows;
@@ -662,7 +636,12 @@ impl Editor {
                 self.text.len()
             } else {
                 let line = line as usize;
-                let visual = row as usize * cols + column.min(cols);
+                let text = self.line(line);
+                let start = crate::text::row_start(text, row as usize, wrap);
+                // The end of the row, which is the start of the next one
+                let end = crate::text::row_start(text, row as usize + 1, wrap)
+                    .min(crate::text::expanded_index(text, text.len()));
+                let visual = (start + column).min(end);
                 self.pos(line, self.col_at_visual(line, visual))
             }
         };

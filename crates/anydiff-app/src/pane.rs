@@ -197,7 +197,7 @@ impl Pane {
         if (*cached, *cached_tab) == (version, tab) {
             return *max;
         }
-        let width = |line: &str| crate::text::expanded_index(line, usize::MAX) as u32;
+        let width = |line: &str| crate::text::line_columns(line) as u32;
         let updated = (*cached_tab == tab)
             .then(|| self.editor.update_per_line(widths, *cached, width))
             .flatten();

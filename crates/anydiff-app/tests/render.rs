@@ -2817,12 +2817,19 @@ fn text_in_other_scripts_takes_fonts_of_the_system() {
         input("a.txt", text),
         input("b.txt", &text.replace("王小明", "李华")),
     ));
+    let mut harness = harness_with_system_fonts(app, [900.0, 300.0]);
+    save(&mut harness, "other_scripts");
+}
+
+/// A harness whose window takes fonts of the system for missing characters, as eframe sets it.
+#[cfg(any(windows, target_os = "macos"))]
+fn harness_with_system_fonts(app: App, size: [f32; 2]) -> Harness<'static, App> {
     // The provider comes before the first text is laid out, as eframe adds it.
     let mut provider = Some(std::sync::Arc::new(
         egui_system_font_provider::SystemFontProvider::new(),
     ));
     let mut harness = Harness::builder()
-        .with_size([900.0, 300.0])
+        .with_size(size)
         .with_max_steps(64)
         .wgpu()
         .build_ui_state(
@@ -2835,5 +2842,28 @@ fn text_in_other_scripts_takes_fonts_of_the_system() {
             app,
         );
     harness.run();
-    save(&mut harness, "other_scripts");
+    harness
+}
+
+/// Wide characters take two columns, so that a wrapped row of them fits in the pane.
+/// The rows are tested in `text`. This draws them with the fonts of the system.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn chinese_and_japanese_lines_wrap_inside_the_pane() {
+    use anydiff_app::Display;
+    let cjk = "漢字と仮名の長い行".repeat(12);
+    let left = format!("ascii {}\n{cjk}\nend\n", "x".repeat(150));
+    let right = format!("ascii {}\n{cjk}。\nend\n", "x".repeat(150));
+    let app = App::from_loaded(Loaded::Files(input("a.txt", &left), input("b.txt", &right)));
+    let mut harness = harness_with_system_fonts(app, [1000.0, 300.0]);
+    harness
+        .state_mut()
+        .file_view()
+        .unwrap()
+        .set_display(Display {
+            wrap: true,
+            ..Display::default()
+        });
+    harness.run();
+    save(&mut harness, "wrap_cjk");
 }

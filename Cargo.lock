@@ -262,6 +262,7 @@ dependencies = [
  "syntect",
  "trash",
  "two-face",
+ "unicode-width",
 ]
 
 [[package]]
