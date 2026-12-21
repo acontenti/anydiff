@@ -51,14 +51,14 @@ impl Tools {
         if !self.swap {
             return None;
         }
-        ui.add(egui::Button::new(icon::ARROWS_LEFT_RIGHT).frame(false))
+        ui.button(icon::ARROWS_LEFT_RIGHT)
             .on_hover_text("Swap the left and right sides")
             .clicked()
             .then_some(Tool::Swap)
     }
 }
 
-/// A button with no frame, filled while it is on.
+/// A button that is filled while it is on.
 fn toggle(ui: &mut Ui, on: bool, text: &str) -> egui::Response {
-    ui.add(egui::Button::selectable(on, text).frame_when_inactive(false))
+    ui.selectable_label(on, text)
 }

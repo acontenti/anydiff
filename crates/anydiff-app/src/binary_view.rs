@@ -7,6 +7,7 @@ use egui::text::LayoutJob;
 use egui::{Color32, FontId, TextFormat, Ui, vec2};
 
 use crate::colors::Palette;
+use crate::tools::{Tool, Tools};
 
 /// Bytes in one row of the hexadecimal view.
 const ROW_BYTES: usize = 16;
@@ -154,10 +155,13 @@ impl BinaryView {
     }
 
     /// Draws the toolbar and the comparison. `labels` names the two sides.
-    pub fn show(&mut self, ui: &mut Ui, labels: [&str; 2]) {
+    /// Returns the button of `tools` that the user clicked.
+    pub fn show(&mut self, ui: &mut Ui, labels: [&str; 2], tools: Tools) -> Option<Tool> {
         let palette = Palette::new(ui.visuals().dark_mode);
+        let mut tool = None;
         if !self.poll() {
             ui.horizontal(|ui| {
+                tool = tools_at_left(ui, tools);
                 ui.spinner();
                 ui.label("Decoding the images…");
                 if ui.button("Show the bytes").clicked() {
@@ -171,10 +175,11 @@ impl BinaryView {
             if self.mode == BinaryMode::Hex {
                 self.show_hex(ui, labels, &palette);
             }
-            return;
+            return tool;
         }
         let differing_bytes = self.differing_bytes();
         ui.horizontal(|ui| {
+            tool = tools_at_left(ui, tools);
             if self.has_images() {
                 let before = self.mode;
                 ui.selectable_value(&mut self.mode, BinaryMode::Images, "Images");
@@ -196,6 +201,11 @@ impl BinaryView {
                 (None, bytes) => format!("{} differ", count(bytes, "byte", "bytes")),
             };
             ui.label(summary);
+            if tools.history.is_some() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    tool = tool.or(tools.history_button(ui));
+                });
+            }
         });
         ui.separator();
         match self.mode {
@@ -203,6 +213,7 @@ impl BinaryView {
             BinaryMode::Difference => self.show_difference(ui),
             BinaryMode::Hex => self.show_hex(ui, labels, &palette),
         }
+        tool
     }
 
     fn show_images(&mut self, ui: &mut Ui, labels: [&str; 2]) {
@@ -461,6 +472,16 @@ fn count(n: usize, one: &str, many: &str) -> String {
     } else {
         format!("{n} {many}")
     }
+}
+
+/// Draws the buttons of the list of files and of the swap, if there are any.
+fn tools_at_left(ui: &mut Ui, tools: Tools) -> Option<Tool> {
+    if tools.files.is_none() && !tools.swap {
+        return None;
+    }
+    let tool = tools.files_button(ui).or(tools.swap_button(ui));
+    ui.separator();
+    tool
 }
 
 #[cfg(test)]

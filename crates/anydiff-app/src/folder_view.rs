@@ -783,31 +783,12 @@ impl FolderView {
         use egui_phosphor::regular as icon;
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::hover());
-        let (left, middle, mut right) = columns(rect);
+        let (left, _, right) = columns(rect);
         ui.painter()
             .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
         let font = egui::TextStyle::Body.resolve(ui.style());
         let color = ui.visuals().strong_text_color();
         let button = row_height;
-        let tool_ui = |ui: &mut Ui, rect: egui::Rect| {
-            ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
-                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-            ))
-        };
-        let swap = egui::Rect::from_center_size(middle.center(), vec2(button, row_height));
-        let mut requests: Vec<Tool> = Vec::new();
-        requests.extend(self.tools.swap_button(&mut tool_ui(ui, swap)));
-        if self.tools.history.is_some() {
-            let history = egui::Rect::from_min_size(
-                pos2(right.right() - button - 2.0, right.top()),
-                vec2(button, row_height),
-            );
-            requests.extend(self.tools.history_button(&mut tool_ui(ui, history)));
-            right.max.x = history.left();
-        }
-        if let Some(&tool) = requests.first() {
-            self.tool_request = Some(tool);
-        }
         for (side, column) in [left, right].into_iter().enumerate() {
             let text = [&self.left_label, &self.right_label][side];
             let target = egui::Rect::from_min_size(
@@ -1035,6 +1016,10 @@ impl FolderView {
         let dark = ui.visuals().dark_mode;
         let colors = StatusColors::new(dark);
         ui.horizontal(|ui| {
+            if self.tools.swap {
+                self.tool_request = self.tool_request.or(self.tools.swap_button(ui));
+                ui.separator();
+            }
             let c = &self.comparison;
             let counts = [
                 c.count(Status::Modified),
@@ -1126,6 +1111,10 @@ impl FolderView {
                 ui.weak("Too many files to search for moved files with changes");
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.tools.history.is_some() {
+                    self.tool_request = self.tool_request.or(self.tools.history_button(ui));
+                    ui.separator();
+                }
                 self.name_filter_field(ui, 220.0);
             });
         });

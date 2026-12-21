@@ -1594,10 +1594,9 @@ impl FileView {
             self.save_all();
         }
         if self.binary.is_some() {
-            self.names_header(ui);
             let labels = [self.panes[0].label.clone(), self.panes[1].label.clone()];
             if let Some(binary) = &mut self.binary {
-                binary.show(ui, [&labels[0], &labels[1]]);
+                self.tool_request = binary.show(ui, [&labels[0], &labels[1]], self.tools);
             }
             return;
         }
@@ -1641,10 +1640,7 @@ impl FileView {
         }
         egui::Panel::bottom("anydiff file status").show(ui, |ui| self.status_bar(ui));
         match self.mode {
-            ViewMode::Unified if self.merge.is_none() => {
-                self.names_header(ui);
-                self.unified(ui);
-            }
+            ViewMode::Unified if self.merge.is_none() => self.unified(ui),
             _ => self.side_by_side(ui),
         }
         self.show_dialog(&ctx);
@@ -1698,6 +1694,10 @@ impl FileView {
         use egui_phosphor::regular as icon;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.tools.history.is_some() {
+                    self.tool_request = self.tool_request.or(self.tools.history_button(ui));
+                    ui.separator();
+                }
                 if self.panes.iter().any(Pane::writable) {
                     let dirty = self.is_dirty();
                     if ui
@@ -1774,6 +1774,11 @@ impl FileView {
 
     fn toolbar_left(&mut self, ui: &mut Ui) {
         use egui_phosphor::regular as icon;
+        if self.tools.files.is_some() || self.tools.swap {
+            self.tool_request = self.tool_request.or(self.tools.files_button(ui));
+            self.tool_request = self.tool_request.or(self.tools.swap_button(ui));
+            ui.separator();
+        }
         if ui
             .button(icon::ARROW_UP)
             .on_hover_text("Previous change (Shift+F7)")
@@ -2288,23 +2293,6 @@ impl FileView {
         // from the left edge to the right edge.
         let headers = Rect::from_min_max(rect.min, pos2(rect.right(), geometry.panes[0].top()));
         ui.painter().rect_filled(headers, 0.0, palette.gutter);
-        for middle in &geometry.middles {
-            let above = Rect::from_min_max(
-                pos2(middle.left(), rect.top()),
-                pos2(middle.right(), middle.top()),
-            );
-            if self.panes.len() == 2 {
-                let size = ui.spacing().interact_size.y;
-                let mut middle_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(Rect::from_center_size(above.center(), vec2(size, size)))
-                        .layout(egui::Layout::centered_and_justified(
-                            egui::Direction::LeftToRight,
-                        )),
-                );
-                self.tool_request = self.tool_request.or(self.tools.swap_button(&mut middle_ui));
-            }
-        }
         for side in 0..self.panes.len() {
             let i = side;
             let pane_rect = geometry.panes[i];
@@ -2374,85 +2362,18 @@ impl FileView {
         }
     }
 
-    /// Draws a header with the names of both sides, for the views with one column.
-    fn names_header(&mut self, ui: &mut Ui) {
-        use egui::RichText;
-        let line_height = ui.fonts_mut(|f| f.row_height(&text_font(ui)));
-        let height = line_height.max(ui.spacing().interact_size.y) + 6.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        // The view starts right under the header.
-        ui.add_space(-ui.spacing().item_spacing.y);
-        let palette = Palette::new(ui.visuals().dark_mode);
-        ui.painter().rect_filled(rect, 0.0, palette.gutter);
-        let size = ui.spacing().interact_size.y;
-        let middle = Rect::from_center_size(rect.center(), vec2(size, size));
-        let halves = [
-            Rect::from_min_max(rect.min, pos2(middle.left(), rect.bottom())),
-            Rect::from_min_max(pos2(middle.right(), rect.top()), rect.max),
-        ];
-        let mut requests = Vec::new();
-        for (side, half) in halves.into_iter().enumerate() {
-            let layout = if side == 0 {
-                egui::Layout::left_to_right(egui::Align::Center)
-            } else {
-                egui::Layout::right_to_left(egui::Align::Center)
-            };
-            let mut half_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(half.shrink2(vec2(TEXT_MARGIN, 0.0)))
-                    .layout(layout),
-            );
-            half_ui.shrink_clip_rect(half);
-            let button = if side == 0 {
-                self.tools.files_button(&mut half_ui)
-            } else {
-                self.tools.history_button(&mut half_ui)
-            };
-            requests.extend(button);
-            let pane = &self.panes[side];
-            let name = pane
-                .path
-                .file_name()
-                .map_or_else(|| pane.label.clone(), |n| n.to_string_lossy().into_owned());
-            half_ui
-                .add(egui::Label::new(RichText::new(name).strong()).truncate())
-                .on_hover_text(&pane.label);
-        }
-        let mut middle_ui = ui.new_child(egui::UiBuilder::new().max_rect(middle).layout(
-            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-        ));
-        requests.extend(self.tools.swap_button(&mut middle_ui));
-        if let Some(&tool) = requests.first() {
-            self.tool_request = Some(tool);
-        }
-    }
-
     /// Draws the header of a side, laid out right to left.
     /// Returns whether to change the side, whether to choose a Git point for it,
     /// and a file to open with the default app, or in the file manager if the flag is set.
-    fn header(
-        &mut self,
-        ui: &mut Ui,
-        side: usize,
-    ) -> (bool, bool, Option<(std::path::PathBuf, bool)>) {
+    fn header(&self, ui: &mut Ui, side: usize) -> (bool, bool, Option<(std::path::PathBuf, bool)>) {
         use egui::RichText;
         use egui_phosphor::regular as icon;
         let pane = &self.panes[side];
         let mut change = false;
         let mut pick = false;
         let mut external = None;
-        if side + 1 == self.panes.len()
-            && let Some(tool) = self.tools.history_button(ui)
-        {
-            self.tool_request = Some(tool);
-        }
         ui.weak(RichText::new(pane.info()).small());
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            if side == 0
-                && let Some(tool) = self.tools.files_button(ui)
-            {
-                self.tool_request = Some(tool);
-            }
             let (state, tip) = if pane.note.is_some() {
                 (icon::FILE, "No text to edit")
             } else if pane.is_new_file() {
