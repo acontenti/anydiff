@@ -72,7 +72,8 @@ jobs:
         run: |
           stage="anydiff-$VERSION-${{ matrix.name }}"
           mkdir -p "dist/$stage"
-          cp README.md "dist/$stage/"
+          cp README.md LICENSE "dist/$stage/"
+          cp assets/third-party-licenses.txt "dist/$stage/THIRD-PARTY-LICENSES.txt"
           set -- ${{ join(matrix.targets, ' ') }}
           case "${{ matrix.name }}" in
             windows-*)

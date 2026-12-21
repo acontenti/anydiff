@@ -39,6 +39,19 @@ jobs:
             echo 'os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
           fi
 
+  # The licenses of the dependencies in assets/third-party-licenses.txt must
+  # match Cargo.lock. Run cargo about again after a change of dependencies.
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - run: cargo about generate --locked -o assets/third-party-licenses.txt about.hbs
+      - run: git diff --exit-code -- assets/third-party-licenses.txt
+
   test:
     needs: platforms
     strategy:
