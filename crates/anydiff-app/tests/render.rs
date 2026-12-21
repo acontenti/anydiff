@@ -2804,3 +2804,36 @@ fn the_panel_of_files_shows_the_file_of_a_tab_at_once() {
             .is_some()
     );
 }
+
+/// Text in many scripts finds its fonts among the fonts of the system, as in the window,
+/// where eframe adds the same provider. The harness fails on a character that no font has.
+/// Windows and macOS have fonts for all these scripts. A Linux system may not.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn text_in_other_scripts_takes_fonts_of_the_system() {
+    let text = "Arabic عائشة بنت حسن\nHebrew דוד בן גוריון\nChinese 王小明\n\
+                Japanese 山田 太郎 やまだ\nKorean 김민준\nDevanagari राम प्रसाद\n";
+    let app = App::from_loaded(Loaded::Files(
+        input("a.txt", text),
+        input("b.txt", &text.replace("王小明", "李华")),
+    ));
+    // The provider comes before the first text is laid out, as eframe adds it.
+    let mut provider = Some(std::sync::Arc::new(
+        egui_system_font_provider::SystemFontProvider::new(),
+    ));
+    let mut harness = Harness::builder()
+        .with_size([900.0, 300.0])
+        .with_max_steps(64)
+        .wgpu()
+        .build_ui_state(
+            move |ui, app: &mut App| {
+                if let Some(provider) = provider.take() {
+                    ui.ctx().add_font_provider(provider);
+                }
+                app.show(ui);
+            },
+            app,
+        );
+    harness.run();
+    save(&mut harness, "other_scripts");
+}

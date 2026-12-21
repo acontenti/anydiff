@@ -136,7 +136,7 @@ git config --global mergetool.anydiff.trustExitCode true
 
 ## Window
 
-The window shows two files side by side, or the tree of two folders. It uses the fonts of the system. The button at the top right switches between the system theme, light and dark.
+The window shows two files side by side, or the tree of two folders. It uses the fonts of the system. A character that these fonts lack, as in Arabic, Chinese or Devanagari, takes a font of the system that has it, as the system itself chooses. The button at the top right switches between the system theme, light and dark.
 
 Choosing what to compare:
 

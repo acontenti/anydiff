@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 anydiff-core = { path = "../anydiff-core" }
 dirs = "7.0.0"
-eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "system_fonts", "wayland", "x11"] }
 egui = "0.38"
 egui-phosphor = "0.15"
 encoding_rs = "0.8.44"
@@ -24,5 +24,6 @@ two-face = { version = "0.5.3", default-features = false, features = ["syntect-f
 
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["snapshot", "wgpu"] }
+egui_system_font_provider = "0.38"
 anydiff-testutil = { path = "../anydiff-testutil" }
 dunce = "1.0.5"
