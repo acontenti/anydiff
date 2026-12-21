@@ -659,6 +659,11 @@ impl FileView {
         self.offsets.clone()
     }
 
+    /// The first visible row of the unified view, with a fraction while scrolling.
+    pub fn unified_top(&self) -> f32 {
+        self.unified_offset
+    }
+
     /// Points that the text of the panes is scrolled to the left.
     pub fn horizontal_scroll(&self) -> f32 {
         self.horizontal
@@ -3654,7 +3659,13 @@ impl FileView {
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
         let palette = Palette::new(ui.visuals().dark_mode);
         let dark = ui.visuals().dark_mode;
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let (full, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        // The overview of the changes is at the right, the horizontal scroll bar at the bottom.
+        let overview = Rect::from_min_max(
+            pos2(full.right() - OVERVIEW_WIDTH, full.top()),
+            pos2(full.right(), full.bottom() - SCROLL_BAR_HEIGHT),
+        );
+        let rect = Rect::from_min_max(full.min, pos2(overview.left(), overview.bottom()));
         let visible = rect.height() / line_height;
         let lines = self.panes[0]
             .editor
@@ -3697,9 +3708,49 @@ impl FileView {
         };
         let row_at = |offset: f32, y: f32| row_of_screen((y - rect.top()) / line_height + offset);
         let fold_under = |rows: &[Row], offset: f32, pos: Option<egui::Pos2>| {
-            let row = rows.get(row_at(offset, pos?.y))?;
+            let pos = pos.filter(|pos| rect.contains(*pos))?;
+            let row = rows.get(row_at(offset, pos.y))?;
             matches!(row.kind, RowKind::Fold(_)).then_some(row.left?)
         };
+        let horizontal_bar = Rect::from_min_max(
+            pos2(text_rect.left(), rect.bottom()),
+            pos2(text_rect.right(), full.bottom()),
+        );
+        let content =
+            self.panes.iter().map(Pane::max_columns).max().unwrap_or(0) as f32 * digit_width + 40.0;
+        let max_horizontal = (content - text_rect.width()).max(0.0);
+        let scrolls_sideways = wrap.is_none() && max_horizontal > 0.0;
+        // A press on a scroll bar drags it until the release, also outside the bar.
+        let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
+        if !down {
+            self.bar_drag = None;
+        }
+        if pressed
+            && response.hovered()
+            && let Some(pos) = response.hover_pos()
+        {
+            self.bar_drag = if overview.contains(pos) {
+                Some(BarDrag::Overview(1))
+            } else if scrolls_sideways && horizontal_bar.contains(pos) {
+                Some(BarDrag::Horizontal(0))
+            } else {
+                None
+            };
+        }
+        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+            match self.bar_drag {
+                Some(BarDrag::Overview(_)) => {
+                    let fraction = ((pos.y - overview.top()) / overview.height()).clamp(0.0, 1.0);
+                    self.unified_offset = fraction * total - visible / 2.0;
+                }
+                Some(BarDrag::Horizontal(_)) => {
+                    let fraction =
+                        ((pos.x - horizontal_bar.left()) / horizontal_bar.width()).clamp(0.0, 1.0);
+                    self.horizontal = fraction * content - text_rect.width() / 2.0;
+                }
+                None => {}
+            }
+        }
         if fold_under(&self.rows, self.unified_offset, response.hover_pos()).is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -3732,6 +3783,7 @@ impl FileView {
             self.unified_offset = start_of(self.hunk_rows[target]) - visible / 3.0;
         }
         self.unified_offset = clamp_offset(self.unified_offset, total as u32, visible);
+        self.horizontal = self.horizontal.clamp(0.0, max_horizontal);
 
         let styles = [
             self.panes[0].styles(ui.ctx(), dark),
@@ -3863,6 +3915,50 @@ impl FileView {
                 );
             }
             text_painter.galley(origin, galley, palette.text);
+        }
+
+        // The overview: a mark for each change, and the part of the view on the screen
+        let frame_color = ui.visuals().text_color();
+        let painter = ui.painter_at(full);
+        painter.rect_filled(overview, 0.0, palette.gutter);
+        let total = total.max(1.0);
+        let overview_y = |screen_row: f32| overview.top() + screen_row / total * overview.height();
+        for (h, &start) in self.hunk_rows.iter().enumerate() {
+            if !self.links[0].shown.get(h).copied().unwrap_or(false) {
+                continue;
+            }
+            let (left, right) = &self.links[0].blocks.hunks[h];
+            let top = overview_y(start_of(start));
+            let bottom = overview_y(start_of(start + left.len() + right.len())).max(top + 2.0);
+            let marker =
+                Rect::from_x_y_ranges(overview.left() + 2.0..=overview.right() - 2.0, top..=bottom);
+            painter.rect_filled(marker, 1.0, palette.word(self.links[0].kinds[h]));
+            if self.current == Some(h) {
+                painter.rect_stroke(
+                    marker.expand(1.5),
+                    2.0,
+                    Stroke::new(1.5, palette.current),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+        let top = overview_y(self.unified_offset);
+        let bottom = overview_y(self.unified_offset + visible).min(overview.bottom());
+        let thumb =
+            Rect::from_x_y_ranges(overview.left() + 1.0..=overview.right() - 1.0, top..=bottom);
+        painter.rect_filled(thumb, 3.0, frame_color.gamma_multiply(0.12));
+        painter.rect_stroke(
+            thumb,
+            3.0,
+            Stroke::new(1.0, frame_color.gamma_multiply(0.35)),
+            egui::StrokeKind::Inside,
+        );
+        if scrolls_sideways {
+            let bar = horizontal_bar;
+            let start = bar.left() + self.horizontal / content * bar.width();
+            let end = (start + text_rect.width() / content * bar.width()).min(bar.right());
+            let thumb = Rect::from_x_y_ranges(start..=end, bar.top() + 1.5..=bar.bottom() - 1.5);
+            painter.rect_filled(thumb, 3.0, frame_color.gamma_multiply(0.3));
         }
     }
 }

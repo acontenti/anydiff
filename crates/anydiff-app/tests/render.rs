@@ -2922,4 +2922,29 @@ fn a_dragged_scroll_bar_scrolls_also_away_from_it() {
     assert!(scrolled > 1000.0, "{scrolled}");
     assert_eq!(harness.state_mut().file_view().unwrap().cursor(), (0, 0));
     button(&mut harness, egui::pos2(600.0, 200.0), false);
+
+    // The unified view has the same bar at the right, with a mark for each change.
+    let app = App::from_loaded(Loaded::Files(
+        input("a.txt", &text),
+        input("b.txt", &text.replace("line 150\n", "changed\n")),
+    ));
+    let mut harness = start_harness(app, [1000.0, 400.0]);
+    let view = harness.state_mut().file_view().unwrap();
+    view.mode = anydiff_app::ViewMode::Unified;
+    view.set_collapse(false);
+    harness.run();
+    save(&mut harness, "scroll_bar_unified");
+    let bar = egui::pos2(983.0, 100.0);
+    move_to(&mut harness, bar);
+    button(&mut harness, bar, true);
+    move_to(&mut harness, egui::pos2(900.0, 200.0));
+    move_to(&mut harness, egui::pos2(500.0, 300.0));
+    let unified = harness.state_mut().file_view().unwrap().unified_top();
+    assert!(unified > 150.0, "{unified}");
+    button(&mut harness, egui::pos2(500.0, 300.0), false);
+    move_to(&mut harness, egui::pos2(500.0, 120.0));
+    assert_eq!(
+        harness.state_mut().file_view().unwrap().unified_top(),
+        unified
+    );
 }
