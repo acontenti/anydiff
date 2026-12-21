@@ -5,6 +5,7 @@ mod print_history;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
+use anydiff_app::Open;
 use anydiff_core::{
     CompareOptions, Content, DiffOptions, HistoryOptions, LineEnding, LinePattern, Locator,
     NodeKind, Source, Whitespace,
@@ -20,8 +21,9 @@ anydiff [OPTIONS]
        anydiff --history [OPTIONS] PATH";
 
 const AFTER_HELP: &str = "\
-Without --print, --json or --history, anydiff opens a window and returns at once.
-Without files the window starts with a screen that chooses them.
+Without --print, --json or --history, anydiff opens the comparison in a new tab of the anydiff
+window that had the focus last, or in a new window if there is none, and returns at once.
+Without files the tab shows a screen that chooses them.
 
 With three files, anydiff merges the changes from BASE to LEFT and from BASE to RIGHT.
 The window saves the result to --output, or to BASE if it is a file on disk. With --wait the
@@ -53,9 +55,15 @@ struct Cli {
     /// Print the result as JSON instead of opening a window
     #[arg(long)]
     json: bool,
-    /// Wait until the window is closed
+    /// Open a new window and wait until it is closed
     #[arg(long, conflicts_with_all = ["print", "json", "history"])]
     wait: bool,
+    /// Open a new window instead of a tab in the window that had the focus last
+    #[arg(long, conflicts_with_all = ["print", "json", "history"])]
+    new_window: bool,
+    /// Run the window in this process. open_window starts the window process with it.
+    #[arg(long, hide = true)]
+    window_process: bool,
     /// Print the commits that changed LEFT, newest first, following renames
     #[arg(long)]
     history: bool,
@@ -160,12 +168,7 @@ fn line_pattern(text: &str) -> Result<LinePattern, String> {
 }
 
 fn main() -> ExitCode {
-    let mut cli = Cli::parse();
-    // There is no terminal to return to, so the window opens in this process
-    if started_from_desktop() {
-        cli.wait = true;
-    }
-    match run(cli) {
+    match run(Cli::parse()) {
         Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");
@@ -182,11 +185,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
         if cli.print || cli.json || cli.output.is_some() {
             bail!("give two files or folders to compare");
         }
-        if cli.wait {
-            anydiff_app::run(None, cli.window_options()).map_err(anyhow::Error::msg)?;
-        } else {
-            open_window()?;
-        }
+        show(
+            &cli,
+            Open {
+                options: cli.window_options(),
+                ..Open::default()
+            },
+        )?;
         return Ok(ExitCode::SUCCESS);
     };
     if cli.history {
@@ -216,15 +221,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
     }
 
     if !cli.print && !cli.json {
-        if cli.wait {
-            anydiff_app::run(
-                Some([left.locator().clone(), right.locator().clone()]),
-                cli.window_options(),
-            )
-            .map_err(anyhow::Error::msg)?;
-        } else {
-            open_window()?;
-        }
+        show(
+            &cli,
+            Open {
+                sides: vec![left.locator().clone(), right.locator().clone()],
+                output: None,
+                options: cli.window_options(),
+            },
+        )?;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -288,11 +292,18 @@ fn merge(cli: &Cli, left: &str, base: &str, right: &str) -> Result<ExitCode> {
             ),
         },
     };
+    let [left, base, right] = sources.map(|s| s.locator().clone());
     if !cli.wait {
-        open_window()?;
+        show(
+            cli,
+            Open {
+                sides: vec![left, base, right],
+                output: Some(output),
+                options: cli.window_options(),
+            },
+        )?;
         return Ok(ExitCode::SUCCESS);
     }
-    let [left, base, right] = sources.map(|s| s.locator().clone());
     let succeeded = anydiff_app::run_merge([left, base, right], output, cli.window_options())
         .map_err(anyhow::Error::msg)?;
     Ok(ExitCode::from(u8::from(!succeeded)))
@@ -458,13 +469,33 @@ fn eol_name(line_ending: LineEnding) -> &'static str {
     }
 }
 
-/// Starts this command again with `--wait` as a process that outlives this one and its terminal.
+/// Opens a comparison in a new tab of the anydiff window that had the focus last.
+/// With `--wait` or `--new-window`, or without such a window, it opens a new window.
+/// Only a window opened without `--wait` takes the comparisons of later commands.
+fn show(cli: &Cli, open: Open) -> Result<()> {
+    if cli.wait {
+        return anydiff_app::run(open, false).map_err(anyhow::Error::msg);
+    }
+    if cli.window_process {
+        return anydiff_app::run(open, true).map_err(anyhow::Error::msg);
+    }
+    if !cli.new_window && anydiff_app::instance::send(&open) {
+        return Ok(());
+    }
+    // There is no terminal to return to, so the window opens in this process
+    if started_from_desktop() {
+        return anydiff_app::run(open, true).map_err(anyhow::Error::msg);
+    }
+    open_window()
+}
+
+/// Starts this command again as the window process, which outlives this one and its terminal.
 fn open_window() -> Result<()> {
     use std::process::{Command, Stdio};
     let mut command = Command::new(std::env::current_exe()?);
     command
         .args(std::env::args_os().skip(1))
-        .arg("--wait")
+        .arg("--window-process")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

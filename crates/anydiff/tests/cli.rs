@@ -318,6 +318,8 @@ fn argument_errors() {
     assert_eq!(history.status.code(), Some(2));
     let wait = anydiff(&repo, &["--wait", "--print", "a.txt", "b.txt"]);
     assert_eq!(wait.status.code(), Some(2));
+    let new_window = anydiff(&repo, &["--new-window", "--json", "a.txt", "b.txt"]);
+    assert_eq!(new_window.status.code(), Some(2));
     // Without files only the window can choose them.
     for args in [
         &["--print"][..],

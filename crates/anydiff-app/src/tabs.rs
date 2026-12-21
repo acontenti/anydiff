@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 
 use anydiff_core::{DiffOptions, Locator};
 use egui::{Key, Modifiers, Ui};
@@ -14,6 +15,7 @@ use crate::commands::{Command, Context};
 use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
 use crate::history_panel::HistoryPanel;
+use crate::instance::{self, Open, Registration};
 use crate::palette::{self, Outcome, Palette};
 use crate::settings::{STORAGE_KEY, Settings};
 use crate::start::{Recents, StartScreen};
@@ -34,6 +36,17 @@ pub struct App {
     palette: Option<Palette>,
     /// The sheet of keyboard shortcuts is open.
     sheet: bool,
+    /// The comparisons that other anydiff commands send to this window.
+    incoming: Option<Incoming>,
+    /// The window had the focus in the last frame.
+    focused: bool,
+}
+
+/// The comparisons that other anydiff commands send, and the place of the window in the
+/// registry of windows that take them.
+struct Incoming {
+    receiver: Receiver<Open>,
+    registration: Registration,
 }
 
 /// Key of the tabs of the last session in the storage of eframe.
@@ -53,7 +66,65 @@ impl App {
             closed: Vec::new(),
             palette: None,
             sheet: false,
+            incoming: None,
+            focused: false,
         }
+    }
+
+    /// Takes the comparisons that later anydiff commands send, and opens them in new tabs.
+    /// Without a data folder, or if the named pipe or socket cannot be made, the window works
+    /// without them.
+    pub fn with_listener(mut self, ctx: &egui::Context) -> App {
+        if let Some(file) = instance::registry_of_user()
+            && let Ok((receiver, registration)) = instance::listen(file, ctx.clone())
+        {
+            self.incoming = Some(Incoming {
+                receiver,
+                registration,
+            });
+        }
+        self
+    }
+
+    /// Opens a comparison in a new tab and shows it. An empty start screen gives its place to it.
+    pub fn open_tab(&mut self, open: Open, ctx: &egui::Context) {
+        let tab = self.tab().incoming(open, ctx);
+        if self.tabs.len() == 1 && self.tab().is_empty_start() {
+            self.tabs.clear();
+            self.active = 0;
+        }
+        self.tabs.push(tab);
+        let last = self.tabs.len() - 1;
+        if last == 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                self.tab().window_title.clone(),
+            ));
+        }
+        self.select(last, ctx);
+    }
+
+    /// Opens the comparisons that arrived, and brings the window to the front for them.
+    /// Lists the window first in the registry when it gets the focus.
+    fn take_incoming(&mut self, ctx: &egui::Context) {
+        let Some(incoming) = &self.incoming else {
+            return;
+        };
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(false);
+        if focused && !self.focused {
+            incoming.registration.put_first();
+        }
+        self.focused = focused;
+        let opens: Vec<Open> = incoming.receiver.try_iter().collect();
+        if opens.is_empty() {
+            return;
+        }
+        for open in opens {
+            self.open_tab(open, ctx);
+        }
+        // winit brings a minimized window to the front only after it is restored.
+        // On a window that is not minimized, winit does nothing for this command.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     /// The start screen, with an empty list of recent comparisons.
@@ -486,6 +557,11 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// eframe calls this before each frame, and also while the window is minimized.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.take_incoming(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }
@@ -505,33 +581,46 @@ impl eframe::App for App {
 }
 
 /// Opens the window and blocks until it is closed.
-/// With two sides the window compares them, without sides it shows the start screen.
-/// Without `options` the window uses the options saved by its last run.
-pub fn run(sides: Option<[Locator; 2]>, options: Option<DiffOptions>) -> Result<(), String> {
-    let title = match &sides {
-        Some([left, right]) => format!("{left}  vs  {right}  - anydiff"),
-        None => "anydiff".to_string(),
+/// With two sides the window compares them, with three sides and an output it merges them,
+/// and without sides it shows the start screen.
+/// Without options the window uses the options saved by its last run.
+/// With `listen` the window also opens the comparisons that later anydiff commands send.
+pub fn run(open: Open, listen: bool) -> Result<(), String> {
+    let title = match (open.sides.as_slice(), &open.output) {
+        ([left, right], _) => format!("{left}  vs  {right}  - anydiff"),
+        ([_, _, _], Some(output)) => format!("Merge into {}  - anydiff", output.display()),
+        _ => "anydiff".to_string(),
     };
-    let restore = sides.is_none();
+    let restore = open.sides.is_empty();
     eframe::run_native(
         "anydiff",
         native_options(title),
         Box::new(move |cc| {
             let settings = Settings::load(cc.storage);
-            let options = options.unwrap_or(settings.options);
-            let app = match sides {
-                Some([left, right]) => App::new(left, right, options, &cc.egui_ctx),
-                None => App::start().with_options(options),
+            let options = open.options.unwrap_or(settings.options);
+            let ctx = &cc.egui_ctx;
+            let app = match (open.sides.as_slice(), open.output) {
+                ([left, right], _) => App::new(left.clone(), right.clone(), options, ctx),
+                ([left, base, right], Some(output)) => App::new_merge(
+                    [left.clone(), base.clone(), right.clone()],
+                    output,
+                    options,
+                    ctx,
+                ),
+                _ => App::start().with_options(options),
             };
             let mut app = app
                 .with_recents(Recents::of_user())
-                .with_settings(&settings, &cc.egui_ctx);
+                .with_settings(&settings, ctx);
             // Without files, the tabs of the last session open again if the user wants them.
             if restore
                 && settings.restore_tabs
                 && let Some(text) = cc.storage.and_then(|s| s.get_string(TABS_KEY))
             {
-                app = app.with_session(&text, &cc.egui_ctx);
+                app = app.with_session(&text, ctx);
+            }
+            if listen {
+                app = app.with_listener(ctx);
             }
             Ok(Box::new(app))
         }),

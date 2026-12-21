@@ -13,13 +13,14 @@ anydiff --history [OPTIONS] PATH
 
 | Command | Result |
 | --- | --- |
-| `anydiff` | Opens a window that chooses what to compare |
-| `anydiff A B` | Opens a window that compares two files or two folders, and returns at once |
-| `anydiff --wait A B` | Opens the window and returns when it is closed |
+| `anydiff` | Opens a tab that chooses what to compare |
+| `anydiff A B` | Opens a tab that compares two files or two folders, and returns at once |
+| `anydiff --new-window A B` | Opens the comparison in a new window |
+| `anydiff --wait A B` | Opens a new window and returns when it is closed |
 | `anydiff --print A B` | Prints a unified diff of two files, or the list of files that differ between two folders |
 | `anydiff --json A B` | Prints the same result as JSON |
 | `anydiff --history L` | Prints the commits that changed a file or folder, following renames |
-| `anydiff L BASE R` | Opens a window that merges the changes from `BASE` to `L` and to `R` |
+| `anydiff L BASE R` | Opens a tab that merges the changes from `BASE` to `L` and to `R` |
 | `anydiff --print L BASE R` | Prints the merge, with conflict markers |
 
 ```
@@ -30,7 +31,15 @@ anydiff --history -n 20 lib/parser/lexer.cpp
 
 With `--print` and `--json` the exit code is 0 if the sides are equal, 1 if they differ and 2 on error.
 
-`anydiff A B` checks both locators before it starts the window process, so errors reach the caller.
+`anydiff A B` checks both locators before it opens the tab or starts the window process, so errors reach the caller.
+
+### Tabs and windows
+
+- The comparison opens in a new tab of the anydiff window that had the focus last, and that window comes to the front. A folder comparison is a new group of tabs. An empty start screen gives its place to the new tab.
+- Without an anydiff window, or with `--new-window`, the comparison opens in a new window.
+- `--wait` always opens a new window, which takes no comparisons of later commands. A merge with `--wait`, as Git starts it, is the same.
+- The comparison options of the command line apply to the new tab. Without them the tab takes the options of the tab shown.
+- Each window takes comparisons on a named pipe on Windows, and on a socket in the runtime folder on Linux or the temporary folder on macOS. `windows.txt` in the `anydiff` folder of the data folder of the user, next to `recent.txt`, lists the windows, the one that had the focus last first.
 
 ### Locators
 

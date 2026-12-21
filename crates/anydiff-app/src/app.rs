@@ -14,6 +14,7 @@ use crate::commands::{Command, Context};
 use crate::file_view::{Display, FileView, ViewMode};
 use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
+use crate::instance::Open;
 use crate::pane::FileInput;
 use crate::point_picker::{PickerAction, PointPicker};
 use crate::settings::Settings;
@@ -1532,6 +1533,30 @@ impl Session {
             ..closed.request
         };
         tab.open(request, ctx);
+        tab
+    }
+
+    /// A new tab that opens a comparison sent by another anydiff command,
+    /// or the start screen if it has no sides.
+    pub(crate) fn incoming(&self, open: Open, ctx: &egui::Context) -> Session {
+        let mut tab = self.new_tab();
+        let sides: Vec<String> = open.sides.iter().map(ToString::to_string).collect();
+        tab.screen = Screen::Start(StartScreen::with_sides(&sides));
+        if let Some(options) = open.options {
+            tab.options = options;
+        }
+        if !open.sides.is_empty() {
+            let request = Request {
+                sides: open.sides,
+                output: open.output,
+                over_folders: false,
+                missing_ok: false,
+                remember: true,
+                texts: Texts::default(),
+                refresh: false,
+            };
+            tab.open(request, ctx);
+        }
         tab
     }
 

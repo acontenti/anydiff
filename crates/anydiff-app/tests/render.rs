@@ -2583,3 +2583,43 @@ fn swapped_folders_open_their_files_again() {
     let separator = std::path::MAIN_SEPARATOR;
     assert!(shown_file(&mut harness).contains(&format!("a{separator}two.txt")));
 }
+
+#[test]
+fn comparisons_of_other_commands_open_in_new_tabs() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/x.txt", "one\n")
+        .write("b/x.txt", "two\n")
+        .write("c.txt", "c\n")
+        .write("d.txt", "d\n");
+    let side = |name: &str| anydiff_core::Locator::disk(repo.path().join(name));
+    let mut harness = start_harness(App::start(), [1000.0, 520.0]);
+    let ctx = harness.ctx.clone();
+
+    // The empty start screen gives its place to the folders
+    let folders = anydiff_app::Open {
+        sides: vec![side("a"), side("b")],
+        ..anydiff_app::Open::default()
+    };
+    harness.state_mut().open_tab(folders, &ctx);
+    wait_until_loaded(&mut harness);
+    assert_eq!(harness.state().tabs().0.len(), 1);
+    assert!(harness.state_mut().folder_view().is_some());
+
+    let files = anydiff_app::Open {
+        sides: vec![side("c.txt"), side("d.txt")],
+        ..anydiff_app::Open::default()
+    };
+    harness.state_mut().open_tab(files, &ctx);
+    wait_until_loaded(&mut harness);
+    assert_eq!(harness.state().tabs().0.len(), 2);
+    assert_eq!(harness.state().tabs().1, 1);
+    assert!(harness.state_mut().file_view().is_some());
+
+    harness
+        .state_mut()
+        .open_tab(anydiff_app::Open::default(), &ctx);
+    harness.run();
+    assert_eq!(harness.state().tabs().0.len(), 3);
+    assert_eq!(harness.state().tabs().1, 2);
+    assert!(harness.state_mut().start_screen().is_some());
+}
