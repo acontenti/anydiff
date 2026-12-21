@@ -2749,3 +2749,54 @@ fn rules_of_the_command_line_stay_with_the_folders() {
         paired.iter().map(|(l, r)| (r.clone(), l.clone())).collect();
     assert_eq!(pairs(&mut harness), swapped);
 }
+
+#[test]
+fn the_panel_of_files_shows_the_file_of_a_tab_at_once() {
+    use egui::accesskit::Role;
+    let repo = anydiff_testutil::TestRepo::new();
+    for i in 0..60 {
+        repo.write(&format!("a/f{i:02}.txt"), "a\n")
+            .write(&format!("b/f{i:02}.txt"), "b\n");
+    }
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = Harness::builder()
+        .with_size([760.0, 420.0])
+        .with_max_steps(200)
+        .with_step_dt(1.0 / 60.0)
+        .wgpu()
+        .build_ui_state(|ui, app: &mut App| app.show(ui), App::start());
+    harness.run();
+    open_from_start(&mut harness, &path("a"), &path("b"));
+    for i in [0, 50] {
+        harness.state_mut().folder_view().unwrap().open_request = Some((i, true));
+        harness.run();
+    }
+    // The first frame after a click on a tab shows its file in the list, where it stays.
+    for name in ["f00.txt", "f50.txt"] {
+        harness.get_by_role_and_label(Role::Tab, name).click();
+        harness.step();
+        let first = harness
+            .query_by_role_and_label(Role::TreeItem, name)
+            .map(|node| node.rect().top());
+        harness.run();
+        let last = harness
+            .query_by_role_and_label(Role::TreeItem, name)
+            .map(|node| node.rect().top());
+        assert!(first.is_some(), "{name}");
+        assert_eq!(first, last, "{name}");
+    }
+
+    // A file opened from the tree of the folders is in view in the list at once.
+    harness
+        .get_by_role_and_label(Role::Tab, &pair_title("a", "b"))
+        .click();
+    harness.run();
+    harness.state_mut().folder_view().unwrap().open_request = Some((30, true));
+    harness.step();
+    harness.step();
+    assert!(
+        harness
+            .query_by_role_and_label(Role::TreeItem, "f30.txt")
+            .is_some()
+    );
+}

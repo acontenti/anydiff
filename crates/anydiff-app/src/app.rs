@@ -860,6 +860,16 @@ impl Session {
         match action {
             TitleAction::None => {}
             TitleAction::Start => self.tab_event = Some(TabEvent::New),
+            // A tab of this group shows at once, so that this frame does not draw the old one.
+            TitleAction::Tab(TabEvent::Select(target))
+                if self.is_group()
+                    && self
+                        .strip
+                        .get(self.strip_index)
+                        .is_some_and(|tab| tab.target.session == target.session) =>
+            {
+                self.select_file_tab(target.file, &ctx);
+            }
             TitleAction::Tab(event) => self.tab_event = Some(event),
             TitleAction::Command(command) => self.command = Some(command),
         }
@@ -1216,7 +1226,7 @@ impl Session {
         } = &mut self.screen
         {
             *file = Some(Box::new(view));
-            folders.view.select_pair(index, step.is_some());
+            folders.view.select_pair(index, true);
         }
         self.file_sides = Some(sides);
         self.file_texts = Texts::default();

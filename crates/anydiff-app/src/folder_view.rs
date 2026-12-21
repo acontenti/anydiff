@@ -181,6 +181,8 @@ pub struct FolderView {
     pub action_request: Option<FolderAction>,
     /// Scroll the panel of files to the selected row in the next frame.
     scroll_to_selected: bool,
+    /// The rows of the panel of files in view in the last frame, some of them in part.
+    panel_rows: std::ops::Range<usize>,
     /// The pair whose file is open over the view, for the next and previous file.
     opened: Option<usize>,
 }
@@ -219,6 +221,7 @@ impl FolderView {
             roots: [None, None],
             action_request: None,
             scroll_to_selected: false,
+            panel_rows: 0..0,
             opened: None,
         };
         view.rebuild_rows();
@@ -1215,8 +1218,11 @@ impl FolderView {
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("anydiff file panel")
             .auto_shrink(false);
+        // A selected row that is in view in full stays where it is.
+        let in_view = |row: usize| self.panel_rows.start < row && row + 1 < self.panel_rows.end;
         if std::mem::take(&mut self.scroll_to_selected)
             && let Some(selected) = self.selected
+            && !in_view(selected)
         {
             let offset = selected as f32 * row_height - ui.available_height() / 2.0;
             scroll = scroll.vertical_scroll_offset(offset.max(0.0));
@@ -1224,6 +1230,7 @@ impl FolderView {
         // `show_rows` places the rows with the spacing of the ui it is given.
         ui.spacing_mut().item_spacing.y = 0.0;
         scroll.show_rows(ui, row_height, self.rows.len(), |ui, range| {
+            self.panel_rows = range.clone();
             for row_index in range {
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
