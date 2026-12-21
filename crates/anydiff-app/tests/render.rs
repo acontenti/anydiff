@@ -2948,3 +2948,53 @@ fn a_dragged_scroll_bar_scrolls_also_away_from_it() {
         unified
     );
 }
+
+#[test]
+fn the_wheel_scrolls_by_whole_lines() {
+    let text: String = (0..300).map(|i| format!("line {i}\n")).collect();
+    let app = App::from_loaded(Loaded::Files(
+        input("a.txt", &text),
+        input("b.txt", &text.replace("line 150\n", "changed\n")),
+    ));
+    let mut harness = start_harness(app, [1000.0, 400.0]);
+    let wheel = |harness: &mut Harness<'_, App>, unit: egui::MouseWheelUnit, y: f32| {
+        harness.event(egui::Event::PointerMoved(egui::pos2(700.0, 200.0)));
+        harness.event(egui::Event::MouseWheel {
+            unit,
+            delta: egui::vec2(0.0, y),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+    };
+    let top =
+        |harness: &mut Harness<'_, App>| harness.state_mut().file_view().unwrap().top_lines()[1];
+    use egui::MouseWheelUnit::{Line, Point};
+
+    // A notch is three lines, at once.
+    wheel(&mut harness, Line, -1.0);
+    assert_eq!(top(&mut harness), 3.0);
+    // Half notches add up.
+    wheel(&mut harness, Line, -0.5);
+    assert_eq!(top(&mut harness), 4.0);
+    wheel(&mut harness, Line, -0.5);
+    assert_eq!(top(&mut harness), 6.0);
+    // The points of a touchpad move by a line once they make one.
+    wheel(&mut harness, Point, -5.0);
+    assert_eq!(top(&mut harness), 6.0);
+    wheel(&mut harness, Point, -15.0);
+    assert_eq!(top(&mut harness), 7.0);
+    // Up again
+    wheel(&mut harness, Line, 2.0);
+    assert_eq!(top(&mut harness), 1.0);
+
+    // The unified view moves by whole rows too.
+    harness.state_mut().file_view().unwrap().mode = anydiff_app::ViewMode::Unified;
+    harness.state_mut().file_view().unwrap().set_collapse(false);
+    harness.run();
+    let before = harness.state_mut().file_view().unwrap().unified_top();
+    wheel(&mut harness, Line, -1.0);
+    let after = harness.state_mut().file_view().unwrap().unified_top();
+    assert_eq!(after, before.round() + 3.0);
+}

@@ -294,6 +294,8 @@ fn count_text(count: usize, one: &str, many: &str) -> String {
 const OVERVIEW_WIDTH: f32 = 10.0;
 /// Height of the horizontal scroll bars.
 const SCROLL_BAR_HEIGHT: f32 = 8.0;
+/// Lines that a notch of a mouse wheel scrolls, as Windows does by default.
+const WHEEL_LINES: f32 = 3.0;
 /// Width of the band between two panes.
 const MIDDLE_WIDTH: f32 = 64.0;
 /// Width of the straight part of each band next to each pane, which holds the copy buttons.
@@ -411,6 +413,8 @@ pub struct FileView {
     wrap_cols: Option<usize>,
     /// The scroll bar that the pointer pressed and still drags.
     bar_drag: Option<BarDrag>,
+    /// Points that the wheel scrolled and that do not make a whole line yet, down if positive.
+    wheel_rest: f32,
     /// With line wrap: the first row of each line of each pane, and the count of rows at the end.
     row_starts: Vec<Option<Vec<u32>>>,
     /// With line wrap: the rows of each line of each pane.
@@ -563,6 +567,7 @@ impl FileView {
             offsets: vec![0.0; count],
             wrap_cols: None,
             bar_drag: None,
+            wheel_rest: 0.0,
             row_starts: vec![None; count],
             row_counts: vec![None; count],
             rows_key: vec![(u64::MAX, 0, 0); count],
@@ -2705,6 +2710,42 @@ impl FileView {
         }
     }
 
+    /// Whole lines that the mouse wheel scrolled down in this frame, up if negative.
+    /// A notch is `WHEEL_LINES` lines and a page is `page` lines. The points of a touchpad,
+    /// and parts of a notch, add up to whole lines.
+    fn wheel_lines(&mut self, ui: &Ui, line_height: f32, page: f32) -> f32 {
+        let points: f32 = ui.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|event| match event {
+                    // Shift scrolls sideways and Ctrl zooms
+                    Event::MouseWheel {
+                        unit,
+                        delta,
+                        modifiers,
+                        ..
+                    } if !modifiers.shift && !modifiers.command && !modifiers.ctrl => {
+                        let lines = match unit {
+                            egui::MouseWheelUnit::Point => return Some(-delta.y),
+                            egui::MouseWheelUnit::Line => WHEEL_LINES,
+                            egui::MouseWheelUnit::Page => page,
+                        };
+                        Some(-delta.y * lines * line_height)
+                    }
+                    _ => None,
+                })
+                .sum()
+        });
+        // What is left of the other direction does not count
+        if points * self.wheel_rest < 0.0 {
+            self.wheel_rest = 0.0;
+        }
+        self.wheel_rest += points;
+        let lines = (self.wheel_rest / line_height).trunc();
+        self.wheel_rest -= lines * line_height;
+        lines
+    }
+
     fn handle_scroll(&mut self, ui: &Ui, response: &egui::Response, geometry: &Geometry) {
         if !response.hovered() {
             return;
@@ -2716,8 +2757,11 @@ impl FileView {
             .iter()
             .position(|middle| pointer.is_some_and(|p| p.x < middle.center().x))
             .unwrap_or(self.panes.len() - 1);
-        if delta.y != 0.0 {
-            self.offsets[side] -= delta.y / geometry.line_height;
+        // The wheel moves by whole lines, so that no line is cut at the top
+        let page = (geometry.visible - 1.0).max(1.0);
+        let lines = self.wheel_lines(ui, geometry.line_height, page);
+        if lines != 0.0 {
+            self.offsets[side] = self.offsets[side].round() + lines;
             self.follow(side, geometry.visible);
         }
         if delta.x != 0.0 && self.wrap_cols.is_none() {
@@ -3769,8 +3813,11 @@ impl FileView {
         }
 
         if response.hovered() {
+            let lines = self.wheel_lines(ui, line_height, (visible - 1.0).max(1.0));
+            if lines != 0.0 {
+                self.unified_offset = self.unified_offset.round() + lines;
+            }
             let delta = ui.input(|i| i.smooth_scroll_delta);
-            self.unified_offset -= delta.y / line_height;
             if wrap.is_none() {
                 self.horizontal = (self.horizontal - delta.x).max(0.0);
             }
