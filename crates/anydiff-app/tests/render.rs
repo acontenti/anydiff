@@ -2657,11 +2657,12 @@ fn long_lists_and_many_tabs_fit_the_window() {
     save(&mut harness, "many_tabs");
 
     // At the end of the list of files, the last file is at the bottom of the panel.
-    let first = harness
-        .get_by_role_and_label(egui::accesskit::Role::TreeItem, "f00.txt")
+    // The wheel turns over the row of the file on the screen, which is in view in full.
+    let row = harness
+        .get_by_role_and_label(egui::accesskit::Role::TreeItem, "f09.txt")
         .rect()
         .center();
-    harness.hover_at(first);
+    harness.hover_at(row);
     harness.run();
     for _ in 0..10 {
         harness.event(egui::Event::MouseWheel {
