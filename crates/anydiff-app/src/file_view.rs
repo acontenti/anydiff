@@ -47,6 +47,16 @@ struct Row {
     right: Option<u32>,
 }
 
+/// A scroll bar that the user drags. It scrolls until the button is released, wherever the
+/// pointer goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BarDrag {
+    /// The overview at the left, 0, or at the right, 1.
+    Overview(usize),
+    /// The horizontal bar under a pane.
+    Horizontal(usize),
+}
+
 /// A question shown in a dialog, about a pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dialog {
@@ -399,6 +409,8 @@ pub struct FileView {
     offsets: Vec<f32>,
     /// With line wrap: the columns of a row, the same in every pane so that equal lines align.
     wrap_cols: Option<usize>,
+    /// The scroll bar that the pointer pressed and still drags.
+    bar_drag: Option<BarDrag>,
     /// With line wrap: the first row of each line of each pane, and the count of rows at the end.
     row_starts: Vec<Option<Vec<u32>>>,
     /// With line wrap: the rows of each line of each pane.
@@ -550,6 +562,7 @@ impl FileView {
             mode: ViewMode::SideBySide,
             offsets: vec![0.0; count],
             wrap_cols: None,
+            bar_drag: None,
             row_starts: vec![None; count],
             row_counts: vec![None; count],
             rows_key: vec![(u64::MAX, 0, 0); count],
@@ -644,6 +657,11 @@ impl FileView {
     /// The first visible line of each pane, with a fraction while scrolling.
     pub fn top_lines(&self) -> Vec<f32> {
         self.offsets.clone()
+    }
+
+    /// Points that the text of the panes is scrolled to the left.
+    pub fn horizontal_scroll(&self) -> f32 {
+        self.horizontal
     }
 
     /// Runs a command of the palette that belongs to the file view.
@@ -2555,28 +2573,40 @@ impl FileView {
             return;
         };
         let side = (0..self.panes.len()).find(|&s| geometry.panes[s].contains(point));
-        if response.is_pointer_button_down_on() {
-            for (bar, pane) in [(0, 0), (1, self.panes.len() - 1)] {
+        // A press on a scroll bar drags it until the release, also outside the bar,
+        // and the text under the pointer takes no part.
+        let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
+        if !down {
+            self.bar_drag = None;
+        }
+        if pressed && response.hovered() {
+            let overview = (0..2).find(|&bar| geometry.overviews[bar].contains(point));
+            let horizontal = (0..self.panes.len())
+                .find(|&i| self.wrap_cols.is_none() && geometry.horizontal_bars[i].contains(point));
+            self.bar_drag = overview
+                .map(BarDrag::Overview)
+                .or(horizontal.map(BarDrag::Horizontal));
+        }
+        match self.bar_drag {
+            Some(BarDrag::Overview(bar)) => {
+                let pane = if bar == 0 { 0 } else { self.panes.len() - 1 };
                 let rect = geometry.overviews[bar];
-                if rect.contains(point) {
-                    let total = self.total_rows(pane) as f32;
-                    let fraction = (point.y - rect.top()) / rect.height();
-                    self.offsets[pane] = fraction * total - geometry.visible / 2.0;
-                    self.follow(pane, geometry.visible);
-                    return;
-                }
+                let total = self.total_rows(pane) as f32;
+                let fraction = ((point.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+                self.offsets[pane] = fraction * total - geometry.visible / 2.0;
+                self.follow(pane, geometry.visible);
+                return;
             }
-            for i in 0..self.panes.len() {
+            Some(BarDrag::Horizontal(i)) => {
                 let bar = geometry.horizontal_bars[i];
-                if self.wrap_cols.is_none() && bar.contains(point) {
-                    let content = self.content_width(geometry);
-                    let fraction = (point.x - bar.left()) / bar.width();
-                    let max = (content - geometry.texts[i].width()).max(0.0);
-                    self.horizontal =
-                        (fraction * content - geometry.texts[i].width() / 2.0).clamp(0.0, max);
-                    return;
-                }
+                let content = self.content_width(geometry);
+                let fraction = ((point.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+                let max = (content - geometry.texts[i].width()).max(0.0);
+                self.horizontal =
+                    (fraction * content - geometry.texts[i].width() / 2.0).clamp(0.0, max);
+                return;
             }
+            None => {}
         }
         let Some(side) = side else {
             return;

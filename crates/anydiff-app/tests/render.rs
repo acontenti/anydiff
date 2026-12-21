@@ -2867,3 +2867,59 @@ fn chinese_and_japanese_lines_wrap_inside_the_pane() {
     harness.run();
     save(&mut harness, "wrap_cjk");
 }
+
+#[test]
+fn a_dragged_scroll_bar_scrolls_also_away_from_it() {
+    let text: String = (0..300).map(|i| format!("line {i}\n")).collect();
+    let app = App::from_loaded(Loaded::Files(
+        input("a.txt", &text),
+        input("b.txt", &text.replace("line 150\n", "changed\n")),
+    ));
+    let mut harness = start_harness(app, [1000.0, 400.0]);
+    let button = |harness: &mut Harness<'_, App>, pos: egui::Pos2, pressed: bool| {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+    };
+    let move_to = |harness: &mut Harness<'_, App>, pos: egui::Pos2| {
+        harness.event(egui::Event::PointerMoved(pos));
+        harness.run();
+    };
+    let top =
+        |harness: &mut Harness<'_, App>| harness.state_mut().file_view().unwrap().top_lines()[1];
+
+    // A press at the top of the bar at the right, then the pointer goes down over the text.
+    let bar = egui::pos2(983.0, 120.0);
+    move_to(&mut harness, bar);
+    button(&mut harness, bar, true);
+    move_to(&mut harness, egui::pos2(900.0, 200.0));
+    move_to(&mut harness, egui::pos2(700.0, 300.0));
+    let dragged = top(&mut harness);
+    assert!(dragged > 150.0, "{dragged}");
+    // The text under the pointer was not selected.
+    assert_eq!(harness.state_mut().file_view().unwrap().cursor(), (0, 0));
+    save(&mut harness, "scroll_bar_dragged");
+
+    // After the release the pointer moves without scrolling.
+    button(&mut harness, egui::pos2(700.0, 300.0), false);
+    move_to(&mut harness, egui::pos2(700.0, 130.0));
+    assert_eq!(top(&mut harness), dragged);
+
+    // The bar under a pane scrolls the long lines also when the pointer leaves it upwards.
+    let long = format!("{}\n", "x".repeat(600));
+    let app = App::from_loaded(Loaded::Files(input("a.txt", &long), input("b.txt", &long)));
+    let mut harness = start_harness(app, [1000.0, 400.0]);
+    let bar = egui::pos2(40.0, 353.0);
+    move_to(&mut harness, bar);
+    button(&mut harness, bar, true);
+    move_to(&mut harness, egui::pos2(300.0, 250.0));
+    move_to(&mut harness, egui::pos2(600.0, 200.0));
+    let scrolled = harness.state_mut().file_view().unwrap().horizontal_scroll();
+    assert!(scrolled > 1000.0, "{scrolled}");
+    assert_eq!(harness.state_mut().file_view().unwrap().cursor(), (0, 0));
+    button(&mut harness, egui::pos2(600.0, 200.0), false);
+}
