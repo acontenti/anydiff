@@ -494,3 +494,105 @@ fn index_without_cache_tree_is_listed_in_full() {
         ]
     );
 }
+
+fn rules(
+    include: &[&str],
+    exclude: &[&str],
+    maps: &[(&str, &str)],
+    pairs: &[(&str, &str)],
+) -> CompareOptions {
+    let list = |items: &[&str]| items.iter().map(ToString::to_string).collect();
+    let two = |items: &[(&str, &str)]| {
+        items
+            .iter()
+            .map(|(l, r)| (l.to_string(), r.to_string()))
+            .collect()
+    };
+    CompareOptions {
+        rules: anydiff_core::PathRules {
+            include: list(include),
+            exclude: list(exclude),
+            maps: two(maps),
+            pairs: two(pairs),
+        },
+        ..CompareOptions::default()
+    }
+}
+
+#[test]
+fn excluded_files_take_no_part_also_in_moves() {
+    let repo = TestRepo::new();
+    repo.write("a/keep.txt", "keep\n")
+        .write("a/old/moved.txt", &lines("moved", 10))
+        .write("a/docs/notes.md", "notes\n")
+        .write("b/keep.txt", "keep\n")
+        .write("b/new/moved.txt", &lines("moved", 10))
+        .write("b/notes.md", "other notes\n");
+    let options = rules(&[], &["old/**", "*.md"], &[], &[]);
+    let result = compare(&open(&repo, "a", None), &open(&repo, "b", None), &options).unwrap();
+    assert_eq!(
+        summary(&result),
+        [
+            s(Status::Equal, "keep.txt", "keep.txt"),
+            s(Status::OnlyRight, "", "new/moved.txt"),
+        ]
+    );
+    assert_eq!(result.count(Status::Equal), 1);
+    assert!(result.unused_rules.is_empty());
+
+    let options = rules(&["*.txt"], &[], &[], &[]);
+    let result = compare(&open(&repo, "a", None), &open(&repo, "b", None), &options).unwrap();
+    assert_eq!(
+        summary(&result),
+        [
+            s(Status::Equal, "keep.txt", "keep.txt"),
+            s(Status::Moved, "old/moved.txt", "new/moved.txt"),
+        ]
+    );
+}
+
+#[test]
+fn maps_and_pairs_pair_files_at_other_paths() {
+    let repo = TestRepo::new();
+    repo.write("a/Plugins/Sim/Sim.csproj", &lines("project", 4))
+        .write("a/Plugins/Sim/Unit.cs", &lines("unit", 10))
+        .write("a/Main.sln", &lines("solution", 6))
+        .write("b/Sim/Sim.csproj", &(lines("project", 3) + "changed\n"))
+        .write("b/Sim/Unit.cs", &lines("unit", 10))
+        .write("b/Sim.sln", &lines("other", 6));
+    repo.commit("first");
+    let options = rules(
+        &[],
+        &[],
+        &[("Plugins/Sim", "Sim")],
+        &[("Main.sln", "Sim.sln"), ("Missing.sln", "Sim.sln")],
+    );
+    let result = compare(
+        &open(&repo, "a", Some("HEAD")),
+        &open(&repo, "b", Some("HEAD")),
+        &options,
+    )
+    .unwrap();
+    assert_eq!(
+        summary(&result),
+        [
+            s(Status::Modified, "Main.sln", "Sim.sln"),
+            s(Status::Modified, "Plugins/Sim/Sim.csproj", "Sim/Sim.csproj"),
+            s(Status::Equal, "Plugins/Sim/Unit.cs", "Sim/Unit.cs"),
+        ]
+    );
+    let by: Vec<_> = result.pairs.iter().map(|p| p.paired_by).collect();
+    use anydiff_core::PairedBy;
+    assert_eq!(
+        by,
+        [
+            Some(PairedBy::Rule),
+            Some(PairedBy::Map),
+            Some(PairedBy::Map)
+        ]
+    );
+    assert_eq!(
+        result.unused_rules,
+        ["pair Missing.sln=Sim.sln: Missing.sln is not in the left folder"]
+    );
+}

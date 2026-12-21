@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 
-use anydiff_core::{Comparison, Pair, Status};
+use anydiff_core::{Comparison, Pair, PairedBy, PathRules, Status};
 use serde_json::{Value, json};
 
 const RESET: &str = "\x1b[0m";
@@ -71,11 +71,19 @@ pub fn pair_line(pair: &Pair) -> String {
 }
 
 pub fn pair_json(pair: &Pair) -> Value {
+    let paired_by = pair.paired_by.map(|by| match by {
+        PairedBy::Path => "path",
+        PairedBy::Map => "map",
+        PairedBy::Rule => "pair",
+        PairedBy::Content => "content",
+        PairedBy::Similarity => "similarity",
+    });
     json!({
         "status": status_name(pair.status),
         "left": path(&pair.left),
         "right": path(&pair.right),
         "similarity": pair.similarity,
+        "paired_by": paired_by,
     })
 }
 
@@ -97,9 +105,33 @@ pub fn print_summary(comparison: &Comparison) {
             "note: too many unpaired files to search for similar content. Moved files with changes are listed as D and A."
         );
     }
+    for rule in &comparison.unused_rules {
+        eprintln!("note: --{rule}");
+    }
 }
 
-pub fn print_json(comparison: &Comparison, left: &str, right: &str, all: bool) -> io::Result<()> {
+/// The rules of the comparison, in the JSON output.
+fn rules_json(rules: &PathRules) -> Value {
+    let two = |list: &[(String, String)]| -> Vec<Value> {
+        list.iter()
+            .map(|(left, right)| json!({ "left": left, "right": right }))
+            .collect()
+    };
+    json!({
+        "include": rules.include,
+        "exclude": rules.exclude,
+        "map": two(&rules.maps),
+        "pair": two(&rules.pairs),
+    })
+}
+
+pub fn print_json(
+    comparison: &Comparison,
+    left: &str,
+    right: &str,
+    all: bool,
+    rules: &PathRules,
+) -> io::Result<()> {
     let summary: serde_json::Map<String, Value> = STATUSES
         .iter()
         .map(|&(status, name)| (name.to_string(), json!(comparison.count(status))))
@@ -110,6 +142,8 @@ pub fn print_json(comparison: &Comparison, left: &str, right: &str, all: bool) -
         "right": right,
         "summary": summary,
         "similarity_skipped": comparison.similarity_skipped,
+        "rules": rules_json(rules),
+        "unused_rules": comparison.unused_rules,
         "pairs": pairs,
     });
     if all {

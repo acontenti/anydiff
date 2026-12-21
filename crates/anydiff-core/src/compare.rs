@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use gix::{ObjectId, ThreadSafeRepository};
 use rayon::prelude::*;
 
+use crate::rules::{CompiledRules, PathRules};
 use crate::similarity::{Fingerprint, normalize};
 use crate::source::{Entry, EntryReader, Source};
 use crate::treediff::{EqualFolder, diff_trees};
@@ -20,6 +21,21 @@ pub enum Status {
     OnlyRight,
 }
 
+/// Why a left file and a right file are a pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PairedBy {
+    /// The same path.
+    Path,
+    /// The same path after a map of `PathRules` moved the left path.
+    Map,
+    /// A pair of `PathRules`.
+    Rule,
+    /// The same content.
+    Content,
+    /// Similar content.
+    Similarity,
+}
+
 /// A file of the left folder, the right folder or both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pair {
@@ -28,6 +44,8 @@ pub struct Pair {
     pub status: Status,
     /// Percent of shared content of a `MovedModified` pair.
     pub similarity: Option<u8>,
+    /// Why the two files are a pair. None for a file on one side only.
+    pub paired_by: Option<PairedBy>,
 }
 
 impl Pair {
@@ -40,7 +58,7 @@ impl Pair {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompareOptions {
     /// Pair files at different paths by content.
     pub detect_moves: bool,
@@ -48,6 +66,8 @@ pub struct CompareOptions {
     pub threshold: u8,
     /// Similar content is not searched if unpaired left files times unpaired right files is above this.
     pub max_similarity_checks: u64,
+    /// Which files take part, and which pair by rule.
+    pub rules: PathRules,
 }
 
 impl Default for CompareOptions {
@@ -56,6 +76,7 @@ impl Default for CompareOptions {
             detect_moves: true,
             threshold: 50,
             max_similarity_checks: 4_000_000,
+            rules: PathRules::default(),
         }
     }
 }
@@ -69,6 +90,8 @@ pub struct Comparison {
     pub equal_folders: Vec<EqualFolder>,
     /// True if there were too many unpaired files to search for similar content.
     pub similarity_skipped: bool,
+    /// Rules of `CompareOptions::rules` that found no file, as sentences.
+    pub unused_rules: Vec<String>,
 }
 
 impl Comparison {
@@ -122,7 +145,8 @@ struct Collected {
     right: Vec<Entry>,
     left_ids: Vec<Ids>,
     right_ids: Vec<Ids>,
-    same_path: Vec<(usize, usize)>,
+    /// Pairs that do not need the content: by path, map or rule.
+    same_path: Vec<(usize, usize, PairedBy)>,
     equal_folders: Vec<EqualFolder>,
 }
 
@@ -138,7 +162,23 @@ struct Collected {
 ///    The pairs with the highest score win.
 ///
 /// Empty files are paired only by path.
+///
+/// With `options.rules`, the files that the patterns leave out take no part, the pairs of the
+/// rules come first, and maps change the left paths of the first step. Folders are then listed
+/// in full, also in commits.
 pub fn compare(left: &Source, right: &Source, options: &CompareOptions) -> Result<Comparison> {
+    if !options.rules.is_empty() {
+        let rules = options.rules.compile()?;
+        let (collected, unused_rules) = apply_rules(collect_lists(left, right)?, &rules);
+        let mut comparison = pair_files(
+            ReaderOf::Source(left),
+            ReaderOf::Source(right),
+            collected,
+            options,
+        )?;
+        comparison.unused_rules = unused_rules;
+        return Ok(comparison);
+    }
     let collected = match (left.tree(), right.tree()) {
         (Some((left_repo, left_tree)), Some((right_repo, right_tree)))
             if left_tree.kind() == right_tree.kind() =>
@@ -221,7 +261,7 @@ fn pair_files(
 
     // Same path
     let mut modified = Vec::new();
-    for &(i, j) in &same_path {
+    for &(i, j, by) in &same_path {
         left_used[i] = true;
         right_used[j] = true;
         let same =
@@ -229,7 +269,7 @@ fn pair_files(
         if !same {
             modified.push((i, j));
         }
-        pairs.push((i, j, Status::Equal, None));
+        pairs.push((i, j, Status::Equal, None, by));
     }
     let modified_equal =
         equal_after_normalizing(left, &left_entries, right, &right_entries, &modified)?;
@@ -276,7 +316,7 @@ fn pair_files(
             if let Some(j) = best {
                 left_used[i] = true;
                 right_used[j] = true;
-                pairs.push((i, j, Status::Moved, None));
+                pairs.push((i, j, Status::Moved, None, PairedBy::Content));
             }
         }
 
@@ -326,7 +366,13 @@ fn pair_files(
                 }
                 left_used[i] = true;
                 right_used[j] = true;
-                pairs.push((i, j, Status::MovedModified, Some(score)));
+                pairs.push((
+                    i,
+                    j,
+                    Status::MovedModified,
+                    Some(score),
+                    PairedBy::Similarity,
+                ));
             }
         }
     }
@@ -335,11 +381,12 @@ fn pair_files(
     let mut right_entries: Vec<Option<Entry>> = right_entries.into_iter().map(Some).collect();
     let mut result: Vec<Pair> = pairs
         .into_iter()
-        .map(|(i, j, status, similarity)| Pair {
+        .map(|(i, j, status, similarity, by)| Pair {
             left: left_entries[i].take(),
             right: right_entries[j].take(),
             status,
             similarity,
+            paired_by: Some(by),
         })
         .collect();
     result.extend(left_entries.into_iter().flatten().map(|entry| Pair {
@@ -347,18 +394,21 @@ fn pair_files(
         right: None,
         status: Status::OnlyLeft,
         similarity: None,
+        paired_by: None,
     }));
     result.extend(right_entries.into_iter().flatten().map(|entry| Pair {
         left: None,
         right: Some(entry),
         status: Status::OnlyRight,
         similarity: None,
+        paired_by: None,
     }));
     result.sort_by(|a, b| a.path().cmp(b.path()));
     Ok(Comparison {
         pairs: result,
         equal_folders,
         similarity_skipped,
+        unused_rules: Vec::new(),
     })
 }
 
@@ -385,7 +435,11 @@ fn collect_trees(
         right_ids: ids(&diff.right),
         left: diff.left,
         right: diff.right,
-        same_path: diff.same_path,
+        same_path: diff
+            .same_path
+            .into_iter()
+            .map(|(i, j)| (i, j, PairedBy::Path))
+            .collect(),
         equal_folders,
     })
 }
@@ -398,7 +452,11 @@ impl Collected {
             right: self.left,
             left_ids: self.right_ids,
             right_ids: self.left_ids,
-            same_path: self.same_path.into_iter().map(|(i, j)| (j, i)).collect(),
+            same_path: self
+                .same_path
+                .into_iter()
+                .map(|(i, j, by)| (j, i, by))
+                .collect(),
             equal_folders: self.equal_folders,
         }
     }
@@ -511,7 +569,11 @@ fn collect_commit_index(commit: &Source, index: &Source) -> Result<Option<Collec
     let same_path = left
         .iter()
         .enumerate()
-        .filter_map(|(i, e)| right_by_path.get(e.path.as_str()).map(|&j| (i, j)))
+        .filter_map(|(i, e)| {
+            right_by_path
+                .get(e.path.as_str())
+                .map(|&j| (i, j, PairedBy::Path))
+        })
         .collect();
     drop(right_by_path);
     Ok(Some(Collected {
@@ -542,7 +604,11 @@ fn collect_lists(left: &Source, right: &Source) -> Result<Collected> {
     let same_path = left_entries
         .iter()
         .enumerate()
-        .filter_map(|(i, e)| right_by_path.get(e.path.as_str()).map(|&j| (i, j)))
+        .filter_map(|(i, e)| {
+            right_by_path
+                .get(e.path.as_str())
+                .map(|&j| (i, j, PairedBy::Path))
+        })
         .collect();
     drop(right_by_path);
     Ok(Collected {
@@ -553,6 +619,107 @@ fn collect_lists(left: &Source, right: &Source) -> Result<Collected> {
         same_path,
         equal_folders: Vec::new(),
     })
+}
+
+/// Leaves out the files that the patterns of the rules leave out, then pairs the files of the
+/// rules, then the files at the same path after the maps.
+/// Returns the files, and the rules that found no file.
+fn apply_rules(collected: Collected, rules: &CompiledRules) -> (Collected, Vec<String>) {
+    let Collected {
+        left,
+        right,
+        left_ids,
+        right_ids,
+        equal_folders,
+        ..
+    } = collected;
+    // A file that a pair of the rules names takes part, whatever the patterns.
+    let named = |side: usize, path: &str| {
+        rules
+            .pairs
+            .iter()
+            .any(|pair| [&pair.0, &pair.1][side] == path)
+    };
+    let keep = |side: usize, entries: Vec<Entry>, ids: Vec<Ids>| -> (Vec<Entry>, Vec<Ids>) {
+        entries
+            .into_iter()
+            .zip(ids)
+            .filter(|(entry, _)| named(side, &entry.path) || rules.keeps(&entry.path))
+            .unzip()
+    };
+    let (left, left_ids) = keep(0, left, left_ids);
+    let (right, right_ids) = keep(1, right, right_ids);
+
+    let mut unused = Vec::new();
+    let mut same_path = Vec::new();
+    let mut left_taken = vec![false; left.len()];
+    let mut right_taken = vec![false; right.len()];
+    let left_index: HashMap<&str, usize> = left
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (e.path.as_str(), i))
+        .collect();
+    let right_index: HashMap<&str, usize> = right
+        .iter()
+        .enumerate()
+        .map(|(j, e)| (e.path.as_str(), j))
+        .collect();
+    for (l, r) in &rules.pairs {
+        match (left_index.get(l.as_str()), right_index.get(r.as_str())) {
+            (Some(&i), Some(&j)) if !left_taken[i] && !right_taken[j] => {
+                left_taken[i] = true;
+                right_taken[j] = true;
+                same_path.push((i, j, PairedBy::Rule));
+            }
+            (None, _) => unused.push(format!("pair {l}={r}: {l} is not in the left folder")),
+            (_, None) => unused.push(format!("pair {l}={r}: {r} is not in the right folder")),
+            _ => unused.push(format!("pair {l}={r}: a file of it is in another pair")),
+        }
+    }
+    for (i, entry) in left.iter().enumerate() {
+        if left_taken[i] {
+            continue;
+        }
+        let mapped = rules.mapped(&entry.path);
+        if let Some(&j) = right_index.get(mapped.as_ref())
+            && !right_taken[j]
+        {
+            left_taken[i] = true;
+            right_taken[j] = true;
+            let by = if mapped == entry.path.as_str() {
+                PairedBy::Path
+            } else {
+                PairedBy::Map
+            };
+            same_path.push((i, j, by));
+        }
+    }
+    for (l, r) in rules.map_folders() {
+        let under = |path: &str| {
+            l.is_empty()
+                || path == l
+                || path
+                    .strip_prefix(l.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
+        if !left.iter().any(|entry| under(&entry.path)) {
+            unused.push(format!(
+                "map {l}={r}: no file of the left folder is under {l}"
+            ));
+        }
+    }
+    drop((left_index, right_index));
+    (
+        Collected {
+            left,
+            right,
+            left_ids,
+            right_ids,
+            same_path,
+            equal_folders,
+        },
+        unused,
+    )
 }
 
 fn file_name(path: &str) -> &str {

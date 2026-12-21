@@ -413,3 +413,67 @@ fn ignore_case_and_matching_lines() {
     let bad = anydiff(&repo, &["--print", "-I", "(", "a.txt", "b.txt"]);
     assert_eq!(bad.status.code(), Some(2));
 }
+
+#[test]
+fn compare_with_rules() {
+    let repo = moved_repo();
+    let output = anydiff(
+        &repo,
+        &[
+            "--json",
+            "--exclude",
+            "same.txt",
+            "--map",
+            "src=lib",
+            "--pair",
+            "src/b.txt=missing.txt",
+            "@HEAD~1",
+            "@HEAD",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["summary"]["equal"], 1);
+    assert_eq!(value["summary"]["only_left"], 1);
+    assert_eq!(value["summary"]["only_right"], 1);
+    assert_eq!(value["rules"]["exclude"][0], "same.txt");
+    assert_eq!(value["rules"]["map"][0]["right"], "lib");
+    assert_eq!(
+        value["unused_rules"][0],
+        "pair src/b.txt=missing.txt: missing.txt is not in the right folder"
+    );
+    let pairs = value["pairs"].as_array().unwrap();
+    assert_eq!(pairs.len(), 2);
+    // The map takes the left src/b.txt to lib/b.txt, which is not there.
+    assert_eq!(pairs[0]["left"], "src/b.txt");
+    assert_eq!(pairs[0]["status"], "only_left");
+    assert_eq!(pairs[1]["right"], "src/b.txt");
+    assert_eq!(pairs[1]["status"], "only_right");
+
+    let all = anydiff(
+        &repo,
+        &["--json", "--all", "--map", "src=lib", "@HEAD~1", "@HEAD"],
+    );
+    let value: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap();
+    let mapped = value["pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|pair| pair["left"] == "src/a.txt")
+        .unwrap();
+    assert_eq!(mapped["right"], "lib/a.txt");
+    assert_eq!(mapped["status"], "equal");
+    assert_eq!(mapped["paired_by"], "map");
+
+    let printed = anydiff(
+        &repo,
+        &["--print", "--pair", "nothing=else", "@HEAD~1", "@HEAD"],
+    );
+    assert!(
+        stderr(&printed).contains("note: --pair nothing=else: nothing is not in the left folder")
+    );
+    let bad = anydiff(&repo, &["--json", "--include", "src/[", "@HEAD~1", "@HEAD"]);
+    assert_eq!(bad.status.code(), Some(2));
+    let files = anydiff(&repo, &["--json", "--exclude", "x", "same.txt", "same.txt"]);
+    assert_eq!(files.status.code(), Some(2));
+}

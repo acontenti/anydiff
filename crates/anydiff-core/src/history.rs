@@ -6,7 +6,7 @@ use gix::bstr::ByteSlice;
 use gix::object::tree::EntryKind;
 use gix::{ObjectId, ThreadSafeRepository};
 
-use crate::compare::{CompareOptions, Pair, Status, compare, compare_trees};
+use crate::compare::{CompareOptions, Pair, PairedBy, Status, compare, compare_trees};
 use crate::locator::Locator;
 use crate::source::{Entry, NodeKind, Source, git_err, node_kind, tree_files};
 use crate::{Error, Result};
@@ -72,7 +72,7 @@ pub struct HistoryEntry {
     pub changes: Vec<Pair>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryOptions {
     /// Stop after this many entries.
     pub max_entries: Option<usize>,
@@ -197,6 +197,7 @@ fn staged_history(
                     right: Some(entry(path, source.kind(), source.git_id())),
                     status: Status::Modified,
                     similarity: None,
+                    paired_by: Some(PairedBy::Path),
                 }]
             }
         }
@@ -210,6 +211,7 @@ fn staged_history(
                     right: Some(file),
                     status: Status::OnlyRight,
                     similarity: None,
+                    paired_by: None,
                 }
             })
             .collect(),
@@ -218,6 +220,7 @@ fn staged_history(
             right: Some(entry(path, source.kind(), source.git_id())),
             status: Status::OnlyRight,
             similarity: None,
+            paired_by: None,
         }],
     };
 
@@ -234,7 +237,7 @@ fn staged_history(
             max_entries: options
                 .max_entries
                 .map(|max| max.saturating_sub(entries.len())),
-            ..*options
+            ..options.clone()
         };
         if options.max_entries != Some(0) {
             let walker = Walker::new(repo, is_dir, &options);
@@ -563,6 +566,7 @@ impl<'a> Walker<'a> {
                     right: Some(right),
                     status: Status::OnlyRight,
                     similarity: None,
+                    paired_by: None,
                 }]);
             };
             let left = Entry {
@@ -575,11 +579,17 @@ impl<'a> Walker<'a> {
                 (false, true) => (Status::Moved, None),
                 (false, false) => (Status::MovedModified, self.similarity(old_id, target)?),
             };
+            let paired_by = match status {
+                Status::Moved => PairedBy::Content,
+                Status::MovedModified => PairedBy::Similarity,
+                _ => PairedBy::Path,
+            };
             return Ok(vec![Pair {
                 left: Some(left),
                 right: Some(right),
                 status,
                 similarity,
+                paired_by: Some(paired_by),
             }]);
         }
 
@@ -596,6 +606,7 @@ impl<'a> Walker<'a> {
                     right: Some(entry),
                     status: Status::OnlyRight,
                     similarity: None,
+                    paired_by: None,
                 })
                 .collect());
         };
@@ -622,6 +633,7 @@ impl<'a> Walker<'a> {
                             right: Some(entry),
                             status: Status::Equal,
                             similarity: None,
+                            paired_by: Some(PairedBy::Path),
                         }),
                 );
             }

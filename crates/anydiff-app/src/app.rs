@@ -92,6 +92,8 @@ struct Request {
     texts: Texts,
     /// Compare the folders on the screen again, keeping the state of their view.
     refresh: bool,
+    /// The options of a folder comparison.
+    compare: CompareOptions,
 }
 
 /// Pasted texts of the left and right side of a file comparison.
@@ -160,10 +162,10 @@ impl ClosedTab {
         if self.files.iter().any(|f| f.contains(PATH_SEPARATOR)) {
             return None;
         }
-        let mut fields = vec![
-            files,
-            if request.missing_ok { "missing" } else { "" }.to_string(),
-        ];
+        // A mark for files that may be missing, then the options of a folder comparison.
+        let mut flags = vec![if request.missing_ok { "missing" } else { "" }.to_string()];
+        flags.extend(crate::instance::compare_words(&request.compare)?);
+        let mut fields = vec![files, flags.join(&PATH_SEPARATOR.to_string())];
         // Absolute paths, so that the next session finds them from any folder.
         fields.extend(
             request
@@ -184,13 +186,16 @@ impl ClosedTab {
             files.push(shown.to_string());
         }
         let shown = files.iter().position(|f| !shown.is_empty() && f == shown);
-        let missing_ok = fields.next()? == "missing";
+        let mut flags = fields.next()?.split(PATH_SEPARATOR);
+        let missing_ok = flags.next()? == "missing";
+        let compare = crate::instance::compare_from_words(flags)?;
         let sides: Vec<Locator> = fields.map(Locator::parse).collect();
         if !(2..=3).contains(&sides.len()) {
             return None;
         }
         Some(ClosedTab {
             request: Request {
+                compare,
                 sides,
                 output: None,
                 over_folders: false,
@@ -339,15 +344,18 @@ impl Session {
     }
 
     /// Starts loading both sides on a background thread.
+    /// `compare` has the options of a folder comparison.
     pub fn new(
         left: Locator,
         right: Locator,
         options: DiffOptions,
+        compare: CompareOptions,
         ctx: &egui::Context,
     ) -> Session {
         let mut app = Session::start().with_options(options);
         app.open(
             Request {
+                compare,
                 sides: vec![left, right],
                 output: None,
                 over_folders: false,
@@ -372,6 +380,7 @@ impl Session {
         let mut app = Session::start().with_options(options);
         app.open(
             Request {
+                compare: CompareOptions::default(),
                 sides: sides.to_vec(),
                 output: Some(output),
                 over_folders: false,
@@ -540,7 +549,7 @@ impl Session {
         let job = request.clone();
         std::thread::spawn(move || {
             let result = match job.sides.as_slice() {
-                [left, right] => load(left, right, job.missing_ok, &job.texts),
+                [left, right] => load(left, right, job.missing_ok, &job.texts, &job.compare),
                 [left, base, right] => load_merge(
                     &[left.clone(), base.clone(), right.clone()],
                     job.output,
@@ -605,6 +614,7 @@ impl Session {
                 if let Some(index) = shown {
                     view.select_pair(index, false);
                 }
+                view.rules = describe_rules(&request.compare.rules);
                 **folders = Folders { view, left, right };
             }
             return;
@@ -674,6 +684,13 @@ impl Session {
             Texts::default()
         };
         self.file_sides = file_sides;
+        if let Screen::Ready {
+            folders: Some(folders),
+            ..
+        } = &mut self.screen
+        {
+            folders.view.rules = describe_rules(&request.compare.rules);
+        }
         if let Some((files, shown)) = self.open_after_load.take() {
             self.open_files(&files, shown, ctx);
         }
@@ -747,12 +764,21 @@ impl Session {
         }
     }
 
+    /// The options of the folder comparison on the screen.
+    fn compare_options(&self) -> CompareOptions {
+        self.shown_request
+            .as_ref()
+            .map(|request| request.compare.clone())
+            .unwrap_or_default()
+    }
+
     /// Opens the comparison shown with its sides swapped.
     fn swap(&mut self, ctx: &egui::Context) {
         if let Some(([left, right], over_folders)) = self.shown_sides() {
             let [left_text, right_text] = self.shown_texts();
             self.request(
                 Request {
+                    compare: swapped(self.compare_options()),
                     sides: vec![right, left],
                     output: None,
                     over_folders,
@@ -790,6 +816,7 @@ impl Session {
             texts[side] = text;
             self.request(
                 Request {
+                    compare: self.compare_options(),
                     sides: sides.to_vec(),
                     output: None,
                     over_folders,
@@ -932,6 +959,7 @@ impl Session {
             let sides = vec![left.clone(), right.clone()];
             self.open(
                 Request {
+                    compare: self.compare_options(),
                     sides,
                     output: None,
                     over_folders: false,
@@ -1402,6 +1430,7 @@ impl Session {
                         );
                     self.request(
                         Request {
+                            compare: self.compare_options(),
                             sides: sides.to_vec(),
                             output: None,
                             over_folders,
@@ -1547,6 +1576,7 @@ impl Session {
         }
         if !open.sides.is_empty() {
             let request = Request {
+                compare: open.compare.unwrap_or_default(),
                 sides: open.sides,
                 output: open.output,
                 over_folders: false,
@@ -1779,6 +1809,7 @@ impl Session {
         }
         self.open(
             Request {
+                compare: CompareOptions::default(),
                 sides,
                 output: None,
                 over_folders: false,
@@ -1819,6 +1850,7 @@ impl Session {
                     let sides = paths.iter().take(3).map(Locator::disk).collect();
                     self.request(
                         Request {
+                            compare: CompareOptions::default(),
                             sides,
                             output: None,
                             over_folders: false,
@@ -2632,10 +2664,34 @@ fn describe_action(folders: &Folders, action: &FolderAction) -> String {
     }
 }
 
+/// The rules of a folder comparison, one line each, as the command line gives them.
+fn describe_rules(rules: &anydiff_core::PathRules) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (name, list) in [("include", &rules.include), ("exclude", &rules.exclude)] {
+        lines.extend(list.iter().map(|pattern| format!("--{name} {pattern}")));
+    }
+    for (name, list) in [("map", &rules.maps), ("pair", &rules.pairs)] {
+        lines.extend(
+            list.iter()
+                .map(|(left, right)| format!("--{name} {left}={right}")),
+        );
+    }
+    lines
+}
+
+/// The folder options for the same comparison with the sides swapped.
+fn swapped(mut options: CompareOptions) -> CompareOptions {
+    options.rules = options.rules.swapped();
+    options
+}
+
 /// Compares two folders.
-fn compare_folders(left: Source, right: Source) -> Result<Loaded, String> {
-    let comparison =
-        compare(&left, &right, &CompareOptions::default()).map_err(|e| e.to_string())?;
+fn compare_folders(
+    left: Source,
+    right: Source,
+    options: &CompareOptions,
+) -> Result<Loaded, String> {
+    let comparison = compare(&left, &right, options).map_err(|e| e.to_string())?;
     Ok(Loaded::Folders(Box::new(FolderInput {
         left,
         right,
@@ -2786,6 +2842,7 @@ fn load(
     right: &Locator,
     missing_ok: bool,
     texts: &Texts,
+    compare: &CompareOptions,
 ) -> Result<Loaded, String> {
     if texts.iter().any(Option::is_some) {
         let other_path = |side: usize| [left, right][1 - side].path.clone();
@@ -2816,11 +2873,11 @@ fn load(
         match (&left_source, &right_source) {
             (Err(_), right_dir) if is_dir(right_dir) => {
                 let right_source = right_source.map_err(|e| e.to_string())?;
-                return compare_folders(Source::empty_folder(left), right_source);
+                return compare_folders(Source::empty_folder(left), right_source, compare);
             }
             (left_dir, Err(_)) if is_dir(left_dir) => {
                 let left_source = left_source.map_err(|e| e.to_string())?;
-                return compare_folders(left_source, Source::empty_folder(right));
+                return compare_folders(left_source, Source::empty_folder(right), compare);
             }
             _ => {}
         }
@@ -2850,7 +2907,7 @@ fn load(
     let left = Source::open(left).map_err(|e| e.to_string())?;
     let right = Source::open(right).map_err(|e| e.to_string())?;
     match (left.kind(), right.kind()) {
-        (NodeKind::Dir, NodeKind::Dir) => compare_folders(left, right),
+        (NodeKind::Dir, NodeKind::Dir) => compare_folders(left, right, compare),
         (NodeKind::Dir, _) | (_, NodeKind::Dir) => Err(format!(
             "{} and {} are a folder and a file",
             left.locator(),

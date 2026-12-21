@@ -272,6 +272,7 @@ dependencies = [
  "dunce",
  "encoding_rs",
  "gix",
+ "globset",
  "ignore",
  "imara-diff",
  "rayon",

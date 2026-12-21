@@ -2683,3 +2683,69 @@ fn long_lists_and_many_tabs_fit_the_window() {
         size[1]
     );
 }
+
+#[test]
+fn rules_of_the_command_line_stay_with_the_folders() {
+    use anydiff_core::{CompareOptions, PathRules};
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/Plugins/Sim/unit.cs", "unit\n")
+        .write("a/notes.md", "notes\n")
+        .write("a/Main.sln", "left\n")
+        .write("b/Sim/unit.cs", "unit\n")
+        .write("b/Sim.sln", "right\n");
+    let side = |name: &str| anydiff_core::Locator::disk(repo.path().join(name));
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    let ctx = harness.ctx.clone();
+    let open = anydiff_app::Open {
+        sides: vec![side("a"), side("b")],
+        compare: Some(CompareOptions {
+            rules: PathRules {
+                exclude: vec!["*.md".to_string()],
+                maps: vec![("Plugins/Sim".to_string(), "Sim".to_string())],
+                pairs: vec![("Main.sln".to_string(), "Sim.sln".to_string())],
+                ..PathRules::default()
+            },
+            ..CompareOptions::default()
+        }),
+        ..anydiff_app::Open::default()
+    };
+    harness.state_mut().open_tab(open, &ctx);
+    wait_until_loaded(&mut harness);
+    let pairs = |harness: &mut Harness<'_, App>| -> Vec<(String, String)> {
+        let path =
+            |e: &Option<anydiff_core::Entry>| e.as_ref().map_or(String::new(), |e| e.path.clone());
+        harness
+            .state_mut()
+            .folder_view()
+            .unwrap()
+            .comparison
+            .pairs
+            .iter()
+            .map(|p| (path(&p.left), path(&p.right)))
+            .collect()
+    };
+    let paired = [
+        ("Main.sln".to_string(), "Sim.sln".to_string()),
+        ("Plugins/Sim/unit.cs".to_string(), "Sim/unit.cs".to_string()),
+    ];
+    assert_eq!(pairs(&mut harness), paired);
+    assert!(harness.query_by_label_contains("3 rules").is_some());
+    save(&mut harness, "folder_rules");
+
+    // The rules go with the tab into the next session.
+    let text = harness.state().session_text();
+    assert!(text.contains("exclude=*.md"), "{text}");
+
+    // Swapped folders keep the rules, with the sides of the maps and pairs swapped.
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::P,
+    );
+    harness.run();
+    type_text(&mut harness, "swap");
+    harness.key_press(egui::Key::Enter);
+    wait_until_loaded(&mut harness);
+    let swapped: Vec<(String, String)> =
+        paired.iter().map(|(l, r)| (r.clone(), l.clone())).collect();
+    assert_eq!(pairs(&mut harness), swapped);
+}

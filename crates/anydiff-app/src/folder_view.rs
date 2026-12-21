@@ -165,6 +165,8 @@ pub struct FolderView {
     pub change_request: Option<(usize, bool)>,
     /// Buttons of the headers that act on the whole comparison. The app sets them.
     pub tools: Tools,
+    /// The rules of the paths of the comparison, one line each. The app sets them.
+    pub rules: Vec<String>,
     /// The button of `tools` that the user clicked. The app takes it.
     pub tool_request: Option<Tool>,
     /// The user asked to compare the folders again, with F5. The app takes it.
@@ -210,6 +212,7 @@ impl FolderView {
             change_request: None,
             tools: Tools::default(),
             tool_request: None,
+            rules: Vec::new(),
             refresh_request: false,
             writable: [false; 2],
             on_disk: [false; 2],
@@ -433,6 +436,7 @@ impl FolderView {
                 right: Some(file),
                 status: Status::Equal,
                 similarity: None,
+                paired_by: Some(anydiff_core::PairedBy::Path),
             });
         }
         self.rebuild_rows();
@@ -1121,6 +1125,29 @@ impl FolderView {
                 ui.separator();
                 ui.weak("Too many files to search for moved files with changes");
             }
+            if !self.rules.is_empty() {
+                ui.separator();
+                let count = self.rules.len();
+                let unused = &self.comparison.unused_rules;
+                let mut tip = format!("Rules of the command line:\n{}", self.rules.join("\n"));
+                if !unused.is_empty() {
+                    tip.push_str(&format!(
+                        "\n\nRules that found no file:\n{}",
+                        unused.join("\n")
+                    ));
+                }
+                let text = format!(
+                    "{}  {count} {}",
+                    egui_phosphor::regular::FUNNEL,
+                    if count == 1 { "rule" } else { "rules" }
+                );
+                let label = if unused.is_empty() {
+                    egui::RichText::new(text).weak()
+                } else {
+                    egui::RichText::new(text).color(ui.visuals().warn_fg_color)
+                };
+                ui.label(label).on_hover_text(tip);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.tools.history.is_some() {
                     self.tool_request = self.tool_request.or(self.tools.history_button(ui));
@@ -1559,6 +1586,7 @@ mod tests {
             right: right.map(entry),
             status,
             similarity: None,
+            paired_by: None,
         }
     }
 
@@ -1576,6 +1604,7 @@ mod tests {
                 files: 3,
             }],
             similarity_skipped: false,
+            unused_rules: Vec::new(),
         };
         FolderView::new("a".to_string(), "b".to_string(), comparison)
     }
@@ -1707,6 +1736,7 @@ mod tests {
                 files: 2,
             }],
             similarity_skipped: false,
+            unused_rules: Vec::new(),
         };
         let mut view = FolderView::new("a".to_string(), "b".to_string(), comparison);
         view.set_filters(Filters {

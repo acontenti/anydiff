@@ -5,12 +5,13 @@ pub mod history;
 pub mod locator;
 pub mod merge;
 pub mod repository;
+pub mod rules;
 pub mod similarity;
 pub mod source;
 mod treediff;
 pub mod unified;
 
-pub use compare::{CompareOptions, Comparison, Pair, Status};
+pub use compare::{CompareOptions, Comparison, Pair, PairedBy, Status};
 pub use content::{Content, LineEnding, TextFormat};
 pub use diff::{DiffOptions, Hunk, LinePattern, Span, TextDiff, Whitespace};
 pub use gix::ObjectId;
@@ -18,6 +19,7 @@ pub use history::{CommitInfo, HistoryEntry, HistoryOptions};
 pub use locator::{Locator, Rev};
 pub use merge::{ChunkKind, Merge, MergeChunk};
 pub use repository::{RefKind, Reference, Repository};
+pub use rules::PathRules;
 pub use source::{Entry, NodeKind, Source};
 pub use treediff::EqualFolder;
 
@@ -46,6 +48,8 @@ pub enum Error {
     Git(String),
     #[error("{0}")]
     Unsupported(String),
+    #[error("bad pattern {pattern:?}: {message}")]
+    Pattern { pattern: String, message: String },
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

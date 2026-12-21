@@ -88,6 +88,22 @@ Files are paired by path first, then by identical content, then by similar conte
 - `--no-moves` pairs files only by path.
 - `--all` also lists equal files. Between two commits, or a commit and the index, a folder with the same tree id on both sides is one line, `=     path/ (N files)`.
 
+#### Which files take part, and which pair
+
+```
+anydiff --exclude "Icons/**" --map "Plugins/Sim=Sim" --pair "Main.sln=Sim.sln" old@v1 new
+```
+
+- `--include GLOB` compares only the files that match one of the patterns. `--exclude GLOB` leaves out the files that match one. Both can be given more than once.
+- A pattern is a path relative to the compared folders, with `/` between folders. `*` and `?` stay inside a folder, `**` crosses folders, and letter case does not count. A pattern without `/` matches a file or folder name at any depth, as `*.md`. A pattern that matches a folder takes the files in it.
+- The patterns apply to both sides, before files are paired, so a left-out file is never paired as moved. Left-out files are not in the list or in the counts.
+- `--map LEFT=RIGHT` pairs the files under the left folder `LEFT` by path with the files under the right folder `RIGHT`, as if they were in the same place. They are equal or modified, not moved.
+- `--pair LEFT=RIGHT` pairs a left file with a right file, whatever their names and content. A file of a pair takes part even if a pattern leaves it out.
+- Pairs come first, then the same path after the maps, then identical and similar content.
+- A map or a pair that finds no file is a note on stderr, and is in `unused_rules` in JSON. The JSON also has `rules`, and each pair has `paired_by`: `path`, `map`, `pair`, `content` or `similarity`.
+- Between commits these options list the folders in full: no folder is skipped by its tree id.
+- In the window the rules stay with the folders: also after a refresh, a swap of the sides, which swaps the maps and pairs, and in the tabs of the next session. A label in the toolbar lists them.
+
 Two folders in commits are compared tree by tree, like `git diff-tree`. Sub-folders with the same tree id are not opened. A folder in a commit and the same folder in the index are compared the same way, with the tree ids that the index keeps for the folders that did not change since Git last wrote a tree. Some commands clear them, such as `git add -A` in some versions of Git, and a commit writes them again.
 
 A folder on disk inside a Git working tree takes the blob id of unchanged files from the Git index, as `git status` does. Other files on disk are read and hashed.

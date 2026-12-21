@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
-use anydiff_core::{DiffOptions, LinePattern, Locator, Whitespace};
+use anydiff_core::{CompareOptions, DiffOptions, LinePattern, Locator, PathRules, Whitespace};
 use interprocess::local_socket::{ListenerOptions, Name, Stream, prelude::*};
 
 /// A comparison for a window to open in a new tab.
@@ -14,6 +14,66 @@ pub struct Open {
     pub output: Option<PathBuf>,
     /// The comparison options of the command line. Without them the window uses its own.
     pub options: Option<DiffOptions>,
+    /// The options of a folder comparison from the command line. Without them the defaults.
+    pub compare: Option<CompareOptions>,
+}
+
+/// Separates the left and the right path of a map or a pair in a word of [`compare_words`].
+const PATH_PAIR: char = '\u{1e}';
+
+/// The folder options as words such as `exclude=PATTERN` or `map=LEFT\u{1e}RIGHT`.
+/// None if a pattern or path has a control character, which the words cannot hold.
+pub(crate) fn compare_words(options: &CompareOptions) -> Option<Vec<String>> {
+    let defaults = CompareOptions::default();
+    let mut words = Vec::new();
+    if !options.detect_moves {
+        words.push("no-moves".to_string());
+    }
+    if options.threshold != defaults.threshold {
+        words.push(format!("threshold={}", options.threshold));
+    }
+    let rules = &options.rules;
+    for (name, list) in [("include", &rules.include), ("exclude", &rules.exclude)] {
+        words.extend(list.iter().map(|pattern| format!("{name}={pattern}")));
+    }
+    for (name, list) in [("map", &rules.maps), ("pair", &rules.pairs)] {
+        words.extend(
+            list.iter()
+                .map(|(left, right)| format!("{name}={left}{PATH_PAIR}{right}")),
+        );
+    }
+    let plain = |word: &String| {
+        word.matches(PATH_PAIR).count() <= 1
+            && !word.chars().any(|c| c.is_control() && c != PATH_PAIR)
+    };
+    words.iter().all(plain).then_some(words)
+}
+
+/// Reads the words of [`compare_words`]. None if a word is not one of them.
+pub(crate) fn compare_from_words<'a>(
+    words: impl IntoIterator<Item = &'a str>,
+) -> Option<CompareOptions> {
+    let mut options = CompareOptions::default();
+    let mut rules = PathRules::default();
+    for word in words {
+        let (name, value) = word.split_once('=').unwrap_or((word, ""));
+        let two = || {
+            value
+                .split_once(PATH_PAIR)
+                .map(|(left, right)| (left.to_string(), right.to_string()))
+        };
+        match name {
+            "no-moves" => options.detect_moves = false,
+            "threshold" => options.threshold = value.parse().ok()?,
+            "include" => rules.include.push(value.to_string()),
+            "exclude" => rules.exclude.push(value.to_string()),
+            "map" => rules.maps.push(two()?),
+            "pair" => rules.pairs.push(two()?),
+            _ => return None,
+        }
+    }
+    options.rules = rules;
+    Some(options)
 }
 
 /// First line of a message, with the version of its format.
@@ -49,6 +109,11 @@ impl Open {
                 fields.push(("ignore_lines", pattern.as_str().to_string()));
             }
         }
+        if let Some(compare) = &self.compare {
+            for word in compare_words(compare)? {
+                fields.push(("compare", word));
+            }
+        }
         if fields
             .iter()
             .any(|(_, value)| value.contains(['\t', '\n', '\r']))
@@ -72,6 +137,7 @@ impl Open {
         let mut open = Open::default();
         let mut options = DiffOptions::default();
         let mut has_options = false;
+        let mut compare = Vec::new();
         for line in lines.filter(|line| !line.is_empty()) {
             let (key, value) = line.split_once('\t')?;
             match key {
@@ -89,6 +155,7 @@ impl Open {
                 "ignore_line_endings" => options.ignore_line_endings = value.parse().ok()?,
                 "ignore_case" => options.ignore_case = value.parse().ok()?,
                 "ignore_lines" => options.ignore_lines = Some(LinePattern::new(value).ok()?),
+                "compare" => compare.push(value),
                 _ => {}
             }
         }
@@ -98,6 +165,9 @@ impl Open {
             return None;
         }
         open.options = has_options.then_some(options);
+        if !compare.is_empty() {
+            open.compare = Some(compare_from_words(compare)?);
+        }
         Some(open)
     }
 }
@@ -324,12 +394,24 @@ mod tests {
                 ignore_case: true,
                 ignore_lines: Some(LinePattern::new("^//").unwrap()),
             }),
+            compare: Some(CompareOptions {
+                detect_moves: false,
+                threshold: 70,
+                rules: PathRules {
+                    include: vec!["src/**".to_string()],
+                    exclude: vec!["*.md".to_string(), "a=b".to_string()],
+                    maps: vec![("Plugins/Sim".to_string(), "Sim".to_string())],
+                    pairs: vec![("a.sln".to_string(), "b.sln".to_string())],
+                },
+                ..CompareOptions::default()
+            }),
         };
         let message = open.to_message().unwrap();
         assert!(message.ends_with("\n\n"));
         let back = Open::from_message(&message).unwrap();
         assert_eq!(back.output, open.output);
         assert_eq!(back.options, open.options);
+        assert_eq!(back.compare, open.compare);
         assert_eq!(back.sides.len(), 3);
         assert_eq!(back.sides[0].rev, open.sides[0].rev);
 

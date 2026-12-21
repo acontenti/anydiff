@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 
-use anydiff_core::{DiffOptions, Locator};
+use anydiff_core::{CompareOptions, DiffOptions, Locator};
 use egui::{Key, Modifiers, Ui};
 
 use crate::app::{ClosedTab, Loaded, Session, StripTab, TabEvent, TabTarget};
@@ -133,8 +133,15 @@ impl App {
     }
 
     /// Starts loading both sides on a background thread.
-    pub fn new(left: Locator, right: Locator, options: DiffOptions, ctx: &egui::Context) -> App {
-        App::with_tab(Session::new(left, right, options, ctx))
+    /// `compare` has the options of a folder comparison.
+    pub fn new(
+        left: Locator,
+        right: Locator,
+        options: DiffOptions,
+        compare: CompareOptions,
+        ctx: &egui::Context,
+    ) -> App {
+        App::with_tab(Session::new(left, right, options, compare, ctx))
     }
 
     /// Starts loading the three sides of a merge on a background thread.
@@ -613,7 +620,10 @@ pub fn run(open: Open, listen: bool) -> Result<(), String> {
             let options = open.options.unwrap_or(settings.options);
             let ctx = &cc.egui_ctx;
             let app = match (open.sides.as_slice(), open.output) {
-                ([left, right], _) => App::new(left.clone(), right.clone(), options, ctx),
+                ([left, right], _) => {
+                    let compare = open.compare.clone().unwrap_or_default();
+                    App::new(left.clone(), right.clone(), options, compare, ctx)
+                }
                 ([left, base, right], Some(output)) => App::new_merge(
                     [left.clone(), base.clone(), right.clone()],
                     output,

@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use anydiff_app::Open;
 use anydiff_core::{
     CompareOptions, Content, DiffOptions, HistoryOptions, LineEnding, LinePattern, Locator,
-    NodeKind, Source, Whitespace,
+    NodeKind, PathRules, Source, Whitespace,
 };
 use anyhow::{Result, bail};
 use clap::{Parser, ValueEnum};
@@ -29,6 +29,14 @@ With three files, anydiff merges the changes from BASE to LEFT and from BASE to 
 The window saves the result to --output, or to BASE if it is a file on disk. With --wait the
 exit code is 0 if the result was saved without unresolved conflicts, and 1 if not.
 --print prints the result with conflict markers, and exits with 1 if there are conflicts.
+
+--include and --exclude take glob patterns of paths relative to the compared folders, with /
+between folders. * and ? stay inside a folder, ** crosses folders, and letter case does not
+count. A pattern without / matches a file or folder name at any depth. A pattern that matches
+a folder takes the files in it. The patterns apply to both sides, before files are paired,
+so a left-out file is never paired as moved. --map and --pair take LEFT=RIGHT, two paths
+relative to the left and the right folder. A file named by --pair takes part even if a pattern
+leaves it out.
 
 A LOCATOR is PATH for a file or folder on disk, or PATH@REV for the same path at a Git revision.
 REV is a branch, tag, commit hash, HEAD~2 or main@{1}. The word index is the staged version.
@@ -100,6 +108,20 @@ struct Cli {
     /// Pair files only by path
     #[arg(long, help_heading = "Folders")]
     no_moves: bool,
+    /// Compare only the files that match GLOB. Can be given more than once
+    #[arg(long, value_name = "GLOB", help_heading = "Folders")]
+    include: Vec<String>,
+    /// Leave out the files that match GLOB. Can be given more than once
+    #[arg(long, value_name = "GLOB", help_heading = "Folders")]
+    exclude: Vec<String>,
+    /// Pair the files under the left folder LEFT by path with those under the right folder RIGHT.
+    /// Can be given more than once
+    #[arg(long, value_name = "LEFT=RIGHT", value_parser = two_paths, help_heading = "Folders")]
+    map: Vec<(String, String)>,
+    /// Pair the left file LEFT with the right file RIGHT, whatever their names and content.
+    /// Can be given more than once
+    #[arg(long, value_name = "LEFT=RIGHT", value_parser = two_paths, help_heading = "Folders")]
+    pair: Vec<(String, String)>,
 
     /// Stop after this many commits
     #[arg(short = 'n', long, help_heading = "History")]
@@ -145,6 +167,28 @@ impl Cli {
         .then(|| self.diff_options())
     }
 
+    /// The options of a folder comparison.
+    fn compare_options(&self) -> CompareOptions {
+        CompareOptions {
+            detect_moves: !self.no_moves,
+            threshold: self.threshold,
+            rules: PathRules {
+                include: self.include.clone(),
+                exclude: self.exclude.clone(),
+                maps: self.map.clone(),
+                pairs: self.pair.clone(),
+            },
+            ..CompareOptions::default()
+        }
+    }
+
+    /// The options of a folder comparison of the command line, or none if they are the
+    /// defaults.
+    fn window_compare_options(&self) -> Option<CompareOptions> {
+        let options = self.compare_options();
+        (options != CompareOptions::default()).then_some(options)
+    }
+
     fn diff_options(&self) -> DiffOptions {
         let whitespace = if self.ignore_whitespace {
             Whitespace::Ignore
@@ -159,6 +203,16 @@ impl Cli {
             ignore_case: self.ignore_case,
             ignore_lines: self.ignore_matching_lines,
         }
+    }
+}
+
+/// Reads `LEFT=RIGHT` of `--map` and `--pair`.
+fn two_paths(text: &str) -> Result<(String, String), String> {
+    match text.split_once('=') {
+        Some((left, right)) if !left.is_empty() && !right.is_empty() => {
+            Ok((left.to_string(), right.to_string()))
+        }
+        _ => Err("give two paths as LEFT=RIGHT".to_string()),
     }
 }
 
@@ -178,6 +232,7 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    cli.compare_options().rules.check()?;
     let Some(left) = cli.left.as_deref() else {
         if cli.history {
             bail!("--history takes one file or folder");
@@ -189,6 +244,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             &cli,
             Open {
                 options: cli.window_options(),
+                compare: cli.window_compare_options(),
                 ..Open::default()
             },
         )?;
@@ -219,6 +275,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             right.locator()
         );
     }
+    if !is_dir(&left) && !cli.compare_options().rules.is_empty() {
+        bail!("--include, --exclude, --map and --pair are for folders");
+    }
 
     if !cli.print && !cli.json {
         show(
@@ -227,6 +286,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 sides: vec![left.locator().clone(), right.locator().clone()],
                 output: None,
                 options: cli.window_options(),
+                compare: cli.window_compare_options(),
             },
         )?;
         return Ok(ExitCode::SUCCESS);
@@ -300,6 +360,7 @@ fn merge(cli: &Cli, left: &str, base: &str, right: &str) -> Result<ExitCode> {
                 sides: vec![left, base, right],
                 output: Some(output),
                 options: cli.window_options(),
+                compare: None,
             },
         )?;
         return Ok(ExitCode::SUCCESS);
@@ -337,15 +398,11 @@ fn history(cli: &Cli, path: &str) -> Result<()> {
 
 /// Prints the comparison of two folders. Returns true if they differ.
 fn compare(cli: &Cli, left: &Source, right: &Source) -> Result<bool> {
-    let options = CompareOptions {
-        detect_moves: !cli.no_moves,
-        threshold: cli.threshold,
-        ..CompareOptions::default()
-    };
+    let options = cli.compare_options();
     let comparison = anydiff_core::compare::compare(left, right, &options)?;
     let labels = (left.locator().to_string(), right.locator().to_string());
     if cli.json {
-        print_compare::print_json(&comparison, &labels.0, &labels.1, cli.all)?;
+        print_compare::print_json(&comparison, &labels.0, &labels.1, cli.all, &options.rules)?;
     } else {
         let mut out = anstream::AutoStream::new(io::stdout().lock(), cli.color.choice());
         print_compare::print_text(&mut out, &comparison, cli.all)?;
