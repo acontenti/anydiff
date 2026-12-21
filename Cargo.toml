@@ -8,6 +8,10 @@ edition = "2024"
 rust-version = "1.95"
 publish = false
 
+# Debug builds keep only file and line numbers. Backtraces show them, and builds are smaller.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
