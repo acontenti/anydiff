@@ -281,10 +281,11 @@ impl BinaryView {
         });
         let row_height = ui.fonts_mut(|f| f.row_height(&font));
         let bytes = [self.bytes[0].as_deref(), self.bytes[1].as_deref()];
+        // `show_rows` places the rows with the spacing of the ui it is given.
+        ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::both()
             .auto_shrink(false)
             .show_rows(ui, row_height, rows, |ui, range| {
-                ui.spacing_mut().item_spacing.y = 0.0;
                 for row in range {
                     ui.horizontal(|ui| {
                         for side in 0..2 {

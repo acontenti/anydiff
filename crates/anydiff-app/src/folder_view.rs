@@ -546,12 +546,13 @@ impl FolderView {
         let mut open = None;
         let mut expand = None;
         let mut action = None;
+        // `show_rows` places the rows with the spacing of the ui it is given.
+        ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(
             ui,
             row_height,
             self.rows.len(),
             |ui, range| {
-                ui.spacing_mut().item_spacing.y = 0.0;
                 for row_index in range {
                     let (rect, response) = ui.allocate_exact_size(
                         vec2(ui.available_width(), row_height),
@@ -1193,8 +1194,9 @@ impl FolderView {
             let offset = selected as f32 * row_height - ui.available_height() / 2.0;
             scroll = scroll.vertical_scroll_offset(offset.max(0.0));
         }
+        // `show_rows` places the rows with the spacing of the ui it is given.
+        ui.spacing_mut().item_spacing.y = 0.0;
         scroll.show_rows(ui, row_height, self.rows.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
             for row_index in range {
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
