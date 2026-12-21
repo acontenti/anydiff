@@ -263,3 +263,7 @@ CI runs the tests on Linux for every push, and also on Windows and macOS for `ma
 | `anydiff-app` | Window, with egui |
 | `anydiff-core` | Sources, diff, folder matching and history |
 | `anydiff-testutil` | Temporary Git repositories for tests |
+
+## License
+
+MIT. See [LICENSE](LICENSE).
