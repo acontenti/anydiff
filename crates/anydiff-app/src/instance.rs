@@ -278,12 +278,17 @@ fn listen_as(
     let options = ListenerOptions::new().name(socket_name(id)?);
     #[cfg(not(windows))]
     let options = {
-        use interprocess::os::unix::local_socket::ListenerOptionsExt;
         // A socket file of an old process with the same id is replaced
         options
-            .mode(0o600)
             .try_overwrite(true)
             .max_spin_time(std::time::Duration::from_secs(1))
+    };
+    // Only the user can connect. interprocess sets the mode on these systems alone, and the
+    // listener fails on the others, such as macOS, where the folder of the socket is private.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    let options = {
+        use interprocess::os::unix::local_socket::ListenerOptionsExt;
+        options.mode(0o600)
     };
     let listener = options.create_sync()?;
     let (sender, receiver) = mpsc::channel();
