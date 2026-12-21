@@ -1,0 +1,41 @@
+# Contributing
+
+## Build and test
+
+```
+cargo build --release
+cargo test --workspace
+```
+
+To install the executable from a clone, run `cargo install --path crates/anydiff`.
+
+Tests need `git` on the `PATH`. The window tests render with wgpu and need a GPU adapter. On Linux without a GPU, the software Vulkan driver works: on Debian and Ubuntu it is the `mesa-vulkan-drivers` package.
+
+With `ANYDIFF_RENDER_DIR` set, they save the rendered images there.
+
+CI runs the tests on Linux for every push, and also on Windows and macOS for `main`, pull requests, manual runs and commits with `[ci full]` in the first line of the message.
+
+## Images of the README
+
+The images in `docs/images` come from a window test. It is ignored in normal runs. To write the images again:
+
+```
+cargo test -p anydiff-app --test render -- --ignored readme_images
+```
+
+## Releases
+
+A tag such as `v0.1.0` that matches the version in `Cargo.toml` starts the release workflow. It builds every platform and creates a draft release on GitHub, which is published by hand.
+
+## How windows receive comparisons
+
+Each window takes comparisons on a named pipe on Windows, and on a socket in the runtime folder on Linux or the temporary folder on macOS. `windows.txt` in the `anydiff` folder of the data folder of the user, next to `recent.txt`, lists the windows, the one that had the focus last first.
+
+## Crates
+
+| Crate | Content |
+| --- | --- |
+| `anydiff` | Command-line tool |
+| `anydiff-app` | Window, with egui |
+| `anydiff-core` | Sources, diff, folder matching and history |
+| `anydiff-testutil` | Temporary Git repositories for tests |

@@ -2998,3 +2998,176 @@ fn the_wheel_scrolls_by_whole_lines() {
     let after = harness.state_mut().file_view().unwrap().unified_top();
     assert_eq!(after, before.round() + 3.0);
 }
+
+const CONFIG_BEFORE: &str = r#"use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+/// Settings read from a `key = value` file.
+pub struct Config {
+    values: HashMap<String, String>,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> std::io::Result<Config> {
+        let text = fs::read_to_string(path)?;
+        let mut values = HashMap::new();
+        for line in text.lines() {
+            if line.starts_with('#') {
+                continue;
+            }
+            if let Some((name, value)) = line.split_once('=') {
+                values.insert(name.trim().to_string(), value.trim().to_string());
+            }
+        }
+        Ok(Config { values })
+    }
+
+    pub fn get(&self, name: &str) -> Option<&String> {
+        self.values.get(name)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.get("port").and_then(|p| p.parse().ok()).unwrap_or(8080)
+    }
+}
+"#;
+
+const CONFIG_AFTER: &str = r#"use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+/// Settings read from a `name = value` file.
+/// Lines that start with `#` are comments.
+pub struct Config {
+    values: BTreeMap<String, String>,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> std::io::Result<Config> {
+        let text = fs::read_to_string(path)?;
+        Ok(Config::parse(&text))
+    }
+
+    pub fn parse(text: &str) -> Config {
+        let mut values = BTreeMap::new();
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((name, value)) = line.split_once('=') {
+                values.insert(name.trim().to_string(), value.trim().to_string());
+            }
+        }
+        Config { values }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.values.get(name).map(String::as_str)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.get("port").and_then(|p| p.parse().ok()).unwrap_or(8080)
+    }
+}
+"#;
+
+/// Writes the images of the README to `docs/images`.
+/// Run it with `cargo test -p anydiff-app --test render -- --ignored readme_images`.
+#[test]
+#[ignore = "writes the images of the README"]
+fn readme_images() {
+    use anydiff_core::Locator;
+    let repo = anydiff_testutil::TestRepo::new();
+    let lines = |name: &str, count: usize| {
+        (1..=count)
+            .map(|i| format!("// {name} {i}\n"))
+            .collect::<String>()
+    };
+    repo.write(
+        "Cargo.toml",
+        "[package]\nname = \"settings\"\nversion = \"0.1.0\"\n",
+    )
+    .write("README.md", "# settings\n\nReads settings files.\n")
+    .write(
+        "src/main.rs",
+        "fn main() {\n    println!(\"settings\");\n}\n",
+    )
+    .write("src/config.rs", CONFIG_BEFORE)
+    .write("src/lexer.rs", &lines("lexer", 40))
+    .write("src/legacy.rs", "pub fn old() {}\n")
+    .write("src/error.rs", &lines("error", 10))
+    .write("docs/format.md", "# Format\n");
+    repo.commit("first");
+    repo.git(&["tag", "v0.1.0"]);
+    repo.write(
+        "Cargo.toml",
+        "[package]\nname = \"settings\"\nversion = \"0.2.0\"\n",
+    )
+    .write(
+        "src/main.rs",
+        "fn main() {\n    println!(\"settings 0.2\");\n}\n",
+    )
+    .write("src/config.rs", CONFIG_AFTER)
+    .rename("src/lexer.rs", "src/parser/lexer.rs")
+    .write(
+        "src/parser/lexer.rs",
+        &lines("lexer", 40).replace("lexer 7\n", "token 7\n"),
+    )
+    .remove("src/legacy.rs")
+    .write("tests/config.rs", "#[test]\nfn parse() {}\n");
+    repo.commit("second");
+
+    let images = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/images");
+    std::fs::create_dir_all(&images).unwrap();
+    // A relative path keeps the temporary folder out of the headers.
+    std::env::set_current_dir(repo.path().parent().unwrap()).unwrap();
+    for (theme, name) in [
+        (egui::ThemePreference::Dark, "window-dark.png"),
+        (egui::ThemePreference::Light, "window-light.png"),
+    ] {
+        let mut harness = Harness::builder()
+            .with_size([1200.0, 680.0])
+            .with_pixels_per_point(1.5)
+            .with_max_steps(64)
+            .wgpu()
+            .build_ui_state(|ui, app: &mut App| app.show(ui), App::start());
+        harness.ctx.set_theme(theme);
+        let open = anydiff_app::Open {
+            sides: vec![
+                Locator::at_rev("repo", "v0.1.0"),
+                Locator::at_rev("repo", "main"),
+            ],
+            ..Default::default()
+        };
+        let ctx = harness.ctx.clone();
+        harness.state_mut().open_tab(open, &ctx);
+        wait_until_loaded(&mut harness);
+        assert_eq!(harness.state().tabs().0.len(), 1);
+        for path in ["src/main.rs", "src/config.rs"] {
+            if harness.state().shows_file() {
+                harness.key_press_modifiers(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::Tab,
+                );
+                harness.run();
+            }
+            let view = harness.state_mut().folder_view().unwrap();
+            let index = view.pair_with_path(path).unwrap();
+            view.select_pair(index, true);
+            harness.run();
+            harness.key_press(egui::Key::Enter);
+            harness.run();
+        }
+        for _ in 0..20 {
+            harness.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        harness.run();
+        assert!(shown_file(&mut harness).ends_with("config.rs@main"));
+        let image = harness.render().expect("render the window");
+        image.save(images.join(name)).expect("save the image");
+    }
+    // The temporary folder can be deleted only when it is not the current folder.
+    std::env::set_current_dir(env!("CARGO_MANIFEST_DIR")).unwrap();
+}
