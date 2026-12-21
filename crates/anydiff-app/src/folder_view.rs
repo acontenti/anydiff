@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, HashSet};
 use anydiff_core::{Comparison, Status};
 use egui::{Align2, Color32, Key, Sense, Ui, pos2, vec2};
 
+use crate::tools::{Tool, Tools};
+
 /// A node of the folder tree.
 enum Node {
     Folder(BTreeMap<String, Node>),
@@ -158,10 +160,13 @@ pub struct FolderView {
     pub open_request: Option<usize>,
     /// An equal folder the user asked to expand. The app lists its files and calls `expand_equal_folder`.
     pub expand_request: Option<usize>,
-    /// A side whose folder the user asked to replace: 0 for the left, 1 for the right.
-    /// The app takes it.
-    /// A side to change, and whether to open the chooser of a Git point at once.
+    /// A side to change, 0 for the left and 1 for the right, and whether to open the chooser
+    /// of a Git point at once. The app takes it.
     pub change_request: Option<(usize, bool)>,
+    /// Buttons of the headers that act on the whole comparison. The app sets them.
+    pub tools: Tools,
+    /// The button of `tools` that the user clicked. The app takes it.
+    pub tool_request: Option<Tool>,
     /// The user asked to compare the folders again, with F5. The app takes it.
     pub refresh_request: bool,
     /// Which sides are folders on disk that can be changed: left and right.
@@ -203,6 +208,8 @@ impl FolderView {
             open_request: None,
             expand_request: None,
             change_request: None,
+            tools: Tools::default(),
+            tool_request: None,
             refresh_request: false,
             writable: [false; 2],
             on_disk: [false; 2],
@@ -776,12 +783,31 @@ impl FolderView {
         use egui_phosphor::regular as icon;
         let (rect, _) =
             ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::hover());
-        let (left, _, right) = columns(rect);
+        let (left, middle, mut right) = columns(rect);
         ui.painter()
             .rect_filled(rect, 0.0, ui.visuals().faint_bg_color);
         let font = egui::TextStyle::Body.resolve(ui.style());
         let color = ui.visuals().strong_text_color();
         let button = row_height;
+        let tool_ui = |ui: &mut Ui, rect: egui::Rect| {
+            ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(
+                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+            ))
+        };
+        let swap = egui::Rect::from_center_size(middle.center(), vec2(button, row_height));
+        let mut requests: Vec<Tool> = Vec::new();
+        requests.extend(self.tools.swap_button(&mut tool_ui(ui, swap)));
+        if self.tools.history.is_some() {
+            let history = egui::Rect::from_min_size(
+                pos2(right.right() - button - 2.0, right.top()),
+                vec2(button, row_height),
+            );
+            requests.extend(self.tools.history_button(&mut tool_ui(ui, history)));
+            right.max.x = history.left();
+        }
+        if let Some(&tool) = requests.first() {
+            self.tool_request = Some(tool);
+        }
         for (side, column) in [left, right].into_iter().enumerate() {
             let text = [&self.left_label, &self.right_label][side];
             let target = egui::Rect::from_min_size(

@@ -19,6 +19,7 @@ use crate::point_picker::{PickerAction, PointPicker};
 use crate::settings::Settings;
 use crate::start::{Recents, StartScreen};
 use crate::theme;
+use crate::tools::{Tool, Tools};
 use crate::window;
 
 /// What the background thread loaded.
@@ -708,10 +709,7 @@ impl Session {
         match action {
             TitleAction::None => {}
             TitleAction::Back => self.back(),
-            TitleAction::Swap => self.swap(&ctx),
-            TitleAction::History => self.toggle_history(&ctx),
             TitleAction::Start => self.tab_event = Some(TabEvent::New),
-            TitleAction::Files => self.files_panel = !self.files_panel,
             TitleAction::Tab(event) => self.tab_event = Some(event),
             TitleAction::Command(command) => self.command = Some(command),
         }
@@ -733,6 +731,15 @@ impl Session {
         }
         self.history_panel(ui, &ctx);
         self.files_panel(ui);
+        let tools = self.tools();
+        if let Screen::Ready { folders, file } = &mut self.screen {
+            if let Some(view) = file {
+                view.tools = tools;
+            }
+            if let Some(folders) = folders {
+                folders.view.tools = tools;
+            }
+        }
         let mut open = None;
         let mut change = None;
         let mut go_back = false;
@@ -779,6 +786,19 @@ impl Session {
                 }
             }
         });
+        let tool = match &mut self.screen {
+            Screen::Ready { folders, file } => file
+                .as_mut()
+                .and_then(|view| view.tool_request.take())
+                .or_else(|| folders.as_mut().and_then(|f| f.view.tool_request.take())),
+            Screen::Start(_) => None,
+        };
+        match tool {
+            Some(Tool::Swap) => self.swap(&ctx),
+            Some(Tool::Files) => self.files_panel = !self.files_panel,
+            Some(Tool::History) => self.toggle_history(&ctx),
+            None => {}
+        }
         let (folder_change, folder_refresh) = self.folder_requests(&ctx);
         change = change.or(folder_change);
         refresh |= folder_refresh;
@@ -818,6 +838,19 @@ impl Session {
         self.ask_about_unsaved_edits(&ctx);
         self.paint_drop_hint(ui, window);
         window::resize_edges(ui, window);
+    }
+
+    /// The buttons of the headers that act on the comparison on the screen.
+    fn tools(&self) -> Tools {
+        // A window that a merge tool waits for stays on its merge.
+        let free = self.merge_outcome.is_none() && self.loading.is_none();
+        let can_list = free && (self.history.is_some() || self.history_listable());
+        Tools {
+            swap: free && self.shown_sides().is_some(),
+            files: self.shows_files_panel_button().then_some(self.files_panel),
+            history: can_list.then_some(self.history.is_some()),
+            folder_history: matches!(self.screen, Screen::Ready { file: None, .. }),
+        }
     }
 
     /// True if a file of a folder comparison is on the screen, which the panel of files goes with.
@@ -1616,17 +1649,7 @@ impl Session {
         let logo = window::logo(ui.ctx(), &mut self.logo);
         // A window that a merge tool waits for stays on its merge.
         let free = self.merge_outcome.is_none();
-        let can_swap = free && self.loading.is_none() && self.shown_sides().is_some();
-        let can_list =
-            free && self.loading.is_none() && (self.history.is_some() || self.history_listable());
-        let history_tip = match &self.screen {
-            Screen::Ready { file: None, .. } => "History of the right folder",
-            _ => "History of the right file",
-        };
-        let listing = self.history.is_some();
         let on_start = !free || matches!(self.screen, Screen::Start(_));
-        let can_list_files = self.shows_files_panel_button();
-        let files_shown = self.files_panel;
         egui::Panel::top("anydiff title bar")
             .exact_size(window::TITLE_BAR_HEIGHT)
             .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
@@ -1661,30 +1684,6 @@ impl Session {
                             .clicked()
                     {
                         action = TitleAction::Start;
-                    }
-                    if can_list
-                        && ui
-                            .selectable_label(listing, icon::CLOCK_COUNTER_CLOCKWISE)
-                            .on_hover_text(history_tip)
-                            .clicked()
-                    {
-                        action = TitleAction::History;
-                    }
-                    if can_list_files
-                        && ui
-                            .selectable_label(files_shown, icon::SIDEBAR_SIMPLE)
-                            .on_hover_text("List of files at the left (Ctrl+B)")
-                            .clicked()
-                    {
-                        action = TitleAction::Files;
-                    }
-                    if can_swap
-                        && ui
-                            .button(icon::ARROWS_LEFT_RIGHT)
-                            .on_hover_text("Swap the left and right sides")
-                            .clicked()
-                    {
-                        action = TitleAction::Swap;
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add_space(10.0);
@@ -1806,13 +1805,9 @@ impl Session {
 enum TitleAction {
     /// A command for the tabs, such as the sheet of keys.
     Command(Command),
-    /// Show or hide the panel of files.
-    Files,
     None,
     Back,
-    Swap,
     Start,
-    History,
     Tab(TabEvent),
 }
 

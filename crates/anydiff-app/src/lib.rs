@@ -17,6 +17,7 @@ mod start;
 mod tabs;
 mod text;
 mod theme;
+mod tools;
 mod window;
 
 pub use app::{FolderInput, Loaded, MergeInput};

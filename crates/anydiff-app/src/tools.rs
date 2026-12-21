@@ -1,0 +1,64 @@
+use egui::Ui;
+use egui_phosphor::regular as icon;
+
+/// Buttons of the headers that act on the whole comparison.
+/// The session sets them before each frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Tools {
+    /// True if the sides can be swapped.
+    pub swap: bool,
+    /// Whether the list of files is shown, if the comparison has one.
+    pub files: Option<bool>,
+    /// Whether the history is shown, if the comparison has one.
+    pub history: Option<bool>,
+    /// True if the history is that of the folders.
+    pub folder_history: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Swap,
+    Files,
+    History,
+}
+
+impl Tools {
+    /// Draws the button of the list of files, if the comparison has one.
+    pub fn files_button(&self, ui: &mut Ui) -> Option<Tool> {
+        let shown = self.files?;
+        toggle(ui, shown, icon::SIDEBAR_SIMPLE)
+            .on_hover_text("List of files at the left (Ctrl+B)")
+            .clicked()
+            .then_some(Tool::Files)
+    }
+
+    /// Draws the button of the history, if the comparison has one.
+    pub fn history_button(&self, ui: &mut Ui) -> Option<Tool> {
+        let shown = self.history?;
+        let tip = if self.folder_history {
+            "History of the right folder"
+        } else {
+            "History of the right file"
+        };
+        toggle(ui, shown, icon::CLOCK_COUNTER_CLOCKWISE)
+            .on_hover_text(tip)
+            .clicked()
+            .then_some(Tool::History)
+    }
+
+    /// Draws the button that swaps the sides, if they can be swapped.
+    pub fn swap_button(&self, ui: &mut Ui) -> Option<Tool> {
+        if !self.swap {
+            return None;
+        }
+        ui.add(egui::Button::new(icon::ARROWS_LEFT_RIGHT).frame(false))
+            .on_hover_text("Swap the left and right sides")
+            .clicked()
+            .then_some(Tool::Swap)
+    }
+}
+
+/// A button with no frame, filled while it is on.
+fn toggle(ui: &mut Ui, on: bool, text: &str) -> egui::Response {
+    ui.add(egui::Button::selectable(on, text).frame_when_inactive(false))
+}

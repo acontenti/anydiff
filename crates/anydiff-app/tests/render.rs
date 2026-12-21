@@ -1086,7 +1086,7 @@ fn unified_view_folds_unchanged_lines() {
     save(&mut harness, "unified_folded");
 
     // A click on the first fold shows its lines.
-    click(&mut harness, egui::pos2(400.0, 93.0));
+    click(&mut harness, egui::pos2(400.0, 124.0));
     let (rows, folds) = harness.state_mut().file_view().unwrap().unified_rows();
     assert_eq!(folds, 2);
     assert_eq!(rows, 19 - 1 + 46);
