@@ -111,14 +111,16 @@ pub fn line_ranges(text: &str) -> Vec<Range<usize>> {
 /// A colored byte range of a line.
 pub type Styles = [(Range<u32>, Color32)];
 
-/// Builds the text of one line with syntax colors and a background on changed words.
+/// Builds the text of one line with syntax colors.
+/// `backgrounds` are the colors under the text outside and inside the changed `words`.
+/// Each color of the text is readable on its background.
 /// Tabs become spaces up to the next multiple of `tab_width()` columns. With `wrap`, a line
 /// break goes before each `wrap` columns, so that the rows are those of `wrapped_rows`.
 pub fn line_job(
     line: &str,
     syntax: &Styles,
     words: &[Range<u32>],
-    word_background: Color32,
+    backgrounds: [Color32; 2],
     default_color: Color32,
     font: &FontId,
     wrap: Option<usize>,
@@ -171,12 +173,7 @@ pub fn line_job(
             0.0,
             TextFormat {
                 font_id: font.clone(),
-                color,
-                background: if in_word {
-                    word_background
-                } else {
-                    Color32::TRANSPARENT
-                },
+                color: crate::colors::readable(color, backgrounds[usize::from(in_word)]),
                 ..Default::default()
             },
         );
@@ -246,41 +243,53 @@ mod tests {
         assert_eq!(&text[ranges[1].clone()], "cd");
     }
 
-    fn texts(job: &LayoutJob) -> Vec<(String, bool)> {
+    fn texts(job: &LayoutJob) -> Vec<&str> {
         job.sections
             .iter()
-            .map(|s| {
-                (
-                    job.text[s.byte_range.start.0..s.byte_range.end.0].to_string(),
-                    s.format.background != Color32::TRANSPARENT,
-                )
-            })
+            .map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0])
             .collect()
     }
 
     #[test]
-    fn splits_at_words_and_syntax() {
+    fn splits_at_syntax() {
         let font = FontId::monospace(12.0);
         let job = line_job(
             "let x = 1;",
             &[(0..3, Color32::RED)],
             std::slice::from_ref(&(4..5)),
-            Color32::BLUE,
+            [Color32::TRANSPARENT; 2],
             Color32::WHITE,
             &font,
             None,
         );
-        assert_eq!(
-            texts(&job),
-            [
-                ("let".to_string(), false),
-                (" ".to_string(), false),
-                ("x".to_string(), true),
-                (" = 1;".to_string(), false),
-            ]
-        );
+        // Sections of the same color are joined.
+        assert_eq!(texts(&job), ["let", " x = 1;"]);
         assert_eq!(job.sections[0].format.color, Color32::RED);
-        assert_eq!(job.sections[3].format.color, Color32::WHITE);
+        assert_eq!(job.sections[1].format.color, Color32::WHITE);
+    }
+
+    #[test]
+    fn text_on_a_change_is_readable() {
+        let font = FontId::monospace(12.0);
+        let comment = Color32::from_rgb(0x65, 0x73, 0x7e);
+        let backgrounds = [
+            Color32::from_rgb(0x38, 0x55, 0x70),
+            Color32::from_rgb(0x4b, 0x72, 0x9a),
+        ];
+        let job = line_job(
+            "// a b",
+            &[(0..6, comment)],
+            std::slice::from_ref(&(5..6)),
+            backgrounds,
+            Color32::WHITE,
+            &font,
+            None,
+        );
+        assert_eq!(texts(&job), ["// a ", "b"]);
+        for (section, background) in job.sections.iter().zip(backgrounds) {
+            assert_ne!(section.format.color, comment);
+            assert!(crate::colors::contrast(section.format.color, background) >= 3.5);
+        }
     }
 
     #[test]
@@ -304,7 +313,7 @@ mod tests {
             "\ta\tb",
             &[],
             &[],
-            Color32::BLUE,
+            [Color32::TRANSPARENT; 2],
             Color32::WHITE,
             &font,
             None,
@@ -319,7 +328,7 @@ mod tests {
             "abcdefg",
             &[],
             &[],
-            Color32::BLUE,
+            [Color32::TRANSPARENT; 2],
             Color32::WHITE,
             &font,
             Some(3),
@@ -333,7 +342,7 @@ mod tests {
             "ab\tc",
             &[],
             &[],
-            Color32::BLUE,
+            [Color32::TRANSPARENT; 2],
             Color32::WHITE,
             &font,
             Some(3),
@@ -354,7 +363,7 @@ mod tests {
             "è",
             &[],
             std::slice::from_ref(&(0..1)),
-            Color32::BLUE,
+            [Color32::TRANSPARENT; 2],
             Color32::WHITE,
             &font,
             None,

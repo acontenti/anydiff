@@ -73,3 +73,83 @@ impl Palette {
         }
     }
 }
+
+/// Smallest contrast of text on the background of a change.
+/// It is about that of a comment of the dark syntax theme on the dark window.
+const MIN_CONTRAST: f32 = 3.5;
+
+/// Relative luminance of a color, as WCAG 2 defines it.
+fn luminance(color: Color32) -> f32 {
+    let channel = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
+}
+
+/// Contrast ratio of two colors, from 1 to 21, as WCAG 2 defines it.
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The color of text on `background`, mixed toward white or black until it is readable.
+/// A transparent background leaves the color as it is.
+pub fn readable(color: Color32, background: Color32) -> Color32 {
+    if background.a() == 0 {
+        return color;
+    }
+    let target = if luminance(color) >= luminance(background) {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    (0..=10)
+        .map(|step| color.lerp_to_gamma(target, step as f32 / 10.0))
+        .find(|&mixed| contrast(mixed, background) >= MIN_CONTRAST)
+        .unwrap_or(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contrast_of_black_and_white() {
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
+        assert!((contrast(Color32::WHITE, Color32::WHITE) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn text_on_changes_is_readable() {
+        let comment = Color32::from_rgb(0x65, 0x73, 0x7e);
+        for dark in [true, false] {
+            let palette = Palette::new(dark);
+            for kind in [
+                HunkKind::Inserted,
+                HunkKind::Deleted,
+                HunkKind::Modified,
+                HunkKind::Conflict,
+            ] {
+                for background in [palette.block(kind), palette.word(kind)] {
+                    for color in [comment, palette.text] {
+                        let shown = readable(color, background);
+                        assert!(contrast(shown, background) >= MIN_CONTRAST);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn readable_colors_stay_the_same() {
+        let palette = Palette::new(true);
+        assert_eq!(readable(palette.text, palette.modified), palette.text);
+        let comment = Color32::from_rgb(0x65, 0x73, 0x7e);
+        assert_eq!(readable(comment, Color32::TRANSPARENT), comment);
+    }
+}

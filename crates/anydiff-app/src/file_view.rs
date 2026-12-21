@@ -2507,7 +2507,7 @@ impl FileView {
             text,
             &[],
             &[],
-            Color32::TRANSPARENT,
+            [Color32::TRANSPARENT; 2],
             Color32::WHITE,
             font,
             self.wrap_cols,
@@ -3012,7 +3012,9 @@ impl FileView {
                     palette.line_number,
                 );
             }
-            let word_color = hunk.map_or(Color32::TRANSPARENT, |(_, kind)| palette.word(kind));
+            let [block_color, word_color] = hunk.map_or([Color32::TRANSPARENT; 2], |(_, kind)| {
+                [palette.block(kind), palette.word(kind)]
+            });
             let words = pane
                 .words
                 .get(&(line as u32))
@@ -3022,8 +3024,8 @@ impl FileView {
                 styles
                     .and_then(|s| s.get(line))
                     .map_or(&[][..], Vec::as_slice),
-                &[],
-                Color32::TRANSPARENT,
+                words,
+                [block_color, word_color],
                 palette.text,
                 font,
                 wrap,
@@ -3806,8 +3808,8 @@ impl FileView {
                     .as_ref()
                     .and_then(|s| s.get(line))
                     .map_or(&[][..], Vec::as_slice),
-                &[],
-                Color32::TRANSPARENT,
+                words,
+                [background, word_color],
                 palette.text,
                 &font,
                 wrap,
