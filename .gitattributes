@@ -1,0 +1,3 @@
+# Some crates have license texts with CRLF line endings. Git keeps this file with LF, so the
+# file that cargo about writes matches the committed one on every system.
+assets/third-party-licenses.txt text eol=lf
