@@ -2767,23 +2767,26 @@ fn the_panel_of_files_shows_the_file_of_a_tab_at_once() {
         .build_ui_state(|ui, app: &mut App| app.show(ui), App::start());
     harness.run();
     open_from_start(&mut harness, &path("a"), &path("b"));
-    for i in [0, 50] {
+    for i in [0, 50, 59] {
         harness.state_mut().folder_view().unwrap().open_request = Some((i, true));
         harness.run();
     }
-    // The first frame after a click on a tab shows its file in the list, where it stays.
-    for name in ["f00.txt", "f50.txt"] {
+    // The first frame after a click on a tab shows its file in the list, where it stays,
+    // also the last file, which cannot go to the middle of the list.
+    for name in ["f00.txt", "f59.txt", "f00.txt", "f50.txt", "f59.txt"] {
         harness.get_by_role_and_label(Role::Tab, name).click();
-        harness.step();
-        let first = harness
-            .query_by_role_and_label(Role::TreeItem, name)
-            .map(|node| node.rect().top());
+        let mut tops = Vec::new();
+        for _ in 0..20 {
+            harness.step();
+            tops.push(
+                harness
+                    .query_by_role_and_label(Role::TreeItem, name)
+                    .map(|node| node.rect().top()),
+            );
+        }
         harness.run();
-        let last = harness
-            .query_by_role_and_label(Role::TreeItem, name)
-            .map(|node| node.rect().top());
-        assert!(first.is_some(), "{name}");
-        assert_eq!(first, last, "{name}");
+        assert!(tops[0].is_some(), "{name}");
+        assert!(tops.iter().all(|top| *top == tops[0]), "{name} {tops:?}");
     }
 
     // A file opened from the tree of the folders is in view in the list at once.
