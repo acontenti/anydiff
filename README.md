@@ -87,4 +87,6 @@ git config --global mergetool.anydiff.trustExitCode true
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Copyright (c) 2026 Alessandro Contenti
+
+anydiff is released under the [MIT License](LICENSE). The licenses of the crates it uses are in [third-party-licenses.txt](assets/third-party-licenses.txt).
