@@ -214,3 +214,51 @@ fn tempfile_dir() -> std::path::PathBuf {
     fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+#[test]
+fn a_path_in_git_is_the_one_that_is_written() {
+    let repo = TestRepo::new();
+    repo.write("readme.md", "one\n").write("Src/a.txt", "a\n");
+    repo.commit("first");
+    repo.git(&["mv", "readme.md", "README.md"]);
+    repo.git(&["mv", "Src", "tmp"]);
+    repo.git(&["mv", "tmp", "src"]);
+    repo.commit("second");
+    let read = |rel: &str, rev: &str| {
+        let locator = Locator::at_rev(repo.path().join(rel), rev);
+        Source::open(&locator).and_then(|source| source.read())
+    };
+    assert_eq!(read("readme.md", "HEAD~1").unwrap(), b"one\n");
+    assert_eq!(read("README.md", "HEAD").unwrap(), b"one\n");
+    assert_eq!(read("Src/a.txt", "HEAD~1").unwrap(), b"a\n");
+    assert_eq!(read("src/a.txt", "index").unwrap(), b"a\n");
+    // Where the disk ignores the letter case, a path in the wrong case finds the file of now.
+    if repo.path().join("readme.MD").exists() {
+        assert_eq!(read("readme.MD", "HEAD").unwrap(), b"one\n");
+    }
+}
+
+#[test]
+fn a_link_in_git_is_the_path_it_points_to() {
+    let repo = TestRepo::new();
+    repo.write("t.txt", "t\n").write("u.txt", "u\n");
+    // Links from Git, also where the system does not let this test make one.
+    let link = |target: &str| {
+        repo.write("target", target);
+        let id = repo.git(&["hash-object", "-w", "target"]);
+        let info = format!("120000,{},l.txt", id.trim());
+        repo.git(&["update-index", "--add", "--cacheinfo", &info]);
+        std::fs::remove_file(repo.path().join("target")).unwrap();
+    };
+    repo.git(&["add", "t.txt", "u.txt"]);
+    link("t.txt");
+    repo.git(&["commit", "-q", "-m", "first"]);
+    link("u.txt");
+    repo.git(&["commit", "-q", "-m", "second"]);
+    repo.git(&["-c", "core.symlinks=true", "checkout", "-q", "--", "l.txt"]);
+    for (rev, target) in [("HEAD", "u.txt"), ("HEAD~1", "t.txt"), ("index", "u.txt")] {
+        let locator = Locator::at_rev(repo.path().join("l.txt"), rev);
+        let source = Source::open(&locator).unwrap();
+        assert_eq!(source.read().unwrap(), target.as_bytes(), "{rev}");
+    }
+}

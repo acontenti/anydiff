@@ -540,4 +540,7 @@ fn a_date_that_cannot_be_read_does_not_stop_the_history() {
     let source = open(&repo, "a.txt", Some(odd.trim()));
     let entries = history(&source, &HistoryOptions::default()).unwrap();
     assert_eq!(entries.len(), 2);
+    let commit = entries[0].commit.as_ref().unwrap();
+    assert_eq!(commit.author_email, "x@x.invalid");
+    assert_eq!(commit.summary, "odd");
 }

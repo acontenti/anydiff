@@ -425,22 +425,44 @@ fn is_null_device(path: &Path) -> bool {
 }
 
 fn open_git(locator: &Locator, rev: &Rev) -> Result<Source> {
-    let (repo, rel) = discover(&locator.path)?;
-    let not_found = || Error::NotFound(locator.to_string());
-    match rev {
+    let mut error = Error::NotFound(locator.to_string());
+    for (repo, spellings) in discover_in_git(&locator.path)? {
+        for rel in spellings {
+            match open_in(&repo, locator, rev, rel) {
+                Ok(Some(source)) => return Ok(source),
+                Ok(None) => error = Error::NotFound(locator.to_string()),
+                Err(other) => {
+                    error = other;
+                    break;
+                }
+            }
+        }
+    }
+    Err(error)
+}
+
+/// Opens the path `rel` of a repository at a revision. None if the revision does not have it.
+fn open_in(
+    repo: &gix::Repository,
+    locator: &Locator,
+    rev: &Rev,
+    rel: String,
+) -> Result<Option<Source>> {
+    let (kind, origin) = match rev {
         Rev::Commit(spec) => {
-            let (commit_id, kind, id) =
-                resolve_in_commit(&repo, spec, &rel)?.ok_or_else(not_found)?;
-            Ok(Source {
-                locator: locator.clone(),
+            let Some((commit, kind, id)) = resolve_in_commit(repo, spec, &rel)? else {
+                return Ok(None);
+            };
+            let repo = repo.clone().into_sync();
+            (
                 kind,
-                origin: Origin::Commit {
-                    commit: commit_id,
+                Origin::Commit {
+                    commit,
                     rel,
                     id,
-                    repo: repo.into_sync(),
+                    repo,
                 },
-            })
+            )
         }
         Rev::Index => {
             let index = repo.index_or_empty().map_err(git_err)?;
@@ -458,20 +480,17 @@ fn open_git(locator: &Locator, rev: &Rev) -> Result<Source> {
             {
                 (NodeKind::Dir, None)
             } else {
-                return Err(not_found());
+                return Ok(None);
             };
-            drop(index);
-            Ok(Source {
-                locator: locator.clone(),
-                kind,
-                origin: Origin::Index {
-                    repo: repo.into_sync(),
-                    rel,
-                    id,
-                },
-            })
+            let repo = repo.clone().into_sync();
+            (kind, Origin::Index { repo, rel, id })
         }
-    }
+    };
+    Ok(Some(Source {
+        locator: locator.clone(),
+        kind,
+        origin,
+    }))
 }
 
 /// Returns the commit, and the kind and object id of `rel` in it. None if `rel` is not in the commit.
@@ -521,6 +540,53 @@ pub(crate) fn lookup_in_tree(
         tree = next;
     }
     Ok(None)
+}
+
+/// The repositories that can contain `path`, each with the paths that it can have there, relative
+/// to the working tree. The path is first as it is written, then as the disk has it now: the disk
+/// can have another letter case, and it follows symbolic links, which Git stores as links.
+fn discover_in_git(path: &Path) -> Result<Vec<(gix::Repository, Vec<String>)>> {
+    let absolute = std::path::absolute(path).map_err(|source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let written = |repo: &gix::Repository| -> Option<String> {
+        let workdir = dunce::canonicalize(repo.workdir()?).ok()?;
+        let root = absolute
+            .ancestors()
+            .find(|dir| dunce::canonicalize(dir).is_ok_and(|dir| dir == workdir))?;
+        let parts: Option<Vec<&str>> = absolute
+            .strip_prefix(root)
+            .ok()?
+            .components()
+            .map(|component| match component {
+                Component::Normal(name) => name.to_str(),
+                _ => None,
+            })
+            .collect();
+        Some(parts?.join("/"))
+    };
+    let mut found = Vec::new();
+    // A link belongs to the repository of its folder. The file it points to can be anywhere.
+    if fs::symlink_metadata(&absolute).is_ok_and(|meta| meta.is_symlink())
+        && let Some(parent) = absolute.parent()
+        && let Ok((repo, _)) = discover(parent)
+        && let Some(rel) = written(&repo)
+    {
+        found.push((repo, vec![rel]));
+    }
+    match discover(path) {
+        Ok((repo, on_disk)) => {
+            let mut spellings: Vec<String> = written(&repo).into_iter().collect();
+            if !spellings.contains(&on_disk) {
+                spellings.push(on_disk);
+            }
+            found.push((repo, spellings));
+        }
+        Err(error) if found.is_empty() => return Err(error),
+        Err(_) => {}
+    }
+    Ok(found)
 }
 
 /// Finds the repository that contains `path` and the path relative to its working tree.
