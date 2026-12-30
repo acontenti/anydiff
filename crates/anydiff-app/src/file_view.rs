@@ -47,14 +47,48 @@ struct Row {
     right: Option<u32>,
 }
 
-/// A scroll bar that the user drags. It scrolls until the button is released, wherever the
-/// pointer goes.
+/// A scroll bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BarDrag {
+enum Bar {
     /// The overview at the left, 0, or at the right, 1.
     Overview(usize),
     /// The horizontal bar under a pane.
     Horizontal(usize),
+}
+
+/// A scroll bar on the screen. `content`, `visible` and `scroll` are rows for an overview and
+/// points for a horizontal bar.
+struct BarArea {
+    bar: Bar,
+    rect: Rect,
+    content: f32,
+    visible: f32,
+    scroll: f32,
+}
+
+impl BarArea {
+    /// The place of a point along the bar, as an offset in the content.
+    fn content_at(&self, point: egui::Pos2) -> f32 {
+        let fraction = match self.bar {
+            Bar::Overview(_) => (point.y - self.rect.top()) / self.rect.height(),
+            Bar::Horizontal(_) => (point.x - self.rect.left()) / self.rect.width(),
+        };
+        fraction * self.content
+    }
+}
+
+/// A press on a scroll bar, until the button is released, wherever the pointer goes.
+#[derive(Debug, Clone, Copy)]
+struct BarPress {
+    bar: Bar,
+    /// Where the button was pressed.
+    origin: egui::Pos2,
+    /// The scroll of the bar at the press.
+    scroll: f32,
+    /// The press was on the box of the visible part.
+    on_thumb: bool,
+    /// The pointer moved, so this is a drag and not a click.
+    dragged: bool,
 }
 
 /// A question shown in a dialog, about a pane.
@@ -293,7 +327,9 @@ fn count_text(count: usize, one: &str, many: &str) -> String {
 /// Width of the strip with change markers at the right edge.
 const OVERVIEW_WIDTH: f32 = 10.0;
 /// Height of the horizontal scroll bars.
-const SCROLL_BAR_HEIGHT: f32 = 8.0;
+const SCROLL_BAR_HEIGHT: f32 = 12.0;
+/// How far the pointer moves before a press on a scroll bar is a drag.
+const BAR_DRAG_START: f32 = 3.0;
 /// Lines that a notch of a mouse wheel scrolls, as Windows does by default.
 const WHEEL_LINES: f32 = 3.0;
 /// Width of the band between two panes.
@@ -411,8 +447,8 @@ pub struct FileView {
     offsets: Vec<f32>,
     /// With line wrap: the columns of a row, the same in every pane so that equal lines align.
     wrap_cols: Option<usize>,
-    /// The scroll bar that the pointer pressed and still drags.
-    bar_drag: Option<BarDrag>,
+    /// The scroll bar that the pointer pressed and still holds.
+    bar_press: Option<BarPress>,
     /// Points that the wheel scrolled and that do not make a whole line yet, down if positive.
     wheel_rest: f32,
     /// With line wrap: the first row of each line of each pane, and the count of rows at the end.
@@ -566,7 +602,7 @@ impl FileView {
             mode: ViewMode::SideBySide,
             offsets: vec![0.0; count],
             wrap_cols: None,
-            bar_drag: None,
+            bar_press: None,
             wheel_rest: 0.0,
             row_starts: vec![None; count],
             row_counts: vec![None; count],
@@ -2580,6 +2616,55 @@ impl FileView {
         text_rect.intersects(rect).then_some(rect)
     }
 
+    /// Follows a press on one of the scroll bars `areas` until the release. Returns the bar while
+    /// it is pressed, with its new scroll if it changes: a drag moves the visible part as far as
+    /// the pointer, and a click outside the visible part centers it there, at the release.
+    fn press_bar(
+        &mut self,
+        ui: &Ui,
+        response: &egui::Response,
+        areas: &[BarArea],
+    ) -> Option<(Bar, Option<f32>)> {
+        let (pressed, down, point) = ui.input(|i| {
+            let pointer = &i.pointer;
+            (
+                pointer.primary_pressed(),
+                pointer.primary_down(),
+                pointer.interact_pos(),
+            )
+        });
+        if pressed && let Some(point) = point {
+            let area = areas
+                .iter()
+                .find(|area| response.hovered() && area.rect.contains(point));
+            self.bar_press = area.map(|area| {
+                let at = area.content_at(point);
+                BarPress {
+                    bar: area.bar,
+                    origin: point,
+                    scroll: area.scroll,
+                    on_thumb: (area.scroll..area.scroll + area.visible).contains(&at),
+                    dragged: false,
+                }
+            });
+        }
+        let mut press = self.bar_press?;
+        let area = areas.iter().find(|area| area.bar == press.bar);
+        let scroll = area.zip(point).and_then(|(area, point)| {
+            press.dragged |= press.origin.distance(point) > BAR_DRAG_START;
+            if press.dragged {
+                let moved = area.content_at(point) - area.content_at(press.origin);
+                Some(press.scroll + moved)
+            } else if !down && !press.on_thumb {
+                Some(area.content_at(point) - area.visible / 2.0)
+            } else {
+                None
+            }
+        });
+        self.bar_press = down.then_some(press);
+        Some((press.bar, scroll))
+    }
+
     fn handle_mouse(
         &mut self,
         ui: &Ui,
@@ -2591,40 +2676,43 @@ impl FileView {
             return;
         };
         let side = (0..self.panes.len()).find(|&s| geometry.panes[s].contains(point));
-        // A press on a scroll bar drags it until the release, also outside the bar,
-        // and the text under the pointer takes no part.
-        let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
-        if !down {
-            self.bar_drag = None;
+        // The text under the pointer takes no part while a scroll bar is pressed.
+        let last = self.panes.len() - 1;
+        let mut areas: Vec<BarArea> = [0, last]
+            .into_iter()
+            .enumerate()
+            .map(|(bar, pane)| BarArea {
+                bar: Bar::Overview(bar),
+                rect: geometry.overviews[bar],
+                content: self.total_rows(pane).max(1) as f32,
+                visible: geometry.visible,
+                scroll: self.offsets[pane],
+            })
+            .collect();
+        let content = self.content_width(geometry);
+        if self.wrap_cols.is_none() {
+            areas.extend((0..=last).map(|i| BarArea {
+                bar: Bar::Horizontal(i),
+                rect: geometry.horizontal_bars[i],
+                content,
+                visible: geometry.texts[i].width(),
+                scroll: self.horizontal,
+            }));
         }
-        if pressed && response.hovered() {
-            let overview = (0..2).find(|&bar| geometry.overviews[bar].contains(point));
-            let horizontal = (0..self.panes.len())
-                .find(|&i| self.wrap_cols.is_none() && geometry.horizontal_bars[i].contains(point));
-            self.bar_drag = overview
-                .map(BarDrag::Overview)
-                .or(horizontal.map(BarDrag::Horizontal));
-        }
-        match self.bar_drag {
-            Some(BarDrag::Overview(bar)) => {
-                let pane = if bar == 0 { 0 } else { self.panes.len() - 1 };
-                let rect = geometry.overviews[bar];
-                let total = self.total_rows(pane) as f32;
-                let fraction = ((point.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
-                self.offsets[pane] = fraction * total - geometry.visible / 2.0;
-                self.follow(pane, geometry.visible);
-                return;
+        if let Some((bar, scroll)) = self.press_bar(ui, response, &areas) {
+            match (bar, scroll) {
+                (Bar::Overview(bar), Some(scroll)) => {
+                    let pane = if bar == 0 { 0 } else { last };
+                    self.offsets[pane] = scroll;
+                    self.follow(pane, geometry.visible);
+                }
+                (Bar::Horizontal(i), Some(scroll)) => {
+                    let max = (content - geometry.texts[i].width()).max(0.0);
+                    self.horizontal = scroll.clamp(0.0, max);
+                }
+                (_, None) => {}
             }
-            Some(BarDrag::Horizontal(i)) => {
-                let bar = geometry.horizontal_bars[i];
-                let content = self.content_width(geometry);
-                let fraction = ((point.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
-                let max = (content - geometry.texts[i].width()).max(0.0);
-                self.horizontal =
-                    (fraction * content - geometry.texts[i].width() / 2.0).clamp(0.0, max);
-                return;
-            }
-            None => {}
+            return;
         }
         let Some(side) = side else {
             return;
@@ -3675,7 +3763,7 @@ impl FileView {
             }
             let start = bar.left() + self.horizontal / content * bar.width();
             let end = (start + width / content * bar.width()).min(bar.right());
-            let thumb = Rect::from_x_y_ranges(start..=end, bar.top() + 1.5..=bar.bottom() - 1.5);
+            let thumb = Rect::from_x_y_ranges(start..=end, bar.top() + 1.0..=bar.bottom() - 1.0);
             painter.rect_filled(thumb, 3.0, frame_color.gamma_multiply(0.3));
         }
     }
@@ -3783,36 +3871,26 @@ impl FileView {
             self.panes.iter().map(Pane::max_columns).max().unwrap_or(0) as f32 * digit_width + 40.0;
         let max_horizontal = (content - text_rect.width()).max(0.0);
         let scrolls_sideways = wrap.is_none() && max_horizontal > 0.0;
-        // A press on a scroll bar drags it until the release, also outside the bar.
-        let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
-        if !down {
-            self.bar_drag = None;
+        let mut areas = vec![BarArea {
+            bar: Bar::Overview(1),
+            rect: overview,
+            content: total.max(1.0),
+            visible,
+            scroll: self.unified_offset,
+        }];
+        if scrolls_sideways {
+            areas.push(BarArea {
+                bar: Bar::Horizontal(0),
+                rect: horizontal_bar,
+                content,
+                visible: text_rect.width(),
+                scroll: self.horizontal,
+            });
         }
-        if pressed
-            && response.hovered()
-            && let Some(pos) = response.hover_pos()
-        {
-            self.bar_drag = if overview.contains(pos) {
-                Some(BarDrag::Overview(1))
-            } else if scrolls_sideways && horizontal_bar.contains(pos) {
-                Some(BarDrag::Horizontal(0))
-            } else {
-                None
-            };
-        }
-        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
-            match self.bar_drag {
-                Some(BarDrag::Overview(_)) => {
-                    let fraction = ((pos.y - overview.top()) / overview.height()).clamp(0.0, 1.0);
-                    self.unified_offset = fraction * total - visible / 2.0;
-                }
-                Some(BarDrag::Horizontal(_)) => {
-                    let fraction =
-                        ((pos.x - horizontal_bar.left()) / horizontal_bar.width()).clamp(0.0, 1.0);
-                    self.horizontal = fraction * content - text_rect.width() / 2.0;
-                }
-                None => {}
-            }
+        match self.press_bar(ui, &response, &areas) {
+            Some((Bar::Overview(_), Some(scroll))) => self.unified_offset = scroll,
+            Some((Bar::Horizontal(_), Some(scroll))) => self.horizontal = scroll,
+            _ => {}
         }
         if fold_under(&self.rows, self.unified_offset, response.hover_pos()).is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -4023,7 +4101,7 @@ impl FileView {
             let bar = horizontal_bar;
             let start = bar.left() + self.horizontal / content * bar.width();
             let end = (start + text_rect.width() / content * bar.width()).min(bar.right());
-            let thumb = Rect::from_x_y_ranges(start..=end, bar.top() + 1.5..=bar.bottom() - 1.5);
+            let thumb = Rect::from_x_y_ranges(start..=end, bar.top() + 1.0..=bar.bottom() - 1.0);
             painter.rect_filled(thumb, 3.0, frame_color.gamma_multiply(0.3));
         }
     }

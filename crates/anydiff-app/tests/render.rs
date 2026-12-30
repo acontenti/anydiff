@@ -2932,7 +2932,28 @@ fn a_dragged_scroll_bar_scrolls_also_away_from_it() {
     let top =
         |harness: &mut Harness<'_, App>| harness.state_mut().file_view().unwrap().top_lines()[1];
 
-    // A press at the top of the bar at the right, then the pointer goes down over the text.
+    // A press on the bar at the right scrolls nothing before the release.
+    let below = egui::pos2(983.0, 300.0);
+    move_to(&mut harness, below);
+    button(&mut harness, below, true);
+    assert_eq!(top(&mut harness), 0.0);
+    button(&mut harness, below, false);
+    let clicked = top(&mut harness);
+    assert!(clicked > 200.0, "{clicked}");
+    // A click on the box of the visible part leaves it there.
+    button(&mut harness, below, true);
+    button(&mut harness, below, false);
+    assert_eq!(top(&mut harness), clicked);
+    // A drag of the box moves it as far as the pointer, from where it was.
+    button(&mut harness, below, true);
+    move_to(&mut harness, egui::pos2(983.0, 290.0));
+    let moved = clicked - top(&mut harness);
+    assert!((5.0..20.0).contains(&moved), "{moved}");
+    move_to(&mut harness, egui::pos2(983.0, 0.0));
+    assert_eq!(top(&mut harness), 0.0);
+    button(&mut harness, egui::pos2(983.0, 0.0), false);
+
+    // A press near the top of the bar, then the pointer goes down over the text.
     let bar = egui::pos2(983.0, 120.0);
     move_to(&mut harness, bar);
     button(&mut harness, bar, true);
@@ -2953,7 +2974,21 @@ fn a_dragged_scroll_bar_scrolls_also_away_from_it() {
     let long = format!("{}\n", "x".repeat(600));
     let app = App::from_loaded(Loaded::Files(input("a.txt", &long), input("b.txt", &long)));
     let mut harness = start_harness(app, [1000.0, 400.0]);
-    let bar = egui::pos2(40.0, 353.0);
+    save(&mut harness, "scroll_bar_horizontal");
+    let scroll = |harness: &mut Harness<'_, App>| {
+        harness.state_mut().file_view().unwrap().horizontal_scroll()
+    };
+    let far = egui::pos2(300.0, 351.0);
+    move_to(&mut harness, far);
+    button(&mut harness, far, true);
+    assert_eq!(scroll(&mut harness), 0.0);
+    button(&mut harness, far, false);
+    assert!(scroll(&mut harness) > 1000.0);
+    button(&mut harness, far, true);
+    move_to(&mut harness, egui::pos2(0.0, 351.0));
+    button(&mut harness, egui::pos2(0.0, 351.0), false);
+    assert_eq!(scroll(&mut harness), 0.0);
+    let bar = egui::pos2(40.0, 351.0);
     move_to(&mut harness, bar);
     button(&mut harness, bar, true);
     move_to(&mut harness, egui::pos2(300.0, 250.0));
@@ -2974,6 +3009,14 @@ fn a_dragged_scroll_bar_scrolls_also_away_from_it() {
     view.set_collapse(false);
     harness.run();
     save(&mut harness, "scroll_bar_unified");
+    button(&mut harness, below, true);
+    assert_eq!(harness.state_mut().file_view().unwrap().unified_top(), 0.0);
+    button(&mut harness, below, false);
+    assert!(harness.state_mut().file_view().unwrap().unified_top() > 200.0);
+    let top_of_bar = egui::pos2(983.0, 84.0);
+    button(&mut harness, top_of_bar, true);
+    button(&mut harness, top_of_bar, false);
+    assert_eq!(harness.state_mut().file_view().unwrap().unified_top(), 0.0);
     let bar = egui::pos2(983.0, 100.0);
     move_to(&mut harness, bar);
     button(&mut harness, bar, true);
