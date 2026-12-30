@@ -1437,6 +1437,27 @@ fn a_question_about_a_file_is_about_no_other_file() {
 }
 
 #[test]
+fn the_tree_scrolls_to_the_row_that_the_arrows_select() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    for i in 0..60 {
+        repo.write(&format!("a/f{i:02}.txt"), "1\n");
+        repo.write(&format!("b/f{i:02}.txt"), "2\n");
+    }
+    let dir = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    open_from_start(&mut harness, &dir("a"), &dir("b"));
+    for key in [Key::ArrowDown, Key::ArrowUp] {
+        for _ in 0..40 {
+            press(&mut harness, Modifiers::NONE, key);
+        }
+        let selected = harness.state_mut().folder_view().unwrap().selected_pair();
+        let name = format!("f{:02}.txt", selected.unwrap());
+        assert!(tree_items(&mut harness).contains(&name), "{name}");
+    }
+}
+
+#[test]
 fn copy_files_of_folders_and_ask_before_the_trash() {
     use egui_phosphor::regular as icon;
     let repo = anydiff_testutil::TestRepo::new();

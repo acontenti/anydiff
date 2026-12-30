@@ -183,6 +183,8 @@ pub struct FolderView {
     scroll_to_selected: bool,
     /// The scroll offset and the height of the list of the panel of files in the last frame.
     panel_view: (f32, f32),
+    /// The same for the tree of the folders.
+    tree_view: (f32, f32),
     /// The pair whose file is open over the view, for the next and previous file.
     opened: Option<usize>,
 }
@@ -222,6 +224,7 @@ impl FolderView {
             action_request: None,
             scroll_to_selected: false,
             panel_view: (0.0, 0.0),
+            tree_view: (0.0, 0.0),
             opened: None,
         };
         view.rebuild_rows();
@@ -555,62 +558,60 @@ impl FolderView {
         let mut action = None;
         // `show_rows` places the rows with the spacing of the ui it is given.
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical().auto_shrink(false).show_rows(
-            ui,
-            row_height,
-            self.rows.len(),
-            |ui, range| {
-                for row_index in range {
-                    let (rect, response) = ui.allocate_exact_size(
-                        vec2(ui.available_width(), row_height),
-                        Sense::click(),
-                    );
-                    let row = &self.rows[row_index];
-                    let label = self.row_label(row);
-                    response.widget_info(|| {
-                        egui::WidgetInfo::selected(
-                            egui::Role::TreeItem,
-                            true,
-                            self.selected == Some(row_index),
-                            &label,
-                        )
-                    });
-                    self.paint_row(ui, rect, row, row_index, &response, dark);
-                    response.context_menu(|ui| {
-                        if let Some(chosen) = self.row_menu(ui, row) {
-                            action = Some(chosen);
-                            ui.close();
-                        }
-                    });
-                    if response.clicked() {
-                        select = Some(row_index);
-                        match row {
-                            Row::Folder { path, .. } => toggle = Some(path.clone()),
-                            Row::EqualFolder { index, .. } => expand = Some(*index),
-                            Row::Pair { .. } => {}
-                        }
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink(false);
+        if let Some(offset) = self.offset_to_selected(self.tree_view, row_height, false) {
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+        let output = scroll.show_rows(ui, row_height, self.rows.len(), |ui, range| {
+            for row_index in range {
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::click());
+                let row = &self.rows[row_index];
+                let label = self.row_label(row);
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::TreeItem,
+                        true,
+                        self.selected == Some(row_index),
+                        &label,
+                    )
+                });
+                self.paint_row(ui, rect, row, row_index, &response, dark);
+                response.context_menu(|ui| {
+                    if let Some(chosen) = self.row_menu(ui, row) {
+                        action = Some(chosen);
+                        ui.close();
                     }
-                    if response.double_clicked()
-                        && let Row::Pair { index, .. } = row
-                    {
-                        open = Some((*index, true));
-                    }
-                    if let Row::Pair { index, .. } = row {
-                        let pair = &self.comparison.pairs[*index];
-                        if let (Some(left), Some(right)) = (&pair.left, &pair.right)
-                            && left.path != right.path
-                        {
-                            response.on_hover_text(format!(
-                                "{}  {}  {}",
-                                left.path,
-                                egui_phosphor::regular::ARROW_RIGHT,
-                                right.path
-                            ));
-                        }
+                });
+                if response.clicked() {
+                    select = Some(row_index);
+                    match row {
+                        Row::Folder { path, .. } => toggle = Some(path.clone()),
+                        Row::EqualFolder { index, .. } => expand = Some(*index),
+                        Row::Pair { .. } => {}
                     }
                 }
-            },
-        );
+                if response.double_clicked()
+                    && let Row::Pair { index, .. } = row
+                {
+                    open = Some((*index, true));
+                }
+                if let Row::Pair { index, .. } = row {
+                    let pair = &self.comparison.pairs[*index];
+                    if let (Some(left), Some(right)) = (&pair.left, &pair.right)
+                        && left.path != right.path
+                    {
+                        response.on_hover_text(format!(
+                            "{}  {}  {}",
+                            left.path,
+                            egui_phosphor::regular::ARROW_RIGHT,
+                            right.path
+                        ));
+                    }
+                }
+            }
+        });
+        self.tree_view = (output.state.clamped_offset().y, output.inner_rect.height());
         if let Some(row) = select {
             self.selected = Some(row);
         }
@@ -627,6 +628,35 @@ impl FolderView {
         if action.is_some() {
             self.action_request = action;
         }
+    }
+
+    /// Where a list scrolls to show the selected row, once after the selection moved. None if
+    /// the row is in full view. `view` is the offset and the height of the list. The row goes to
+    /// the middle if `centered`, and to the nearest end of the view if not.
+    fn offset_to_selected(
+        &mut self,
+        view: (f32, f32),
+        row_height: f32,
+        centered: bool,
+    ) -> Option<f32> {
+        if !std::mem::take(&mut self.scroll_to_selected) {
+            return None;
+        }
+        let (offset, height) = view;
+        let top = self.selected? as f32 * row_height;
+        if top >= offset && top + row_height <= offset + height {
+            return None;
+        }
+        let target = if centered {
+            top - (height - row_height) / 2.0
+        } else if top < offset {
+            top
+        } else {
+            top + row_height - height
+        };
+        // An offset past the ends of the list springs back.
+        let end = (self.rows.len() as f32 * row_height - height).max(0.0);
+        Some(target.clamp(0.0, end))
     }
 
     /// The pairs that a row stands for: its pair, or the changed pairs under its folder.
@@ -674,6 +704,19 @@ impl FolderView {
             }
             Row::Pair { .. } => None,
         };
+        // A folder of the tree can have files on one side only. The files that are equal count too.
+        let exists = |side: usize| match (row, &folder) {
+            (Row::Folder { .. }, Some(folder)) => {
+                let prefix = format!("{folder}/");
+                self.comparison.pairs.iter().any(|pair| {
+                    [&pair.left, &pair.right][side]
+                        .as_ref()
+                        .is_some_and(|entry| entry.path.starts_with(&prefix))
+                })
+            }
+            (Row::EqualFolder { .. }, _) => true,
+            _ => has(side),
+        };
         let mut chosen = None;
         for (from, label) in [
             (0, format!("{}  Copy to the right", icon::ARROW_RIGHT)),
@@ -695,9 +738,11 @@ impl FolderView {
                 format!("{}  Move to the Trash on the right", icon::TRASH),
             ),
         ] {
-            let exists = has(side) || matches!(row, Row::EqualFolder { .. });
             if ui
-                .add_enabled(self.writable[side] && exists, egui::Button::new(label))
+                .add_enabled(
+                    self.writable[side] && exists(side),
+                    egui::Button::new(label),
+                )
                 .clicked()
             {
                 chosen = Some(FolderAction::Delete {
@@ -717,9 +762,7 @@ impl FolderView {
                         .as_ref()
                         .map(|e| e.path.clone())
                 }
-                _ => folder
-                    .clone()
-                    .filter(|_| has(side) || matches!(row, Row::EqualFolder { .. })),
+                _ => folder.clone().filter(|_| exists(side)),
             }
         };
         // Copying a path: relative to the compared folders, or the full path on a side on disk.
@@ -1224,20 +1267,10 @@ impl FolderView {
         let (mut toggle, mut select, mut open, mut expand, mut action) =
             (None, None, None, None, None);
         let mut scroll = egui::ScrollArea::vertical()
-            .id_salt("anydiff file panel")
-            .auto_shrink(false);
-        // A selected row that is in view in full stays where it is. Another one goes to the
-        // middle, or as near as the ends of the list allow: an offset past them springs back.
-        let (offset, height) = self.panel_view;
-        if std::mem::take(&mut self.scroll_to_selected)
-            && let Some(selected) = self.selected
-        {
-            let top = selected as f32 * row_height;
-            if top < offset || top + row_height > offset + height {
-                let end = (self.rows.len() as f32 * row_height - height).max(0.0);
-                let middle = top + row_height / 2.0 - height / 2.0;
-                scroll = scroll.vertical_scroll_offset(middle.clamp(0.0, end));
-            }
+            .auto_shrink(false)
+            .id_salt("anydiff file panel");
+        if let Some(offset) = self.offset_to_selected(self.panel_view, row_height, true) {
+            scroll = scroll.vertical_scroll_offset(offset);
         }
         // `show_rows` places the rows with the spacing of the ui it is given.
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -1440,6 +1473,7 @@ impl FolderView {
                 i.key_pressed(Key::ArrowRight),
             )
         });
+        self.scroll_to_selected |= up || down;
         if down {
             self.selected = Some(self.selected.map_or(0, |s| (s + 1).min(last)));
         }
@@ -1466,6 +1500,22 @@ impl FolderView {
     }
 }
 
+/// Moves a file or an equal folder out of the name `name`, if one is there. A folder can have the
+/// name of a file of the other side, and with maps two files can have the same path. The one that
+/// moves gets a name with a NUL at the end, which no file has, so it stays next to the other.
+fn free_name(nodes: &mut BTreeMap<String, Node>, name: &str) {
+    if matches!(nodes.get(name), None | Some(Node::Folder(_))) {
+        return;
+    }
+    let mut other = format!("{name}\0");
+    while nodes.contains_key(&other) {
+        other.push('\0');
+    }
+    if let Some(node) = nodes.remove(name) {
+        nodes.insert(other, node);
+    }
+}
+
 fn insert(root: &mut BTreeMap<String, Node>, path: &str, leaf: Node) {
     let mut parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
     let Some(name) = parts.pop() else {
@@ -1474,18 +1524,22 @@ fn insert(root: &mut BTreeMap<String, Node>, path: &str, leaf: Node) {
     };
     let mut nodes = root;
     for part in parts {
+        free_name(nodes, part);
         let node = nodes
             .entry(part.to_string())
             .or_insert_with(|| Node::Folder(BTreeMap::new()));
-        if !matches!(node, Node::Folder(_)) {
-            *node = Node::Folder(BTreeMap::new());
-        }
         let Node::Folder(children) = node else {
-            unreachable!("set to a folder above");
+            unreachable!("the name is free or has a folder");
         };
         nodes = children;
     }
-    nodes.insert(name.to_string(), leaf);
+    // A folder keeps its name, and a file with the same name goes next to it.
+    free_name(nodes, name);
+    let mut name = name.to_string();
+    while nodes.contains_key(&name) {
+        name.push('\0');
+    }
+    nodes.insert(name, leaf);
 }
 
 /// Removes the node at `path`, and the folders that it leaves empty.
@@ -1630,6 +1684,39 @@ mod tests {
             unused_rules: Vec::new(),
         };
         FolderView::new("a".to_string(), "b".to_string(), comparison)
+    }
+
+    #[test]
+    fn a_file_and_a_folder_with_the_same_name_have_a_row_each() {
+        let comparison = Comparison {
+            pairs: vec![
+                pair(Status::OnlyLeft, Some("config"), None),
+                pair(Status::OnlyRight, None, Some("config/one.txt")),
+                // With a map, two left files can pair at the same path.
+                pair(Status::Modified, Some("P/x.txt"), Some("S/x.txt")),
+                pair(Status::OnlyLeft, Some("S/x.txt"), None),
+            ],
+            equal_folders: Vec::new(),
+            similarity_skipped: false,
+            unused_rules: Vec::new(),
+        };
+        let mut other = comparison.clone();
+        other.pairs.reverse();
+        for comparison in [comparison, other] {
+            let view = FolderView::new("a".to_string(), "b".to_string(), comparison);
+            assert_eq!(
+                view.visible_paths(),
+                [
+                    "S/",
+                    "S/x.txt",
+                    "S/x.txt",
+                    "config/",
+                    "config/one.txt",
+                    "config"
+                ]
+            );
+            assert_eq!(view.pair_order().len(), 4);
+        }
     }
 
     #[test]
