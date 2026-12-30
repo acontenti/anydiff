@@ -345,6 +345,97 @@ fn unsaved_edits_ask_before_closing_a_file_tab() {
     );
 }
 
+/// Asks the window to close, as its close button does, and draws the frames after it.
+fn close_window(harness: &mut Harness<'_, App>) {
+    let root = |harness: &mut Harness<'_, App>| {
+        let viewports = &mut harness.input_mut().viewports;
+        std::mem::take(&mut viewports.entry(egui::ViewportId::ROOT).or_default().events)
+    };
+    root(harness);
+    let viewports = &mut harness.input_mut().viewports;
+    let events = &mut viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events;
+    events.push(egui::ViewportEvent::Close);
+    harness.step();
+    root(harness);
+    harness.run();
+}
+
+/// Opens a comparison of two files on disk in a new tab, and types in its right side.
+fn open_and_edit(
+    harness: &mut Harness<'_, App>,
+    left: std::path::PathBuf,
+    right: std::path::PathBuf,
+) {
+    let open = anydiff_app::Open {
+        sides: vec![
+            anydiff_core::Locator::disk(left),
+            anydiff_core::Locator::disk(right),
+        ],
+        ..Default::default()
+    };
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open_tab(open, &ctx);
+    wait_until_loaded(harness);
+    click(harness, egui::pos2(700.0, 122.0));
+    type_text(harness, "x");
+    assert!(harness.state().has_unsaved_edits());
+}
+
+#[test]
+fn closing_the_window_asks_about_every_tab_with_edits() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    for name in ["a1", "b1", "a2", "b2"] {
+        repo.write(name, "one\ntwo\n");
+    }
+    let file = |name: &str| repo.path().join(name);
+    let mut harness = start_harness(App::start(), [1000.0, 400.0]);
+    open_and_edit(&mut harness, file("a1"), file("b1"));
+    open_and_edit(&mut harness, file("a2"), file("b2"));
+
+    // The first tab is saved, and the question about the second one is cancelled.
+    close_window(&mut harness);
+    harness.get_by_label("Save").click();
+    harness.run();
+    assert_eq!(repo.read("b1"), "onex\ntwo\n");
+    close_window(&mut harness);
+    harness.get_by_label("Cancel").click();
+    harness.run();
+
+    // New edits in the first tab are asked about again.
+    press(&mut harness, Modifiers::COMMAND, Key::S);
+    press(&mut harness, Modifiers::COMMAND, Key::Tab);
+    click(&mut harness, egui::pos2(700.0, 122.0));
+    type_text(&mut harness, "y");
+    close_window(&mut harness);
+    harness.get_by_label("Discard");
+}
+
+#[test]
+fn a_minimized_window_shows_again_to_ask_about_edits() {
+    use egui::ViewportCommand;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a", "one\n").write("b", "one\n");
+    let mut harness = start_harness(App::start(), [1000.0, 400.0]);
+    open_and_edit(&mut harness, repo.path().join("a"), repo.path().join("b"));
+
+    // eframe runs only the logic of a minimized window, without a frame.
+    let mut input = egui::RawInput::default();
+    let root = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+    root.events.push(egui::ViewportEvent::Close);
+    let ctx = harness.ctx.clone();
+    let output = ctx.run_logic(&input, |ctx| {
+        let mut frame = eframe::Frame::_new_kittest();
+        eframe::App::logic(harness.state_mut(), ctx, &mut frame);
+    });
+    let commands = &output.viewport_commands[&egui::ViewportId::ROOT];
+    assert!(commands.contains(&ViewportCommand::CancelClose));
+    assert!(commands.contains(&ViewportCommand::Minimized(false)));
+    // The next frame asks.
+    harness.run();
+    harness.get_by_label("Discard");
+}
+
 #[test]
 fn light_theme() {
     let app = App::from_loaded(Loaded::Files(

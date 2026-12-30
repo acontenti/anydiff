@@ -43,6 +43,8 @@ pub struct App {
     incoming: Option<Incoming>,
     /// The window had the focus in the last frame.
     focused: bool,
+    /// The window was asked to close while eframe drew no frames of it.
+    close_asked: bool,
 }
 
 /// The comparisons that other anydiff commands send, and the place of the window in the
@@ -72,6 +74,7 @@ impl App {
             about: None,
             incoming: None,
             focused: false,
+            close_asked: false,
         }
     }
 
@@ -321,6 +324,11 @@ impl App {
             theme::setup(&ctx, self.tab().zoom());
             self.styled = true;
         }
+        // The menu that winit makes on macOS quits without the questions, so it is off.
+        if cfg!(target_os = "macos") && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q))
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.close_window_after_questions(&ctx);
         let context = self.context();
         // The palette and the sheet take their keys before the tab, which also uses Esc and Enter.
@@ -451,6 +459,12 @@ impl App {
             _ => {}
         }
         self.remove_closed_tabs(&ctx);
+        // The next time that the window closes, it asks about every tab again.
+        if std::mem::take(&mut self.tab_mut().stay_open) {
+            for tab in &mut self.tabs {
+                tab.closing = false;
+            }
+        }
         // Tabs that changed after the title bar was drawn are drawn again.
         let strip = self.strip();
         let now: Vec<(String, TabTarget)> = strip
@@ -585,17 +599,32 @@ impl App {
     /// When the window is asked to close, shows each tab with unsaved edits in turn and asks
     /// about them. The window closes when no tab is left to ask about.
     fn close_window_after_questions(&mut self, ctx: &egui::Context) {
-        if !ctx.input(|i| i.viewport().close_requested()) {
+        let asked = std::mem::take(&mut self.close_asked);
+        if !asked && !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
-        let waiting = self
-            .tabs
-            .iter()
-            .position(|tab| tab.has_unsaved_edits() && !tab.closing);
-        if let Some(index) = waiting {
+        if let Some(index) = self.tab_to_ask_about() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.select(index, ctx);
             self.tab_mut().ask_before_closing();
+        }
+    }
+
+    /// The first tab with unsaved edits that the user has not decided about.
+    fn tab_to_ask_about(&self) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|tab| tab.has_unsaved_edits() && !tab.closing)
+    }
+
+    /// Shows the window again if it is asked to close with unsaved edits. eframe draws no frame of
+    /// a minimized window, so the question could not appear and the window would close.
+    fn show_before_closing(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.tab_to_ask_about().is_some() {
+            self.close_asked = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }
 }
@@ -604,6 +633,7 @@ impl eframe::App for App {
     /// eframe calls this before each frame, and also while the window is minimized.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.take_incoming(ctx);
+        self.show_before_closing(ctx);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -721,6 +751,11 @@ fn native_options(title: String) -> eframe::NativeOptions {
         },
         #[cfg(windows)]
         event_loop_builder: Some(Box::new(crate::alt_codes::watch)),
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            builder.with_default_menu(false);
+        })),
         ..Default::default()
     }
 }

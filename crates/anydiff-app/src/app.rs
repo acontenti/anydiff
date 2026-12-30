@@ -237,6 +237,8 @@ pub struct Session {
     pending: Option<Pending>,
     /// The user chose to close the window, after the question about unsaved edits of this tab.
     pub(crate) closing: bool,
+    /// The window stays open: the user cancelled that question, or the edits were not saved.
+    pub(crate) stay_open: bool,
     /// The user chose to close this tab. The tabs remove it.
     pub(crate) close_tab: bool,
     /// The tabs of the title bar and the index of the one on the screen, set by the tabs
@@ -307,6 +309,7 @@ impl Session {
             message: None,
             pending: None,
             closing: false,
+            stay_open: false,
             close_tab: false,
             strip: Vec::new(),
             strip_index: 0,
@@ -2287,6 +2290,7 @@ impl Session {
             }
         } else if cancel || save {
             self.pending = None;
+            self.stay_open = matches!(pending, Pending::Close);
             // A file that did not save shows the reason, as a conflict with the disk.
             if save && !self.shown_is_dirty() {
                 let dirty = self
