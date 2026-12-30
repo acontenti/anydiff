@@ -262,16 +262,20 @@ pub fn line_job(
     let mut job = LayoutJob::default();
     let mut cells = cells(line).peekable();
     let mut in_row = 0;
+    // The ranges are in order, so each part of the line goes on from the range of the one before.
+    let (mut syntax, mut words) = (syntax.iter().peekable(), words.iter().peekable());
     for pair in cuts.windows(2) {
         let (start, end) = (pair[0], pair[1]);
         if start == end {
             continue;
         }
+        while syntax.next_if(|(range, _)| range.end <= start).is_some() {}
         let color = syntax
-            .iter()
-            .find(|(range, _)| range.start <= start && start < range.end)
+            .peek()
+            .filter(|(range, _)| range.start <= start)
             .map_or(default_color, |(_, color)| *color);
-        let in_word = words.iter().any(|w| w.start <= start && start < w.end);
+        while words.next_if(|word| word.end <= start).is_some() {}
+        let in_word = words.peek().is_some_and(|word| word.start <= start);
         let mut segment = String::new();
         // A wrapped line breaks before each character that does not fit in its row,
         // as `row_breaks` finds them.

@@ -2261,7 +2261,10 @@ impl FileView {
         let target = match (self.current, forward) {
             (Some(i), true) => (i + 1).min(count - 1),
             (Some(i), false) => i.saturating_sub(1),
-            (None, true) => blocks.next(side, top).unwrap_or(count - 1),
+            // A change that starts on the first line of the view is the next one.
+            (None, true) => (0..count)
+                .find(|&i| blocks.start(i, side) >= top)
+                .unwrap_or(count - 1),
             (None, false) => blocks.previous(side, top).unwrap_or(0),
         };
         self.current = Some(target);

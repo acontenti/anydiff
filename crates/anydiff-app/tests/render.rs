@@ -93,6 +93,39 @@ fn file_view_unified() {
 }
 
 #[test]
+fn the_first_f7_goes_to_a_change_on_the_first_line() {
+    let app = App::from_loaded(Loaded::Files(
+        input("a", "1\n2\n3\n4\n5\n"),
+        input("b", "one\n2\n3\n4\nfive\n"),
+    ));
+    let mut harness = start_harness(app, [900.0, 300.0]);
+    for line in [0, 4] {
+        harness.key_press(egui::Key::F7);
+        harness.run();
+        assert_eq!(harness.state_mut().file_view().unwrap().cursor().0, line);
+    }
+}
+
+#[test]
+fn a_long_line_with_many_colors_draws_at_once() {
+    let line = "var a=1,b=\"x\";".repeat(1500) + "\n";
+    let app = App::from_loaded(Loaded::Files(
+        input("a.js", &line),
+        input("b.js", &line.replacen("b=", "c=", 1)),
+    ));
+    let mut harness = start_harness(app, [1000.0, 420.0]);
+    // The colors come from a background thread.
+    for _ in 0..40 {
+        harness.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let start = Instant::now();
+    harness.run_steps(5);
+    let time = start.elapsed();
+    assert!(time < Duration::from_secs(4), "5 frames took {time:?}");
+}
+
+#[test]
 fn file_view_next_change_with_f7() {
     let long_left: String = (0..200).map(|i| format!("line {i}\n")).collect();
     let long_right = long_left.replace("line 150\n", "line 150 changed\n");
