@@ -1419,7 +1419,12 @@ impl FileView {
         let (from_range, to_range) = (self.range_in(from, hunk), self.range_in(to, hunk));
         let target_break = self.panes[to].editor.line_break();
         let source = self.panes[from].editor.lines_text(from_range);
-        let mut text = convert_line_breaks(source, target_break);
+        // Where line breaks count, they are a part of the block.
+        let mut text = if self.options.ignore_line_endings {
+            convert_line_breaks(source, target_break)
+        } else {
+            source.to_string()
+        };
         let target = &mut self.panes[to].editor;
         let at = if append { to_range.end } else { to_range.start };
         let lines_after = (to_range.end as usize) < target.lines().len();
@@ -2961,7 +2966,7 @@ impl FileView {
                     }
                 }
                 Event::Paste(text) if writable => {
-                    editor.insert(&text);
+                    editor.insert(&convert_line_breaks(&text, editor.line_break()));
                     self.reveal_cursor = true;
                 }
                 Event::Copy => {
@@ -4628,6 +4633,30 @@ mod tests {
         assert_eq!(view.links[0].blocks.hunks[1], (3..4, 3..6));
         // The right change after it, G, moved down by two lines.
         assert_eq!(view.links[1].blocks.hunks[2], (8..8, 7..8));
+    }
+
+    #[test]
+    fn a_copied_block_has_the_line_breaks_that_count() {
+        // The new file on the right takes those of the left.
+        let missing = FileInput {
+            content: None,
+            ..input("", true)
+        };
+        let mut view = FileView::new(input("a\r\nb\r\n", false), missing);
+        view.transfer(0, Side::Right, false);
+        assert_eq!(view.text(Side::Right), "a\r\nb\r\n");
+        view.panes[1].editor.newline();
+        assert!(view.text(Side::Right).starts_with("\r\na"));
+        // A block that differs only in its line breaks
+        let options = DiffOptions {
+            ignore_line_endings: false,
+            ..DiffOptions::default()
+        };
+        let sides = [input("a\r\nb\n", true), input("a\nb\n", true)];
+        let [left, right] = sides;
+        let mut view = FileView::new(left, right).with_options(options);
+        view.transfer(0, Side::Right, false);
+        assert_eq!(view.text(Side::Right), "a\r\nb\n");
     }
 
     #[test]

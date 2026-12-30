@@ -130,7 +130,7 @@ const LOG_LEN: usize = 32;
 
 impl Editor {
     pub fn new(text: String) -> Editor {
-        let line_break = main_line_break(&text);
+        let line_break = main_line_break(&text).unwrap_or("\n");
         Editor {
             lines: line_ranges(&text),
             text,
@@ -276,6 +276,13 @@ impl Editor {
         self.line_break
     }
 
+    /// Sets the line break of a text that has none, as of a new file.
+    pub fn set_line_break(&mut self, line_break: &'static str) {
+        if main_line_break(&self.text).is_none() {
+            self.line_break = line_break;
+        }
+    }
+
     /// Changes the text to `text` in one edit of the part that differs, and keeps the history.
     pub fn change_to(&mut self, text: &str) {
         let same = |a: &str, b: &str| {
@@ -313,7 +320,9 @@ impl Editor {
 
     /// Replaces the whole text and clears the history.
     pub fn set_text(&mut self, text: String) {
-        self.line_break = main_line_break(&text);
+        if let Some(line_break) = main_line_break(&text) {
+            self.line_break = line_break;
+        }
         self.indent = None;
         self.text = text;
         self.lines = line_ranges(&self.text);
@@ -985,17 +994,19 @@ impl Editor {
     }
 }
 
-/// The most common line break of a text, LF if it has none.
-fn main_line_break(text: &str) -> &'static str {
+/// The most common line break of a text.
+fn main_line_break(text: &str) -> Option<&'static str> {
     let crlf = text.matches("\r\n").count();
     let lf = text.matches('\n').count() - crlf;
     let cr = text.matches('\r').count() - crlf;
-    if crlf > lf && crlf >= cr {
-        "\r\n"
+    if crlf + lf + cr == 0 {
+        None
+    } else if crlf > lf && crlf >= cr {
+        Some("\r\n")
     } else if cr > lf && cr > crlf {
-        "\r"
+        Some("\r")
     } else {
-        "\n"
+        Some("\n")
     }
 }
 

@@ -3191,6 +3191,22 @@ fn a_merge_with_an_empty_result_opens() {
 }
 
 #[test]
+fn pasted_lines_get_the_line_breaks_of_the_file() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a", "a\r\nb\r\n").write("b", "a\r\nb\r\n");
+    let file = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    open_from_start(&mut harness, &file("a"), &file("b"));
+    click(&mut harness, egui::pos2(700.0, 122.0));
+    press(&mut harness, Modifiers::NONE, Key::Home);
+    harness.event(egui::Event::Paste("one\ntwo\n".to_string()));
+    harness.run();
+    press(&mut harness, Modifiers::COMMAND, Key::S);
+    assert_eq!(repo.read("b"), "one\r\ntwo\r\na\r\nb\r\n");
+}
+
+#[test]
 fn end_tab_and_the_last_empty_line() {
     use egui::{Key, Modifiers};
     let repo = anydiff_testutil::TestRepo::new();

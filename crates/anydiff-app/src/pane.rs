@@ -149,11 +149,18 @@ impl Pane {
             }) => (text, None, format, lossless),
         };
         let disk = if note.is_some() { None } else { disk };
+        let mut editor = Editor::new(text);
+        // A file without line breaks gets those of the other side.
+        match fallback.map(|format| format.line_ending) {
+            Some(LineEnding::CrLf) => editor.set_line_break("\r\n"),
+            Some(LineEnding::Cr) => editor.set_line_break("\r"),
+            _ => {}
+        }
         Pane {
             label: input.label,
             path: input.path,
             revision: input.revision,
-            editor: Editor::new(text),
+            editor,
             note,
             format,
             lossless,
