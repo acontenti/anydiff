@@ -2785,6 +2785,68 @@ fn to_trash(path: &Path) -> Result<(), String> {
     trash::delete(path).map_err(|e| format!("{}: cannot move it to the Trash: {e}", path.display()))
 }
 
+/// Writes a copy of a file or of a symbolic link, whose `bytes` are the path it points to.
+/// `original` is the file on disk that is copied, if it is on disk.
+fn write_copy(
+    kind: NodeKind,
+    bytes: &[u8],
+    original: Option<&Path>,
+    path: &Path,
+) -> std::io::Result<()> {
+    // Writing to a link changes the file it points to, so the link goes first.
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
+        remove_link(path)?;
+    }
+    if kind == NodeKind::Symlink {
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
+        return make_link(&String::from_utf8_lossy(bytes), path);
+    }
+    // A new file can be run if the original can. A file that is there keeps its permissions.
+    let new = !path.exists();
+    std::fs::write(path, bytes)?;
+    if new
+        && cfg!(unix)
+        && let Some(original) = original
+    {
+        std::fs::set_permissions(path, std::fs::metadata(original)?.permissions())?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn remove_link(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path)
+}
+
+/// Windows has two kinds of links, for files and for folders.
+#[cfg(windows)]
+fn remove_link(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+}
+
+#[cfg(unix)]
+fn make_link(target: &str, path: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, path)
+}
+
+/// Without the right to make links, the copy is a file with the path, as Git writes it.
+#[cfg(windows)]
+fn make_link(target: &str, path: &Path) -> std::io::Result<()> {
+    use std::os::windows::fs::{symlink_dir, symlink_file};
+    let native = target.replace('/', "\\");
+    let folder = path
+        .parent()
+        .is_some_and(|parent| parent.join(&native).is_dir());
+    let made = if folder {
+        symlink_dir(&native, path)
+    } else {
+        symlink_file(&native, path)
+    };
+    made.or_else(|_| std::fs::write(path, target))
+}
+
 /// Copies files of the folder view on disk, or moves them to the Trash.
 fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> {
     let sources = [&folders.left, &folders.right];
@@ -2799,6 +2861,7 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
     match action {
         FolderAction::Copy { from, pairs } => {
             let to_root = root(1 - from)?;
+            let mut submodules = Vec::new();
             for pair in pairs {
                 let entries = [&pair.left, &pair.right];
                 let Some(entry) = entries[*from] else {
@@ -2809,11 +2872,25 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
                     .reader()
                     .read(entry)
                     .map_err(|e| e.to_string())?;
+                if entry.kind == NodeKind::Submodule {
+                    submodules.push(entry.path.as_str());
+                    continue;
+                }
                 let path = to_root.join(target);
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
                 }
-                std::fs::write(&path, bytes).map_err(|e| io(&path, e))?;
+                let original = sources[*from]
+                    .disk_path()
+                    .map(|root| root.join(&entry.path));
+                write_copy(entry.kind, &bytes, original.as_deref(), &path)
+                    .map_err(|e| io(&path, e))?;
+            }
+            if !submodules.is_empty() {
+                return Err(format!(
+                    "not copied, as it is a submodule: {}",
+                    submodules.join(", ")
+                ));
             }
         }
         FolderAction::Delete {
@@ -3138,9 +3215,14 @@ fn open_pair(
             Some(entry) => Some(source.reader().read(entry).map_err(|e| e.to_string())?),
             None => None,
         };
+        // The text of a link is the path it points to. Saving it would change that file.
+        let is_file = [entry, other]
+            .into_iter()
+            .flatten()
+            .all(|entry| entry.kind == NodeKind::File);
         let disk_path = source
             .disk_path()
-            .filter(|_| source.is_writable())
+            .filter(|_| source.is_writable() && is_file)
             .map(|root| root.join(&path));
         Ok::<_, String>((
             FileInput {
@@ -3211,5 +3293,77 @@ mod tests {
         session.select_file_tab(Some(1), &ctx);
         assert!(session.shown_is_dirty());
         assert_eq!(session.file_view().unwrap().text(Side::Right), "left\n");
+    }
+    #[derive(Debug)]
+    struct Dropped(std::path::PathBuf);
+
+    impl egui::DroppedFile for Dropped {
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+
+        fn bytes(&self) -> Result<Vec<u8>, String> {
+            std::fs::read(&self.0).map_err(|e| e.to_string())
+        }
+    }
+
+    #[test]
+    fn a_window_of_a_merge_tool_takes_no_dropped_files() {
+        let mut session = Session::start();
+        session.set_merge_outcome(Arc::new(AtomicBool::new(false)));
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            dropped_files: vec![
+                Arc::new(Dropped("a.txt".into())) as _,
+                Arc::new(Dropped("b.txt".into())) as _,
+            ],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| session.take_dropped_files(ui.ctx()));
+        output.textures_delta.clear();
+        assert!(session.start_screen().unwrap().left.is_empty());
+    }
+    #[test]
+    fn a_copied_link_leaves_the_file_it_points_to() {
+        let repo = TestRepo::new();
+        repo.write("a/one.txt", "one\n")
+            .write("a/two.txt", "two\n")
+            .write("b/one.txt", "one\n")
+            .write("b/two.txt", "two\n");
+        let path = |name: &str| repo.path().join(name);
+        make_link("one.txt", &path("a/link")).unwrap();
+        make_link("two.txt", &path("b/link")).unwrap();
+        make_link("one.txt", &path("a/new")).unwrap();
+        // Windows makes links only in developer mode or for an administrator.
+        if !path("a/link").is_symlink() {
+            return;
+        }
+        let mut session = folders(&repo);
+        let Screen::Ready {
+            folders: Some(folders),
+            ..
+        } = &session.screen
+        else {
+            panic!("folders");
+        };
+        let action = FolderAction::Copy {
+            from: 0,
+            pairs: folders.view.comparison.pairs.clone(),
+        };
+        apply_action(folders, &action).unwrap();
+        for name in ["b/link", "b/new"] {
+            assert_eq!(
+                std::fs::read_link(path(name)).unwrap(),
+                Path::new("one.txt")
+            );
+        }
+        assert_eq!(repo.read("b/one.txt"), "one\n");
+        assert_eq!(repo.read("b/two.txt"), "two\n");
+
+        // The path of a link is shown, and not edited.
+        session.open_pair_at(0, None, true, &egui::Context::default());
+        let view = session.file_view().unwrap();
+        assert_eq!(view.text(Side::Left), "one.txt");
+        assert!(!view.is_writable(Side::Left) && !view.is_writable(Side::Right));
     }
 }
