@@ -325,7 +325,7 @@ fn count_text(count: usize, one: &str, many: &str) -> String {
 }
 
 /// Width of the strip with change markers at the right edge.
-const OVERVIEW_WIDTH: f32 = 10.0;
+const OVERVIEW_WIDTH: f32 = 12.0;
 /// Height of the horizontal scroll bars.
 const SCROLL_BAR_HEIGHT: f32 = 12.0;
 /// How far the pointer moves before a press on a scroll bar is a drag.
