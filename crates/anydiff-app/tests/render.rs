@@ -2869,6 +2869,46 @@ fn chinese_and_japanese_lines_wrap_inside_the_pane() {
 }
 
 #[test]
+fn end_tab_and_the_last_empty_line() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    let text = "if a:\n    one\n    two\n";
+    repo.write("a.txt", text).write("b.txt", text);
+    let file = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [900.0, 400.0]);
+    open_from_start(&mut harness, &file("a.txt"), &file("b.txt"));
+    let cursor = |harness: &mut Harness<'_, App>| harness.state_mut().file_view().unwrap().cursor();
+    let press = |harness: &mut Harness<'_, App>, modifiers: Modifiers, key: Key| {
+        harness.key_press_modifiers(modifiers, key);
+        harness.run();
+    };
+
+    // A click at the start of the second line of the right side, then End
+    click(&mut harness, egui::pos2(520.0, 137.0));
+    press(&mut harness, Modifiers::NONE, Key::Home);
+    assert_eq!(cursor(&mut harness).0, 1);
+    press(&mut harness, Modifiers::NONE, Key::End);
+    assert_eq!(cursor(&mut harness), (1, 7));
+
+    // Tab indents the selected lines, and Shift+Tab takes the indentation back.
+    press(&mut harness, Modifiers::SHIFT, Key::ArrowDown);
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    press(&mut harness, Modifiers::COMMAND, Key::S);
+    assert_eq!(repo.read("b.txt"), "if a:\n        one\n        two\n");
+    press(&mut harness, Modifiers::SHIFT, Key::Tab);
+
+    // The cursor after the last line break is on a line of its own.
+    press(&mut harness, Modifiers::COMMAND, Key::End);
+    press(&mut harness, Modifiers::NONE, Key::End);
+    harness.get_by_label("Ln 4, Col 1");
+    save(&mut harness, "last_empty_line");
+    press(&mut harness, Modifiers::NONE, Key::Tab);
+    type_text(&mut harness, "`");
+    press(&mut harness, Modifiers::COMMAND, Key::S);
+    assert_eq!(repo.read("b.txt"), format!("{text}    `"));
+}
+
+#[test]
 fn a_dragged_scroll_bar_scrolls_also_away_from_it() {
     let text: String = (0..300).map(|i| format!("line {i}\n")).collect();
     let app = App::from_loaded(Loaded::Files(

@@ -273,9 +273,10 @@ impl Command {
 }
 
 /// Keys that work in the text but are not commands, for the sheet.
-pub const TEXT_KEYS: [(&str, &str); 9] = [
+pub const TEXT_KEYS: [(&str, &str); 10] = [
     ("Ctrl+C, Ctrl+X, Ctrl+V", "Copy, cut, paste"),
     ("Ctrl+A", "Select all the text of a side"),
+    ("Tab, Shift+Tab", "Indent and unindent"),
     ("Home, End", "Start and end of the line"),
     ("Ctrl+Home, Ctrl+End", "Start and end of the text"),
     ("Page Up, Page Down", "A page up and down"),

@@ -1034,6 +1034,9 @@ impl FileView {
     fn cursor_row(&self, pane: usize) -> f32 {
         let editor = &self.panes[pane].editor;
         let (line, col) = editor.line_col(editor.selection.head);
+        if editor.after_last_line(editor.selection.head) {
+            return self.total_rows(pane) as f32;
+        }
         let start = self.row_of(pane, line as u32);
         match self.wrap_cols {
             Some(cols) if !editor.lines().is_empty() => {
@@ -2552,10 +2555,15 @@ impl FileView {
     ) -> Option<Rect> {
         let editor = &self.panes[side].editor;
         let (line, col) = editor.line_col(editor.selection.head);
+        let after_last = editor.after_last_line(editor.selection.head);
+        let line_row = if after_last {
+            self.total_rows(side) as f32
+        } else {
+            self.row_of(side, line as u32)
+        };
         let text_rect = geometry.texts[side];
-        let mut y = text_rect.top()
-            + (self.row_of(side, line as u32) - self.offsets[side]) * geometry.line_height;
-        let x = if editor.lines().is_empty() {
+        let mut y = text_rect.top() + (line_row - self.offsets[side]) * geometry.line_height;
+        let x = if editor.lines().is_empty() || after_last {
             0.0
         } else {
             let galley = self.line_galley(ui, side, line, font);
@@ -2868,6 +2876,13 @@ impl FileView {
             Key::Backspace if writable => editor.backspace(command),
             Key::Delete if writable => editor.delete(command),
             Key::Enter if writable => editor.newline(),
+            Key::Tab if writable && !command && !modifiers.ctrl && !modifiers.alt => {
+                if shift {
+                    editor.unindent();
+                } else {
+                    editor.tab();
+                }
+            }
             Key::A if command => editor.select_all(),
             Key::Z if command && shift => {
                 editor.redo();
@@ -2930,8 +2945,6 @@ impl FileView {
         if self.reveal_cursor {
             self.reveal_cursor = false;
             let i = self.active;
-            let editor = &self.panes[i].editor;
-            let (_, col) = editor.line_col(editor.selection.head);
             let line = self.cursor_row(i);
             if std::mem::take(&mut self.center_cursor) {
                 self.offsets[i] = line - visible / 3.0;
@@ -2942,8 +2955,8 @@ impl FileView {
             }
             let editor = &self.panes[i].editor;
             let width = geometry.texts[i].width();
-            let column = editor.visual_column(editor.line_of(editor.selection.head), col) as f32;
-            let x = column * geometry.digit_width;
+            let column = editor.cursor_place().1;
+            let x = column as f32 * geometry.digit_width;
             if self.wrap_cols.is_some() {
                 self.horizontal = 0.0;
             } else if x < self.horizontal {
@@ -3027,7 +3040,7 @@ impl FileView {
         let editor = &pane.editor;
         let selection = editor.selection.range();
         let selection_color = ui.visuals().selection.bg_fill;
-        let cursor_line = editor.line_col(editor.selection.head).0;
+        let cursor_line = editor.cursor_place().0;
         let current_line_color = ui.visuals().text_color().gamma_multiply(0.06);
         let match_color = Color32::from_rgba_unmultiplied(0xd0, 0xa0, 0x20, 0x70);
 
@@ -3057,6 +3070,13 @@ impl FileView {
                 },
                 palette.block(kind),
             );
+        }
+        // The empty line after the last line break
+        if focused && editor.after_last_line(editor.selection.head) && selection.is_empty() {
+            let top = rect.top() + (self.total_rows(side) as f32 - offset) * line_height;
+            let line_rect =
+                Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), line_height));
+            painter.rect_filled(line_rect, 0.0, current_line_color);
         }
         let first = self.line_at_row(side, offset).0;
         for line in first..editor.lines().len() {
@@ -3671,9 +3691,8 @@ impl FileView {
                 _ => "Right",
             };
             ui.weak(side);
-            let (line, col) = editor.line_col(editor.selection.head);
-            let column = editor.visual_column(line, col) + 1;
-            ui.label(format!("Ln {}, Col {column}", line + 1));
+            let (line, column) = editor.cursor_place();
+            ui.label(format!("Ln {}, Col {}", line + 1, column + 1));
             let selected = editor.selected_text().chars().count();
             if selected > 0 {
                 ui.weak(format!("{selected} selected"));

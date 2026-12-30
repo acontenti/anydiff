@@ -84,6 +84,17 @@ fn class(c: char) -> CharClass {
     }
 }
 
+/// What Tab inserts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Indent {
+    Tab,
+    /// Spaces up to the next multiple of this many columns.
+    Spaces(usize),
+}
+
+/// How many lines are read to find the indentation of a text.
+const INDENT_LINES: usize = 10_000;
+
 /// A text with a selection and undo history.
 pub struct Editor {
     text: String,
@@ -103,6 +114,9 @@ pub struct Editor {
     version: u64,
     /// Line break that Enter inserts: the most common one in the text.
     line_break: &'static str,
+    /// The indentation of the text, once Tab needed it and found one. Later edits do not change
+    /// it, so that Shift+Tab takes back what Tab inserted.
+    indent: Option<Indent>,
     /// Changes since the last `take_changes`, once `track_changes` turned them on.
     changes: Option<Vec<TextChange>>,
     /// The last changes, each with the version that it made, for `changes_since`.
@@ -129,6 +143,7 @@ impl Editor {
             typing: false,
             version: 0,
             line_break,
+            indent: None,
             changes: None,
             log: std::collections::VecDeque::new(),
             log_from: 0,
@@ -259,6 +274,7 @@ impl Editor {
     /// Replaces the whole text and clears the history.
     pub fn set_text(&mut self, text: String) {
         self.line_break = main_line_break(&text);
+        self.indent = None;
         self.text = text;
         self.lines = line_ranges(&self.text);
         let end = self.text.len();
@@ -296,9 +312,28 @@ impl Editor {
     /// The byte of a line and a byte offset in it, clamped to the line text.
     pub fn pos(&self, line: usize, col: usize) -> usize {
         match self.lines.get(line) {
-            Some(range) => (range.start + col).min(range.end),
+            Some(range) => range.start.saturating_add(col).min(range.end),
             None => self.text.len(),
         }
+    }
+
+    /// True for the end of a text that ends with a line break. It is on an empty line of its own,
+    /// which is not one of `lines`.
+    pub fn after_last_line(&self, pos: usize) -> bool {
+        pos == self.text.len() && self.text.ends_with(['\n', '\r'])
+    }
+
+    /// The line of the cursor and its column with tabs expanded, both counted from 0.
+    pub fn cursor_place(&self) -> (usize, usize) {
+        self.place(self.selection.head)
+    }
+
+    fn place(&self, pos: usize) -> (usize, usize) {
+        if self.after_last_line(pos) {
+            return (self.lines.len(), 0);
+        }
+        let (line, col) = self.line_col(pos);
+        (line, self.visual_column(line, col))
     }
 
     /// Column of a byte in a line, with tabs expanded.
@@ -385,6 +420,132 @@ impl Editor {
     pub fn newline(&mut self) {
         let line_break = self.line_break;
         self.insert(line_break);
+    }
+
+    /// What Tab inserts. Without indented lines, spaces of the width of a tab.
+    fn indent(&mut self) -> Indent {
+        if self.indent.is_none() {
+            self.indent = self.find_indent();
+        }
+        self.indent
+            .unwrap_or_else(|| Indent::Spaces(crate::text::tab_width()))
+    }
+
+    /// The indentation that most lines of the text have, if any has one.
+    fn find_indent(&self) -> Option<Indent> {
+        let (mut tabs, mut spaces) = (0, 0);
+        // How many times a line has 2 to 8 spaces more than the line before.
+        let mut steps = [0; 9];
+        let mut previous = 0;
+        for range in self.lines.iter().take(INDENT_LINES) {
+            let line = &self.text[range.clone()];
+            if line.trim().is_empty() {
+                continue;
+            }
+            let count = line.len() - line.trim_start_matches(' ').len();
+            tabs += usize::from(line.starts_with('\t'));
+            spaces += usize::from(count >= 2);
+            if let Some(step @ 2..=8) = count.checked_sub(previous) {
+                steps[step] += 1;
+            }
+            previous = count;
+        }
+        if tabs > spaces {
+            return Some(Indent::Tab);
+        }
+        let most = steps.iter().copied().max().unwrap_or(0);
+        let step = steps.iter().position(|&n| n == most && n > 0);
+        step.map(Indent::Spaces)
+    }
+
+    /// Indents at the cursor, or the selected lines if the selection has a line break.
+    pub fn tab(&mut self) {
+        let indent = self.indent();
+        if self.selected_text().contains(['\n', '\r']) {
+            let step = match indent {
+                Indent::Tab => "\t".to_string(),
+                Indent::Spaces(width) => " ".repeat(width),
+            };
+            self.shift_lines(|line| match line.is_empty() {
+                true => (0, ""),
+                false => (0, &step),
+            });
+            return;
+        }
+        let text = match indent {
+            Indent::Tab => "\t".to_string(),
+            Indent::Spaces(width) => {
+                let (_, column) = self.place(self.selection.range().start);
+                " ".repeat(width - column % width)
+            }
+        };
+        self.insert(&text);
+    }
+
+    /// Takes one step of indentation from the line of the cursor or from the selected lines.
+    pub fn unindent(&mut self) {
+        let width = match self.indent() {
+            Indent::Tab => crate::text::tab_width(),
+            Indent::Spaces(width) => width,
+        };
+        if self.selection.is_empty() && self.after_last_line(self.selection.head) {
+            return;
+        }
+        self.shift_lines(|line| {
+            let spaces = line.len() - line.trim_start_matches(' ').len();
+            let removed = match spaces {
+                0 => usize::from(line.starts_with('\t')),
+                n => (n - 1) % width + 1,
+            };
+            (removed, "")
+        });
+    }
+
+    /// Changes the start of each selected line in one step of the undo history. For the text of
+    /// a line, `change` gives the bytes to remove and the text to insert.
+    fn shift_lines<'a>(&mut self, change: impl Fn(&str) -> (usize, &'a str)) {
+        if self.lines.is_empty() {
+            return;
+        }
+        let range = self.selection.range();
+        let first = self.line_of(range.start);
+        let mut last = self.line_of(range.end);
+        // A selection that ends at the start of a line does not take that line.
+        if last > first && self.lines[last].start == range.end {
+            last -= 1;
+        }
+        let span = self.lines[first].start..self.lines[last].end;
+        let mut text = String::with_capacity(span.len());
+        let mut changes = Vec::with_capacity(last - first + 1);
+        for line in first..=last {
+            let range = self.lines[line].clone();
+            let (removed, inserted) = change(&self.text[range.clone()]);
+            changes.push((range.start, removed, inserted.len()));
+            text.push_str(inserted);
+            let end = if line < last {
+                self.lines[line + 1].start
+            } else {
+                range.end
+            };
+            text.push_str(&self.text[range.start + removed..end]);
+        }
+        if text == self.text[span.clone()] {
+            return;
+        }
+        let moved = |pos: usize| {
+            changes
+                .iter()
+                .filter(|(at, ..)| pos > *at)
+                .fold(pos, |new, (at, removed, inserted)| {
+                    new - (*removed).min(pos - at) + inserted
+                })
+        };
+        let after = Selection {
+            anchor: moved(self.selection.anchor),
+            head: moved(self.selection.head),
+        };
+        self.replace(span, &text, after, false);
+        self.preferred_column = None;
     }
 
     /// Deletes the selection, or the character or word before the cursor.
@@ -573,6 +734,7 @@ impl Editor {
             Motion::Down => self.vertical(1),
             Motion::PageUp(lines) => self.vertical(-(lines as isize)),
             Motion::PageDown(lines) => self.vertical(lines as isize),
+            Motion::LineStart | Motion::LineEnd if self.after_last_line(head) => head,
             Motion::LineStart => {
                 let (line, col) = self.line_col(head);
                 let text = self.line(line.min(self.lines.len().saturating_sub(1)));
@@ -611,14 +773,19 @@ impl Editor {
         let new_head = if self.lines.is_empty() {
             0
         } else {
-            let visual = self.visual_column(line, col);
-            let text = self.line(line);
-            // The end of the last row is in that row.
-            let mut row =
-                (crate::text::row_of(text, visual, wrap) as isize).min(rows_of(self, line) - 1);
-            let column = self
-                .preferred_column
-                .unwrap_or(visual - crate::text::row_start(text, row as usize, wrap));
+            // The line, the row in it and the column in the row
+            let (line, mut row, column) = if self.after_last_line(self.selection.head) {
+                (self.lines.len(), 0, 0)
+            } else {
+                let visual = self.visual_column(line, col);
+                let text = self.line(line);
+                // The end of the last row is in that row.
+                let row =
+                    (crate::text::row_of(text, visual, wrap) as isize).min(rows_of(self, line) - 1);
+                let start = crate::text::row_start(text, row as usize, wrap);
+                (line, row, visual - start)
+            };
+            let column = self.preferred_column.unwrap_or(column);
             self.preferred_column = Some(column);
             let (mut line, last) = (line as isize, self.lines.len() as isize - 1);
             row += rows;
@@ -664,11 +831,8 @@ impl Editor {
     }
 
     fn vertical(&mut self, lines: isize) -> usize {
-        let (line, col) = self.line_col(self.selection.head);
-        let column = match self.preferred_column {
-            Some(column) => column,
-            None => self.visual_column(line, col),
-        };
+        let (line, column) = self.place(self.selection.head);
+        let column = self.preferred_column.unwrap_or(column);
         self.preferred_column = Some(column);
         let last = self.lines.len().saturating_sub(1) as isize;
         let target = line as isize + lines;
@@ -1149,6 +1313,95 @@ mod tests {
             ]
         );
         assert!(e.take_changes().is_empty());
+    }
+
+    #[test]
+    fn home_and_end_stay_on_the_line() {
+        let mut e = editor("ab\ncd\n\nef\n", 4);
+        e.move_cursor(Motion::LineEnd, false);
+        assert_eq!(e.selection.head, 5);
+        e.move_cursor(Motion::LineEnd, false);
+        assert_eq!(e.selection.head, 5);
+        // The empty line
+        e.selection = Selection::cursor(6);
+        e.move_cursor(Motion::LineEnd, false);
+        assert_eq!(e.selection.head, 6);
+        // The end of the text is on an empty line after the last line break.
+        e.move_cursor(Motion::DocEnd, false);
+        for motion in [Motion::LineEnd, Motion::LineStart] {
+            e.move_cursor(motion, false);
+            assert_eq!(e.selection.head, 10);
+        }
+        e.move_cursor(Motion::Up, false);
+        assert_eq!(e.line_col(e.selection.head), (3, 0));
+        e.move_cursor(Motion::Down, false);
+        assert_eq!(e.selection.head, 10);
+        e.move_rows(-1, 80, false);
+        assert_eq!(e.line_col(e.selection.head), (3, 0));
+        e.move_rows(1, 80, false);
+        assert_eq!(e.selection.head, 10);
+    }
+
+    #[test]
+    fn tab_inserts_the_indentation_of_the_text() {
+        // Four columns without indented lines
+        let mut e = editor("a\n", 1);
+        e.tab();
+        assert_eq!(e.text(), "a   \n");
+        e.selection = Selection::cursor(5);
+        e.tab();
+        assert_eq!(e.text(), "a   \n    ");
+        // Two columns
+        let mut e = editor("a:\n  b:\n    c\n", 0);
+        e.tab();
+        assert_eq!(e.text(), "  a:\n  b:\n    c\n");
+        // Tabs
+        let mut e = editor("a\n\tb\n", 0);
+        e.tab();
+        assert_eq!(e.text(), "\ta\n\tb\n");
+        assert_eq!(e.selection, Selection::cursor(1));
+    }
+
+    #[test]
+    fn tab_indents_the_selected_lines() {
+        let mut e = editor("a\r\n\r\n  b\r\nc\r\n", 0);
+        // From inside "a" to the start of "c", which stays as it is
+        e.selection = Selection {
+            anchor: 1,
+            head: 10,
+        };
+        e.tab();
+        assert_eq!(e.text(), "  a\r\n\r\n    b\r\nc\r\n");
+        assert_eq!(
+            e.selection,
+            Selection {
+                anchor: 3,
+                head: 14
+            }
+        );
+        e.unindent();
+        assert_eq!(e.text(), "a\r\n\r\n  b\r\nc\r\n");
+        assert_eq!(e.selected_text(), "\r\n\r\n  b\r\n");
+        e.undo();
+        e.undo();
+        assert_eq!(e.text(), "a\r\n\r\n  b\r\nc\r\n");
+        assert_eq!(e.undo_depth(), 0);
+    }
+
+    #[test]
+    fn unindent_takes_one_step_from_the_line() {
+        let mut e = editor("a\n  b\n     c\n\td", 11);
+        e.unindent();
+        assert_eq!(e.text(), "a\n  b\n    c\n\td");
+        assert_eq!(e.selection, Selection::cursor(10));
+        e.unindent();
+        assert_eq!(e.text(), "a\n  b\n  c\n\td");
+        e.selection = Selection::cursor(e.text().len());
+        e.unindent();
+        assert_eq!(e.text(), "a\n  b\n  c\nd");
+        let version = e.version();
+        e.unindent();
+        assert_eq!(e.version(), version);
     }
 
     #[test]
