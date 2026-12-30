@@ -697,7 +697,12 @@ impl Session {
             }
             self.shown_request = Some(request.clone());
             self.screen = screen_for(loaded, self.options, self.mode, self.collapse, self.display);
-            if request.remember && request.texts.iter().all(Option::is_none) {
+            // The list has only the sides: a merge would open again without its output, and save
+            // over the base.
+            if request.remember
+                && request.output.is_none()
+                && request.texts.iter().all(Option::is_none)
+            {
                 self.recents.borrow_mut().add(&request.sides);
             }
             self.sides = request.sides;
@@ -938,12 +943,21 @@ impl Session {
         if self.shows_file() && !loading {
             frame = frame.inner_margin(egui::Margin::same(4));
         }
+        let merge_tool = self.is_merge_tool();
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             if loading {
                 ui.centered_and_justified(|ui| ui.spinner());
                 return;
             }
             match &mut self.screen {
+                // The merge did not load, and another comparison is not what the tool waits for.
+                Screen::Start(start) if merge_tool => {
+                    let error = start
+                        .error
+                        .as_deref()
+                        .unwrap_or("There is no merge to show");
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
                 Screen::Start(start) => {
                     let mut restore = self.restore_tabs.get();
                     open = start.show(ui, &mut self.recents.borrow_mut(), &mut restore);
@@ -1878,7 +1892,8 @@ impl Session {
                 .map(|file| file.path().to_path_buf())
                 .collect()
         });
-        if paths.is_empty() || self.loading.is_some() {
+        // A window that a merge tool waits for keeps its merge.
+        if paths.is_empty() || self.loading.is_some() || self.is_merge_tool() {
             return;
         }
         match &mut self.screen {

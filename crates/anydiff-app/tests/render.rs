@@ -3156,6 +3156,23 @@ fn take_all_and_save(harness: &mut Harness<'_, App>, repo: &anydiff_testutil::Te
 }
 
 #[test]
+fn a_merge_with_its_own_output_is_not_a_recent_comparison() {
+    let repo = anydiff_testutil::TestRepo::new();
+    let mut harness = open_merge(&repo, ["1\n", "0\n", "0\n2\n"]);
+    assert!(harness.state().recents().is_empty());
+    // Without an output the result goes to the base, as when it is opened from the list.
+    let file = |name: &str| anydiff_core::Locator::disk(repo.path().join(name));
+    let open = anydiff_app::Open {
+        sides: vec![file("left"), file("base"), file("right")],
+        ..Default::default()
+    };
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open_tab(open, &ctx);
+    wait_until_loaded(&mut harness);
+    assert_eq!(harness.state().recents().len(), 1);
+}
+
+#[test]
 fn a_merge_with_an_empty_result_opens() {
     use egui::{Key, Modifiers};
     // Both sides added the file: Git gives an empty base.
