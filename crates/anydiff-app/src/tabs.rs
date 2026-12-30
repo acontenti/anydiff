@@ -610,6 +610,11 @@ impl eframe::App for App {
         self.show(ui);
     }
 
+    #[cfg(windows)]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        crate::alt_codes::add_to(ctx, input);
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(STORAGE_KEY, self.settings().to_text());
         // A window that a merge tool opened is not a session to open again.
@@ -714,6 +719,8 @@ fn native_options(title: String) -> eframe::NativeOptions {
                 None => builder,
             }
         },
+        #[cfg(windows)]
+        event_loop_builder: Some(Box::new(crate::alt_codes::watch)),
         ..Default::default()
     }
 }

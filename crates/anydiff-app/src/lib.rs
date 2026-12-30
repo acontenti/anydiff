@@ -1,4 +1,6 @@
 mod about;
+#[cfg(windows)]
+mod alt_codes;
 mod app;
 pub mod binary_view;
 mod colors;

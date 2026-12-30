@@ -65,6 +65,7 @@ The About window shows the version, the copyright, the link to the repository an
 - Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes, and Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A work as usual. Double-click selects a word, triple-click a line.
 - A right click on the text opens a menu that copies the selection, or the lines of the change under the click on each side: left, right, and in a merge the result.
 - Enter inserts the line break that the file uses most.
+- On Windows, Alt and a number typed on the numeric keypad insert the character with that code, such as Alt+96 for a backtick.
 - The `>>` and `<<` buttons between the sides replace a block of the side that can be edited with the block of the other side. Ctrl+click inserts the block after it instead.
 - The comparison is updated while you type. Texts larger than 256 KB are compared on a background thread.
 - Ctrl+F opens the find bar. Enter, Shift+Enter, F3 and Shift+F3 go to the next and previous match.
