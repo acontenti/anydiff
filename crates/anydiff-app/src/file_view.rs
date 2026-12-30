@@ -581,7 +581,11 @@ impl FileView {
         });
         let (base, format) = match &result.content {
             Some(anydiff_core::Content::Text { text, format, .. }) => {
-                (text.to_string(), Some(*format))
+                let text = match merge.line_break {
+                    Some(line_break) => convert_line_breaks(text, line_break),
+                    None => text.to_string(),
+                };
+                (text, Some(*format))
             }
             _ => (String::new(), None),
         };
@@ -4676,6 +4680,14 @@ mod tests {
         view.recompute_now();
         view.transfer(1, Side::Right, false);
         assert!(view.text(Side::Right).ends_with(&left));
+    }
+
+    #[test]
+    fn a_result_gets_the_line_breaks_that_the_sides_have_now() {
+        let crlf = |text: &str| text.replace('\n', "\r\n");
+        let mut view = merge_view(&crlf(LEFT), BASE, RIGHT);
+        view.apply_non_conflicting();
+        assert_eq!(view.result_text(), crlf("A\nb\nc\nd\ne\nf\nG\n"));
     }
 
     #[test]

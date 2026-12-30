@@ -2,7 +2,8 @@
 
 use std::ops::Range;
 
-use crate::diff::{DiffOptions, line_hunks, line_key, split_lines};
+use crate::content::{LineEnding, line_ending};
+use crate::diff::{DiffOptions, line_hunks, line_key, split_line_break, split_lines};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChunkKind {
@@ -37,6 +38,48 @@ pub struct Merge {
     pub text: String,
     /// Byte range of each chunk in `text`.
     pub ranges: Vec<Range<usize>>,
+    /// The line break of every line of the result, if the texts have different ones that do not
+    /// count: that of the side that changed the line breaks of the base.
+    pub line_break: Option<&'static str>,
+}
+
+/// A line with another line break. A line without one, at the end of a text, stays as it is.
+fn with_line_break(out: &mut String, line: &str, line_break: Option<&str>) {
+    match (split_line_break(line), line_break) {
+        ((body, old), Some(new)) if !old.is_empty() => {
+            out.push_str(body);
+            out.push_str(new);
+        }
+        _ => out.push_str(line),
+    }
+}
+
+/// The line break of the result, for `Merge::line_break`.
+fn merged_line_break(
+    left: &str,
+    base: &str,
+    right: &str,
+    options: &DiffOptions,
+) -> Option<&'static str> {
+    if !options.ignore_line_endings {
+        return None;
+    }
+    let endings = [left, base, right].map(line_ending);
+    if endings.contains(&LineEnding::Mixed) {
+        return None;
+    }
+    let [left, base, right] = endings;
+    let changed = |side: LineEnding| side != LineEnding::None && side != base;
+    let result = match (changed(left), changed(right)) {
+        (false, false) => return None,
+        (true, _) => left,
+        (false, true) => right,
+    };
+    match result {
+        LineEnding::CrLf => Some("\r\n"),
+        LineEnding::Cr => Some("\r"),
+        _ => Some("\n"),
+    }
 }
 
 impl Merge {
@@ -49,6 +92,7 @@ impl Merge {
 
     /// The merged text with each conflict between markers, as `git merge-file` writes it:
     /// `<<<<<<< left`, the left lines, `=======`, the right lines and `>>>>>>> right`.
+    /// Lines that both sides have at the start or the end of a conflict go outside the markers.
     /// The texts and labels are those of the merge.
     pub fn text_with_markers(
         &self,
@@ -58,14 +102,14 @@ impl Merge {
         labels: [&str; 2],
     ) -> String {
         let (left_lines, right_lines) = (split_lines(left), split_lines(right));
-        let line_break = match crate::content::line_ending(base) {
-            crate::content::LineEnding::CrLf => "\r\n",
+        let line_break = self.line_break.unwrap_or(match line_ending(base) {
+            LineEnding::CrLf => "\r\n",
             _ => "\n",
-        };
+        });
         let mut out = String::with_capacity(self.text.len());
         let push_lines = |out: &mut String, lines: &[&str]| {
             for line in lines {
-                out.push_str(line);
+                with_line_break(out, line, self.line_break);
             }
             if !out.is_empty() && !out.ends_with(['\n', '\r']) {
                 out.push_str(line_break);
@@ -79,17 +123,31 @@ impl Merge {
             if !out.is_empty() && !out.ends_with(['\n', '\r']) {
                 out.push_str(line_break);
             }
+            let mut left = &left_lines[chunk.left.start as usize..chunk.left.end as usize];
+            let mut right = &right_lines[chunk.right.start as usize..chunk.right.end as usize];
+            let same = |(a, b): &(&&str, &&str)| match self.line_break {
+                Some(_) => split_line_break(a).0 == split_line_break(b).0,
+                None => a == b,
+            };
+            let before = left.iter().zip(right).take_while(same).count();
+            push_lines(&mut out, &left[..before]);
+            (left, right) = (&left[before..], &right[before..]);
+            let after = left
+                .iter()
+                .rev()
+                .zip(right.iter().rev())
+                .take_while(same)
+                .count();
+            let end = &left[left.len() - after..];
+            (left, right) = (&left[..left.len() - after], &right[..right.len() - after]);
             out.push_str(&format!("<<<<<<< {}{line_break}", labels[0]));
-            push_lines(
-                &mut out,
-                &left_lines[chunk.left.start as usize..chunk.left.end as usize],
-            );
+            push_lines(&mut out, left);
             out.push_str(&format!("======={line_break}"));
-            push_lines(
-                &mut out,
-                &right_lines[chunk.right.start as usize..chunk.right.end as usize],
-            );
+            push_lines(&mut out, right);
             out.push_str(&format!(">>>>>>> {}{line_break}", labels[1]));
+            for line in end {
+                with_line_break(&mut out, line, self.line_break);
+            }
         }
         out
     }
@@ -191,6 +249,7 @@ pub fn merge(left: &str, base: &str, right: &str, options: &DiffOptions) -> Merg
         });
     }
 
+    let line_break = merged_line_break(left, base, right, options);
     let mut text = String::with_capacity(base.len().max(left.len()).max(right.len()));
     let mut ranges = Vec::with_capacity(chunks.len());
     for chunk in &chunks {
@@ -201,7 +260,7 @@ pub fn merge(left: &str, base: &str, right: &str, options: &DiffOptions) -> Merg
         };
         let start = text.len();
         for line in &lines[range.start as usize..range.end as usize] {
-            text.push_str(line);
+            with_line_break(&mut text, line, line_break);
         }
         ranges.push(start..text.len());
     }
@@ -209,6 +268,7 @@ pub fn merge(left: &str, base: &str, right: &str, options: &DiffOptions) -> Merg
         chunks,
         text,
         ranges,
+        line_break,
     }
 }
 
@@ -218,6 +278,29 @@ mod tests {
 
     fn merged(left: &str, base: &str, right: &str) -> Merge {
         merge(left, base, right, &DiffOptions::default())
+    }
+
+    #[test]
+    fn the_result_has_the_line_breaks_of_the_side_that_changed_them() {
+        let crlf = |text: &str| text.replace('\n', "\r\n");
+        let base = "a\nb\nc\nd\n";
+        let (left, right) = ("A\nb\nc\nd\n", "a\nb\nc\nD\n");
+        let result = "A\nb\nc\nD\n";
+        assert_eq!(merged(&crlf(left), base, &crlf(right)).text, crlf(result));
+        assert_eq!(merged(&crlf(left), base, right).text, crlf(result));
+        assert_eq!(merged(left, base, &crlf(right)).text, crlf(result));
+        assert_eq!(merged(left, &crlf(base), &crlf(right)).text, result);
+        // Where they count, they are a change like the others.
+        let strict = DiffOptions {
+            ignore_line_endings: false,
+            ..DiffOptions::default()
+        };
+        assert_eq!(merge(&crlf(base), base, base, &strict).text, crlf(base));
+        let merge = merged(&crlf("L\n"), "a\n", "R\n");
+        assert_eq!(
+            merge.text_with_markers(&crlf("L\n"), "a\n", "R\n", ["l", "r"]),
+            crlf("<<<<<<< l\nL\n=======\nR\n>>>>>>> r\n")
+        );
     }
 
     fn kinds(merge: &Merge) -> Vec<ChunkKind> {
@@ -371,6 +454,13 @@ mod tests {
             m.text_with_markers(left, base, right, ["ours", "theirs"]),
             // The same bytes as git merge-file: c has no line break on the right, so it differs.
             "a\n<<<<<<< ours\nL\nc\n=======\nR\nc\n>>>>>>> theirs\n"
+        );
+        // Both sides added the same lines around their own.
+        let (left, right) = ("a\nx\nL\ny\nb\n", "a\nx\nR\ny\nb\n");
+        let both = merged(left, "a\nb\n", right);
+        assert_eq!(
+            both.text_with_markers(left, "a\nb\n", right, ["ours", "theirs"]),
+            "a\nx\n<<<<<<< ours\nL\n=======\nR\n>>>>>>> theirs\ny\nb\n"
         );
         let clean = merged("a\nb\n", "a\n", "a\n");
         assert_eq!(

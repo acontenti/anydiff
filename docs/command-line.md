@@ -126,7 +126,8 @@ A folder on disk inside a Git working tree takes the blob id of unchanged files 
 
 - The window saves the result to `--output FILE`, or to `BASE` if it is a file on disk. Otherwise `--output` is needed.
 - With `--wait` the exit code is 0 if the result was saved with every change applied or resolved and not edited after, and 1 if not.
-- `--print` prints the result with each conflict between `<<<<<<<`, `=======` and `>>>>>>>` lines, as Git writes them, and exits with 1 if there are conflicts.
+- `--print` prints the result with each conflict between `<<<<<<<`, `=======` and `>>>>>>>` lines, and exits with 1 if there are conflicts. Lines that both sides have at the start or the end of a conflict are outside the markers, as in Git. Git can also split a conflict in two around such lines in its middle.
+- If line breaks do not count and a side has other line breaks than `BASE`, the whole result gets those of that side.
 - The whitespace and line ending options decide which lines are equal.
 
 To use anydiff as the diff and merge tool of Git, see [Use with Git](../README.md#use-with-git).
