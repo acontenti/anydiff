@@ -179,6 +179,10 @@ struct MergeState {
     history: Vec<MergePoint>,
     /// The change whose lines a choice replaces now. The edit is part of it.
     taking: Option<usize>,
+    /// The edits come from the file on disk, which another program changed. They decide nothing.
+    reloading: bool,
+    /// Several choices are one step of the history. It is kept after the last one.
+    grouping: bool,
     /// The count of undo and redo moves of the result that `history` follows.
     seen_moves: u64,
 }
@@ -197,6 +201,8 @@ impl MergeState {
             ranges: Vec::new(),
             history: Vec::new(),
             taking: None,
+            reloading: false,
+            grouping: false,
             choices,
             changes,
             base: base.to_string(),
@@ -242,6 +248,9 @@ impl MergeState {
 
     /// Keeps `choices` and `ranges` as the state of the undo history at `depth`.
     fn record(&mut self, depth: usize) {
+        if self.grouping {
+            return;
+        }
         self.history.truncate(depth);
         while self.history.len() < depth {
             let last = self.history.last().cloned().unwrap_or_default();
@@ -290,7 +299,6 @@ impl MergeState {
         else {
             // Another text took the place of the result.
             self.ranges.fill(text_len..text_len);
-            self.choices.fill([Choice::Closed; 2]);
             return;
         };
         let old_end = at + removed;
@@ -321,7 +329,7 @@ impl MergeState {
                 };
                 continue;
             }
-            if touched {
+            if touched && !self.reloading {
                 *choices = [Choice::Closed; 2];
             }
             let start = if range.start <= at {
@@ -598,15 +606,29 @@ impl FileView {
             }),
             lossless,
         });
+        // A base without line breaks, as an empty one, gives none for the lines of the sides.
+        let sides_format = [&left, &right]
+            .iter()
+            .find_map(|input| match &input.content {
+                Some(anydiff_core::Content::Text { format, .. })
+                    if format.line_ending != anydiff_core::LineEnding::None =>
+                {
+                    Some(*format)
+                }
+                _ => None,
+            });
         let read_only = |input: FileInput| FileInput {
             disk_path: None,
             ..input
         };
         let mut panes = vec![
             Pane::new(read_only(left), None),
-            Pane::new(result, None),
+            Pane::new(result, sides_format),
             Pane::new(read_only(right), None),
         ];
+        if let Some(line_break) = merge.line_break {
+            panes[1].editor.set_line_break(line_break);
+        }
         panes[1].mark_unsaved();
         panes[1].editor.track_changes();
         let mut view = FileView::with_panes(panes, 1);
@@ -1249,10 +1271,12 @@ impl FileView {
             return 0;
         }
         self.panes[1].editor.begin_group();
+        self.set_grouping(true);
         for &(change, side) in &todo {
             self.take(change, side, false);
         }
         self.panes[1].editor.end_group();
+        self.set_grouping(false);
         self.record_choices();
         // The current change stays where it was, though the cursor moved with the edits.
         let head = self.panes[self.active].editor.selection.head;
@@ -1297,6 +1321,12 @@ impl FileView {
             merge.choices[change] = choices;
         }
         self.record_choices();
+    }
+
+    fn set_grouping(&mut self, grouping: bool) {
+        if let Some(merge) = &mut self.merge {
+            merge.grouping = grouping;
+        }
     }
 
     fn set_taking(&mut self, change: Option<usize>) {
@@ -1466,6 +1496,7 @@ impl FileView {
         for change in result.take_changes() {
             merge.apply(change, text_len);
         }
+        merge.reloading = false;
         let edited = result.version() != self.merge_version;
         merge.follow_history(result.undo_depth(), result.undo_moves(), edited);
         if !edited {
@@ -1747,7 +1778,10 @@ impl FileView {
             self.open_go_to();
         }
         for pane in &mut self.panes {
-            pane.check_disk(&ctx);
+            let reloaded = pane.check_disk(&ctx);
+            if reloaded && let Some(merge) = &mut self.merge {
+                merge.reloading = true;
+            }
         }
         self.refresh_diff(&ctx);
         if self.diff_ready()
@@ -1773,8 +1807,11 @@ impl FileView {
                     reload = ui.button("Load the disk version").clicked();
                     keep = ui.button("Keep my edits").clicked();
                 });
-                if reload {
-                    self.panes[side].reload();
+                if reload
+                    && self.panes[side].reload()
+                    && let Some(merge) = &mut self.merge
+                {
+                    merge.reloading = true;
                 }
                 if keep {
                     self.panes[side].changed_on_disk = false;
@@ -4714,11 +4751,67 @@ mod tests {
     }
 
     #[test]
+    fn a_result_that_another_program_changes_resolves_nothing() {
+        let dir = std::env::temp_dir().join(format!("anydiff-result-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("out.txt");
+        std::fs::write(&path, BASE).unwrap();
+        let merge = anydiff_core::merge::merge(LEFT, BASE, RIGHT, &DiffOptions::default());
+        let result = FileInput {
+            disk_path: Some(path.clone()),
+            disk_bytes: Some(BASE.into()),
+            ..input(BASE, false)
+        };
+        let sides = [input(LEFT, false), input(RIGHT, false)];
+        let [left, right] = sides;
+        let mut view = FileView::new_merge(left, right, result, merge, DiffOptions::default());
+        view.take(0, Side::Left, false);
+        assert!(view.save_all());
+        // The file is deleted: the result stays, and is not saved any more.
+        std::fs::remove_file(&path).unwrap();
+        assert!(!view.panes[1].reload());
+        view.refresh_merge();
+        assert_eq!(view.result_text(), "A\nb\nc\nd\ne\nf\n");
+        assert!(view.is_dirty() && !view.merge_succeeded());
+        assert_eq!(view.unresolved(), 2);
+        // It is written again with other lines: the changes still wait.
+        assert!(view.save_all());
+        std::fs::write(&path, "x\n").unwrap();
+        assert!(view.panes[1].reload());
+        view.merge.as_mut().unwrap().reloading = true;
+        view.refresh_merge();
+        assert_eq!(view.unresolved(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn many_choices_at_once_are_one_point_of_the_history() {
+        let base: String = (0..400).map(|i| format!("line {i}\n")).collect();
+        let left = base.replace("0\n", "0 changed\n");
+        let mut view = merge_view(&left, &base, &base);
+        assert_eq!(view.apply_non_conflicting(), 40);
+        assert_eq!(view.result_text(), left);
+        assert!(view.merge.as_ref().unwrap().history.len() <= 2);
+        assert!(view.panes[1].editor.undo());
+        view.refresh_merge();
+        assert_eq!((view.unresolved(), view.result_text()), (40, base.as_str()));
+        assert!(view.panes[1].editor.redo());
+        view.refresh_merge();
+        assert_eq!((view.unresolved(), view.result_text()), (0, left.as_str()));
+    }
+
+    #[test]
     fn a_result_gets_the_line_breaks_that_the_sides_have_now() {
         let crlf = |text: &str| text.replace('\n', "\r\n");
         let mut view = merge_view(&crlf(LEFT), BASE, RIGHT);
         view.apply_non_conflicting();
         assert_eq!(view.result_text(), crlf("A\nb\nc\nd\ne\nf\nG\n"));
+        // An empty base, as when both sides added the file, and one without a line break
+        for base in ["", "one"] {
+            let mut view = merge_view("a\r\nb\r\n", base, "a\r\nc\r\n");
+            view.take(0, Side::Left, false);
+            assert_eq!(view.result_text(), "a\r\nb\r\n", "{base:?}");
+        }
     }
 
     #[test]

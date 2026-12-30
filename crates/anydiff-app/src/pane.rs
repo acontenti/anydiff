@@ -361,6 +361,11 @@ impl Pane {
         disk.stamp = stamp(&disk.path);
         disk.bytes = bytes.clone();
         self.changed_on_disk = false;
+        // The result of a merge stays when its file is deleted, and counts as not saved.
+        if bytes.is_none() && self.editor.tracks_changes() {
+            self.saved_version = u64::MAX;
+            return false;
+        }
         match bytes.map(decode) {
             Some(Content::Text {
                 text,
