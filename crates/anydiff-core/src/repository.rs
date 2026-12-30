@@ -4,7 +4,7 @@ use gix::ObjectId;
 use gix::revision::walk::Sorting;
 use gix::traverse::commit::simple::CommitTimeOrder;
 
-use crate::history::{CommitInfo, commit_info};
+use crate::history::{CommitInfo, commit_info, shallow_commits};
 use crate::source::{discover, git_err};
 use crate::{Error, Result};
 
@@ -63,6 +63,7 @@ impl Repository {
     /// Each group has the newest commit first. Tags of objects that are not commits are left out.
     pub fn references(&self) -> Result<Vec<Reference>> {
         let repo = self.repo.to_thread_local();
+        let shallow = shallow_commits(&repo)?;
         let platform = repo.references().map_err(git_err)?;
         let groups = [
             (RefKind::Branch, platform.local_branches().map_err(git_err)?),
@@ -88,7 +89,7 @@ impl Repository {
                 group.push(Reference {
                     name,
                     kind,
-                    commit: commit_info(&repo, &commit)?,
+                    commit: commit_info(&shallow, &commit)?,
                 });
             }
             group.sort_by(|a, b| {
@@ -112,11 +113,12 @@ impl Repository {
             .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
             .all()
             .map_err(git_err)?;
+        let shallow = shallow_commits(&repo)?;
         let mut commits = Vec::new();
         for info in walk.skip(skip).take(limit) {
             let info = info.map_err(git_err)?;
             let commit = repo.find_commit(info.id).map_err(git_err)?;
-            commits.push(commit_info(&repo, &commit)?);
+            commits.push(commit_info(&shallow, &commit)?);
         }
         Ok(commits)
     }
@@ -143,6 +145,6 @@ impl Repository {
         let id = self.resolve(rev)?;
         let repo = self.repo.to_thread_local();
         let commit = repo.find_commit(id).map_err(git_err)?;
-        commit_info(&repo, &commit)
+        commit_info(&shallow_commits(&repo)?, &commit)
     }
 }

@@ -121,7 +121,7 @@ pub fn history(source: &Source, options: &HistoryOptions) -> Result<Vec<HistoryE
         }
     };
     let (repo, start, path) = source.commit_path().expect("checked above");
-    Walker::new(repo, source.kind() == NodeKind::Dir, options).run(start, path.to_string())
+    Walker::new(repo, source.kind() == NodeKind::Dir, options)?.run(start, path.to_string())
 }
 
 /// The staged changes of a file or folder in the index, then its history from `HEAD`.
@@ -132,7 +132,7 @@ fn staged_history(
     options: &HistoryOptions,
 ) -> Result<Vec<HistoryEntry>> {
     let is_dir = source.kind() == NodeKind::Dir;
-    let walker = Walker::new(repo, is_dir, options);
+    let walker = Walker::new(repo, is_dir, options)?;
     let head = match walker.local.head_commit() {
         Ok(commit) => Some(commit.id),
         Err(_) => None,
@@ -243,7 +243,7 @@ fn staged_history(
             ..options.clone()
         };
         if options.max_entries != Some(0) {
-            let walker = Walker::new(repo, is_dir, &options);
+            let walker = Walker::new(repo, is_dir, &options)?;
             entries.extend(walker.run(head, old)?);
         }
     }
@@ -367,6 +367,7 @@ struct Walker<'a> {
     commits: RefCell<HashMap<ObjectId, CommitData>>,
     /// Results of `lookup`. A parent's lookup is reused when the parent is walked.
     lookups: RefCell<HashMap<(ObjectId, String), Option<Target>>>,
+    shallow: HashSet<ObjectId>,
 }
 
 /// Kind and id of a file or folder in a tree.
@@ -380,15 +381,21 @@ struct CommitData {
 }
 
 impl<'a> Walker<'a> {
-    fn new(repo: &'a ThreadSafeRepository, is_dir: bool, options: &'a HistoryOptions) -> Self {
-        Walker {
+    fn new(
+        repo: &'a ThreadSafeRepository,
+        is_dir: bool,
+        options: &'a HistoryOptions,
+    ) -> Result<Self> {
+        let local = repo.to_thread_local();
+        Ok(Walker {
             repo,
-            local: repo.to_thread_local(),
+            shallow: shallow_commits(&local)?,
+            local,
             is_dir,
             options,
             commits: RefCell::default(),
             lookups: RefCell::default(),
-        }
+        })
     }
 
     fn run(&self, start: ObjectId, path: String) -> Result<Vec<HistoryEntry>> {
@@ -467,7 +474,7 @@ impl<'a> Walker<'a> {
             };
             let commit = self.local.find_commit(id).map_err(git_err)?;
             entries.push(HistoryEntry {
-                commit: Some(commit_info(&self.local, &commit)?),
+                commit: Some(commit_info(&self.shallow, &commit)?),
                 path: path.clone(),
                 old_path: first_change.flatten(),
                 changes,
@@ -490,7 +497,7 @@ impl<'a> Walker<'a> {
             // A date that cannot be read does not stop the history.
             time: commit.time().map_or(0, |time| time.seconds),
             tree: commit.tree_id().map_err(git_err)?.detach(),
-            parents: parents(&self.local, &commit)?,
+            parents: parents(&self.shallow, &commit),
         };
         self.commits.borrow_mut().insert(id, data.clone());
         Ok(data)
@@ -656,17 +663,25 @@ impl<'a> Walker<'a> {
     }
 }
 
-/// The parents of a commit. The oldest commits of a shallow clone have parents that the clone
-/// does not have, and count as commits without parents, as in Git.
-fn parents(repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<Vec<ObjectId>> {
+/// The oldest commits of a shallow clone. They have parents that the clone does not have, and count
+/// as commits without parents, as in Git. Empty for a full repository.
+pub(crate) fn shallow_commits(repo: &gix::Repository) -> Result<HashSet<ObjectId>> {
     let shallow = repo.shallow_commits().map_err(git_err)?;
-    if shallow.is_some_and(|commits| commits.iter().any(|id| *id == commit.id)) {
-        return Ok(Vec::new());
-    }
-    Ok(commit.parent_ids().map(|id| id.detach()).collect())
+    Ok(shallow.map_or_else(HashSet::new, |commits| commits.iter().copied().collect()))
 }
 
-pub(crate) fn commit_info(repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<CommitInfo> {
+fn parents(shallow: &HashSet<ObjectId>, commit: &gix::Commit<'_>) -> Vec<ObjectId> {
+    if shallow.contains(&commit.id) {
+        return Vec::new();
+    }
+    commit.parent_ids().map(|id| id.detach()).collect()
+}
+
+/// `shallow` is what `shallow_commits` gives for the repository.
+pub(crate) fn commit_info(
+    shallow: &HashSet<ObjectId>,
+    commit: &gix::Commit<'_>,
+) -> Result<CommitInfo> {
     let (author_name, author_email, summary, time) = match (commit.author(), commit.message()) {
         (Ok(author), Ok(message)) => (
             author.name.to_str_lossy().trim().to_string(),
@@ -682,7 +697,7 @@ pub(crate) fn commit_info(repo: &gix::Repository, commit: &gix::Commit<'_>) -> R
     };
     Ok(CommitInfo {
         id: commit.id,
-        parents: parents(repo, commit)?,
+        parents: parents(shallow, commit),
         author_name,
         author_email,
         time: time.seconds,
