@@ -1410,10 +1410,9 @@ impl FileView {
         let lines = |range: &Range<usize>| -> Range<u32> {
             let line_at = |pos: usize| {
                 let line = result.line_of(pos);
-                if result.lines()[line].start >= pos {
-                    line
-                } else {
-                    line + 1
+                match result.lines().get(line) {
+                    Some(range) if range.start < pos => line + 1,
+                    _ => line,
                 }
             };
             let start = line_at(range.start);

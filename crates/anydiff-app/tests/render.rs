@@ -2871,6 +2871,61 @@ fn chinese_and_japanese_lines_wrap_inside_the_pane() {
     save(&mut harness, "wrap_cjk");
 }
 
+/// A window with a merge of three texts. The result is saved to the file `out`.
+fn open_merge(repo: &anydiff_testutil::TestRepo, texts: [&str; 3]) -> Harness<'static, App> {
+    let names = ["left", "base", "right"];
+    for (name, text) in names.iter().zip(texts) {
+        repo.write(name, text);
+    }
+    let mut harness = start_harness(App::start(), [1300.0, 460.0]);
+    let open = anydiff_app::Open {
+        sides: names
+            .iter()
+            .map(|name| anydiff_core::Locator::disk(repo.path().join(name)))
+            .collect(),
+        output: Some(repo.path().join("out")),
+        ..Default::default()
+    };
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open_tab(open, &ctx);
+    wait_until_loaded(&mut harness);
+    harness
+}
+
+/// Presses a key with modifiers and draws the frames after it.
+fn press(harness: &mut Harness<'_, App>, modifiers: egui::Modifiers, key: egui::Key) {
+    harness.key_press_modifiers(modifiers, key);
+    harness.run();
+}
+
+/// Takes the changes of a merge that are no conflicts, saves, and reads the result.
+fn take_all_and_save(harness: &mut Harness<'_, App>, repo: &anydiff_testutil::TestRepo) -> String {
+    harness
+        .get_by_label_contains("Apply non-conflicting")
+        .click();
+    harness.run();
+    press(harness, egui::Modifiers::COMMAND, egui::Key::S);
+    repo.read("out")
+}
+
+#[test]
+fn a_merge_with_an_empty_result_opens() {
+    use egui::{Key, Modifiers};
+    // Both sides added the file: Git gives an empty base.
+    let repo = anydiff_testutil::TestRepo::new();
+    let harness = open_merge(&repo, ["1\n", "", "2\n"]);
+    assert_eq!(harness.state().message(), None);
+
+    // The whole result is deleted, then a change is taken.
+    let repo = anydiff_testutil::TestRepo::new();
+    let mut harness = open_merge(&repo, ["", "a\n", "a\n"]);
+    click(&mut harness, egui::pos2(700.0, 122.0));
+    press(&mut harness, Modifiers::COMMAND, Key::A);
+    press(&mut harness, Modifiers::NONE, Key::Delete);
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(take_all_and_save(&mut harness, &repo), "");
+}
+
 #[test]
 fn end_tab_and_the_last_empty_line() {
     use egui::{Key, Modifiers};

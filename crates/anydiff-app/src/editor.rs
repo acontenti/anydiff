@@ -734,7 +734,11 @@ impl Editor {
             Motion::Down => self.vertical(1),
             Motion::PageUp(lines) => self.vertical(-(lines as isize)),
             Motion::PageDown(lines) => self.vertical(lines as isize),
-            Motion::LineStart | Motion::LineEnd if self.after_last_line(head) => head,
+            Motion::LineStart | Motion::LineEnd
+                if self.lines.is_empty() || self.after_last_line(head) =>
+            {
+                head
+            }
             Motion::LineStart => {
                 let (line, col) = self.line_col(head);
                 let text = self.line(line.min(self.lines.len().saturating_sub(1)));
@@ -1409,6 +1413,9 @@ mod tests {
         let mut e = editor("", 0);
         e.move_cursor(Motion::Down, false);
         e.backspace(false);
+        e.move_cursor(Motion::LineStart, false);
+        e.move_cursor(Motion::LineEnd, false);
+        assert_eq!(e.selection, Selection::cursor(0));
         e.insert("x");
         assert_eq!(e.text(), "x");
         assert_eq!(e.line_col(1), (0, 1));
