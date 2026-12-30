@@ -2315,6 +2315,8 @@ fn real(path: impl AsRef<std::path::Path>) -> std::path::PathBuf {
 
 /// Runs frames until the chooser of a Git point has loaded what it lists.
 fn wait_for_picker(harness: &mut Harness<'_, App>) {
+    // A click starts the loading one frame later.
+    harness.step();
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(30) {
         harness.step();
