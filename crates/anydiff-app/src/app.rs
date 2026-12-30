@@ -707,11 +707,15 @@ impl Session {
             self.shown_request = Some(request.clone());
             self.screen = screen_for(loaded, self.options, self.mode, self.collapse, self.display);
             // The list has only the sides: a merge would open again without its output, and save
-            // over the base.
-            if request.remember
-                && request.output.is_none()
-                && request.texts.iter().all(Option::is_none)
-            {
+            // over the base, unless that is where it goes.
+            let to_base = match (&request.output, request.sides.get(1)) {
+                (Some(output), Some(base)) => {
+                    let absolute = |path: &Path| std::path::absolute(path).ok();
+                    base.rev.is_none() && absolute(output) == absolute(&base.path)
+                }
+                _ => true,
+            };
+            if request.remember && to_base && request.texts.iter().all(Option::is_none) {
                 self.recents.borrow_mut().add(&request.sides);
             }
             self.sides = request.sides;
@@ -724,10 +728,11 @@ impl Session {
             Texts::default()
         };
         self.file_sides = file_sides;
-        if let Screen::Ready {
-            folders: Some(folders),
-            ..
-        } = &mut self.screen
+        if !over_folders
+            && let Screen::Ready {
+                folders: Some(folders),
+                ..
+            } = &mut self.screen
         {
             folders.view.rules = describe_rules(&request.compare.rules);
             folders.view.path_rules = request.compare.rules;
@@ -819,7 +824,11 @@ impl Session {
             let [left_text, right_text] = self.shown_texts();
             self.request(
                 Request {
-                    compare: swapped(self.compare_options()),
+                    compare: match over_folders {
+                        // The folders stay as they are under the swapped files.
+                        true => self.compare_options(),
+                        false => swapped(self.compare_options()),
+                    },
                     sides: vec![right, left],
                     output: None,
                     over_folders,
@@ -871,14 +880,19 @@ impl Session {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
+    /// Shows the comparison that loads once it is ready.
+    fn poll_loading(&mut self, ctx: &egui::Context) {
         if let Some(load) = &self.loading
             && let Ok(result) = load.receiver.try_recv()
         {
             let request = self.loading.take().expect("a load").request;
-            self.finish_loading(request, result, &ctx);
+            self.finish_loading(request, result, ctx);
         }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.poll_loading(&ctx);
         self.theme = ctx.options(|o| o.theme_preference);
         self.zoom_keys(&ctx);
         if let Screen::Ready {
@@ -3389,5 +3403,46 @@ mod tests {
         let view = session.file_view().unwrap();
         assert_eq!(view.text(Side::Left), "one.txt");
         assert!(!view.is_writable(Side::Left) && !view.is_writable(Side::Right));
+    }
+    #[test]
+    fn swapped_files_leave_the_rules_of_the_folders() {
+        let repo = TestRepo::new();
+        repo.write("a/P/x.txt", "left\n")
+            .write("b/S/x.txt", "right\n");
+        let ctx = egui::Context::default();
+        let mut session = folders(&repo);
+        let rules = anydiff_core::PathRules {
+            maps: vec![("P".to_string(), "S".to_string())],
+            ..Default::default()
+        };
+        let options = CompareOptions {
+            rules: rules.clone(),
+            ..CompareOptions::default()
+        };
+        let side = |name: &str| Locator::disk(repo.path().join(name));
+        let request = |sides: Vec<Locator>, over_folders: bool| Request {
+            sides,
+            output: None,
+            over_folders,
+            missing_ok: true,
+            remember: false,
+            texts: Texts::default(),
+            refresh: false,
+            compare: options.clone(),
+        };
+        let open = |name: &str| Source::open(&side(name)).unwrap();
+        let loaded = compare_folders(open("a"), open("b"), &options);
+        session.finish_loading(request(vec![side("a"), side("b")], false), loaded, &ctx);
+        session.open_pair_at(0, None, true, &ctx);
+        session.swap(&ctx);
+        for _ in 0..500 {
+            session.poll_loading(&ctx);
+            if !session.is_loading() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(session.file_view().unwrap().text(Side::Left), "right\n");
+        assert_eq!(session.folder_view().unwrap().path_rules, rules);
     }
 }

@@ -642,10 +642,11 @@ impl FolderView {
         row_height: f32,
         centered: bool,
     ) -> Option<f32> {
-        if !std::mem::take(&mut self.scroll_to_selected) {
+        let (offset, height) = view;
+        // The height is known after the first frame of the list.
+        if height <= 0.0 || !std::mem::take(&mut self.scroll_to_selected) {
             return None;
         }
-        let (offset, height) = view;
         let top = self.selected? as f32 * row_height;
         if top >= offset && top + row_height <= offset + height {
             return None;
