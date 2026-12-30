@@ -2737,6 +2737,41 @@ fn git_points_are_chosen_from_lists() {
     assert!(harness.state().message().is_none());
 }
 
+#[test]
+fn a_tag_with_an_at_sign_and_a_branch_named_index_can_be_chosen() {
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a.txt", "one\n");
+    repo.commit("first");
+    repo.git(&["tag", "pkg@1.0.0"]);
+    repo.git(&["branch", "index"]);
+    let root = dunce::canonicalize(repo.path()).unwrap();
+    for (tab, name, rev) in [
+        ("Tags", "pkg@1.0.0", "pkg@1.0.0"),
+        ("Branches", "index", "refs/heads/index"),
+    ] {
+        let mut harness = start_harness(App::start(), [1100.0, 720.0]);
+        harness.state_mut().start_screen().unwrap().left = root.display().to_string();
+        harness.run();
+        harness
+            .get_all_by_label(icon::GIT_BRANCH)
+            .next()
+            .unwrap()
+            .click();
+        wait_for_picker(&mut harness);
+        harness.get_by_label(tab).click();
+        harness.run();
+        harness.get_by_label_contains(&format!("  {name}")).click();
+        harness.run();
+        harness.get_by_label("Use").click();
+        harness.run();
+        let text = harness.state_mut().start_screen().unwrap().left.clone();
+        let locator = anydiff_core::Locator::parse(&text);
+        assert_eq!(locator, anydiff_core::Locator::at_rev(&root, rev), "{text}");
+        anydiff_core::Source::open(&locator).unwrap();
+    }
+}
+
 /// The title of a tab that compares two files with different names.
 fn pair_title(left: &str, right: &str) -> String {
     format!(

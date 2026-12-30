@@ -52,15 +52,22 @@ impl Locator {
         }
     }
 
-    /// Parses `PATH` or `PATH@REV`.
+    /// Parses `PATH`, `PATH@REV` or `PATH@@REV`.
     ///
     /// Text that names an existing path is a disk path, also when it contains `@`.
     /// Otherwise the text after the last `@` is the revision.
     /// An `@` followed by `{` belongs to the revision, as in `main@{1}`.
+    /// The text after `@@` is a revision that can have an `@`, as the tag `pkg@1.0`.
     /// An empty `PATH` is the current folder.
     pub fn parse(text: &str) -> Self {
         if Path::new(text).exists() {
             return Locator::disk(text);
+        }
+        if let Some((path, rev)) = text.split_once("@@")
+            && !rev.is_empty()
+            && !rev.starts_with('{')
+        {
+            return Locator::at_rev(if path.is_empty() { "." } else { path }, rev);
         }
         let split = text
             .match_indices('@')
@@ -81,7 +88,12 @@ impl fmt::Display for Locator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.path.display())?;
         if let Some(rev) = &self.rev {
-            write!(f, "@{rev}")?;
+            // An `@` in the name of the revision would split it.
+            let name = rev.to_string();
+            let splits = name
+                .match_indices('@')
+                .any(|(i, _)| !name[i + 1..].starts_with('{'));
+            write!(f, "{}{name}", if splits { "@@" } else { "@" })?;
         }
         Ok(())
     }
@@ -117,6 +129,25 @@ mod tests {
             Locator::parse("node_modules/@types/node@v2"),
             Locator::at_rev("node_modules/@types/node", "v2")
         );
+    }
+
+    #[test]
+    fn two_at_signs_start_a_rev_with_an_at_sign() {
+        assert_eq!(
+            Locator::parse("src/a.cpp@@pkg@1.0.0"),
+            Locator::at_rev("src/a.cpp", "pkg@1.0.0")
+        );
+        for rev in [
+            "pkg@1.0.0",
+            "@scope/pkg@2",
+            "main@{1}",
+            "@{-1}",
+            "main",
+            "@",
+        ] {
+            let locator = Locator::at_rev("no/such/a.txt", rev);
+            assert_eq!(Locator::parse(&locator.to_string()), locator, "{locator}");
+        }
     }
 
     #[test]

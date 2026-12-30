@@ -31,6 +31,17 @@ enum Tab {
     Commits,
 }
 
+/// The revision of a branch or tag. The name `index` alone is the staged version.
+fn rev_of(reference: &Reference) -> String {
+    let folder = match reference.kind {
+        _ if reference.name != "index" => return reference.name.clone(),
+        RefKind::Branch => "heads",
+        RefKind::Remote => "remotes",
+        RefKind::Tag => "tags",
+    };
+    format!("refs/{folder}/{}", reference.name)
+}
+
 struct Opened {
     repo: Arc<Repository>,
     refs: Vec<Reference>,
@@ -62,6 +73,8 @@ pub struct PointPicker {
     browsing: bool,
     paths: Option<(Option<Rev>, Vec<String>)>,
     paths_loading: Job<(Option<Rev>, Vec<String>)>,
+    /// The point whose paths were listed last.
+    paths_point: Option<Rev>,
 }
 
 impl PointPicker {
@@ -87,6 +100,7 @@ impl PointPicker {
             browsing: false,
             paths: None,
             paths_loading: None,
+            paths_point: None,
         };
         let start = if text.trim().is_empty() { other } else { text };
         if !start.trim().is_empty() {
@@ -116,9 +130,16 @@ impl PointPicker {
         self.opening = Some(receiver);
         self.take_path = take_path;
         self.error = None;
+        self.forget_lists();
+    }
+
+    /// Drops what was listed or looked up in a repository, and what is being listed.
+    fn forget_lists(&mut self) {
         self.commits_listed_for = None;
+        self.commits_loading = None;
         self.commits.clear();
         self.paths = None;
+        self.paths_loading = None;
         self.typed = None;
     }
 
@@ -175,6 +196,7 @@ impl PointPicker {
                         _ => Tab::Branches,
                     };
                     self.opened = Some(opened);
+                    self.forget_lists();
                 }
                 Err(error) => self.error = Some(error),
             }
@@ -197,8 +219,16 @@ impl PointPicker {
             self.paths_loading = None;
             match result {
                 Ok(paths) => self.paths = Some(paths),
-                Err(error) => self.error = Some(error),
+                Err(error) => {
+                    self.error = Some(error);
+                    // Nothing to list there, until another point is chosen.
+                    self.paths = Some((self.paths_point.clone(), Vec::new()));
+                }
             }
+        }
+        // The lists of the repository that is on the screen until the new one is open are of no use.
+        if self.opening.is_some() {
+            return;
         }
         if self.tab == Tab::Commits && self.commits_listed_for.as_deref() != Some(&self.commits_of)
         {
@@ -257,7 +287,9 @@ impl PointPicker {
             let _ = sender.send(result);
             ctx.request_repaint();
         });
+        self.error = None;
         self.paths = None;
+        self.paths_point = self.point.clone();
         self.paths_loading = Some(receiver);
     }
 
@@ -463,8 +495,8 @@ impl PointPicker {
                                     RefKind::Remote => icon::CLOUD,
                                     RefKind::Tag => icon::TAG,
                                 };
-                                let selected =
-                                    self.point == Some(Rev::Commit(reference.name.clone()));
+                                let rev = Rev::Commit(rev_of(reference));
+                                let selected = self.point.as_ref() == Some(&rev);
                                 let response = point_row(
                                     ui,
                                     selected,
@@ -472,8 +504,8 @@ impl PointPicker {
                                     &reference.commit,
                                 );
                                 if response.clicked() || response.double_clicked() {
-                                    self.point = Some(Rev::Commit(reference.name.clone()));
-                                    self.commits_of = reference.name.clone();
+                                    self.point = Some(rev);
+                                    self.commits_of = rev_of(reference);
                                     use_now |= response.double_clicked();
                                 }
                             }
@@ -807,5 +839,60 @@ mod tests {
             [PathBuf::from("/a"), PathBuf::from("/b")]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn wait(picker: &mut PointPicker, ctx: &egui::Context) {
+        for _ in 0..500 {
+            picker.poll(ctx);
+            if !picker.is_loading() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the picker did not load");
+    }
+
+    #[test]
+    fn the_lists_are_those_of_the_repository_that_opened_last() {
+        let repos: Vec<_> = ["one", "two"]
+            .iter()
+            .map(|name| {
+                let repo = anydiff_testutil::TestRepo::new();
+                repo.write(&format!("{name}.txt"), "text\n");
+                repo.commit(name);
+                repo
+            })
+            .collect();
+        let ctx = egui::Context::default();
+        let path = |i: usize| repos[i].path().display().to_string();
+        let mut picker = PointPicker::new("Choose", &path(0), "", &ctx);
+        picker.tab = Tab::Commits;
+        wait(&mut picker, &ctx);
+        picker.tab = Tab::Commits;
+        picker.browsing = true;
+        wait(&mut picker, &ctx);
+        assert_eq!(picker.commits[0].summary, "one");
+
+        // Frames that are drawn while the second repository opens
+        picker.open(&repos[1].path(), true, &ctx);
+        picker.tab = Tab::Commits;
+        for _ in 0..3 {
+            assert!(picker.commits_loading.is_none() || picker.opening.is_none());
+            picker.poll(&ctx);
+        }
+        wait(&mut picker, &ctx);
+        picker.tab = Tab::Commits;
+        wait(&mut picker, &ctx);
+        assert_eq!(picker.commits[0].summary, "two");
+        assert_eq!(picker.paths.as_ref().unwrap().1, ["two.txt"]);
+
+        // A point that the repository does not have is looked up once.
+        picker.point = Some(Rev::Commit("missing".to_string()));
+        wait(&mut picker, &ctx);
+        picker.poll(&ctx);
+        assert!(!picker.is_loading() && picker.error.is_some());
+        picker.point = None;
+        wait(&mut picker, &ctx);
+        assert!(picker.error.is_none());
     }
 }
