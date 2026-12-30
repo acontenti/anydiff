@@ -306,3 +306,56 @@ fn the_index_has_a_file_with_a_conflict() {
     let result = anydiff_core::compare::compare(&head, &index, &options).unwrap();
     assert!(result.is_equal(), "{:?}", result.pairs);
 }
+
+#[test]
+fn a_repository_with_sha256_ids() {
+    let repo = TestRepo::new();
+    repo.git(&["init", "-q", "-b", "main", "--object-format=sha256", "new"]);
+    let root = repo.path().join("new");
+    let git = |args: &[&str]| {
+        let args = [
+            &[
+                "-C",
+                "new",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t.invalid",
+            ],
+            args,
+        ];
+        repo.git(&args.concat());
+    };
+    repo.write("new/a.txt", "one\n").write("new/b.txt", "b\n");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+    repo.write("new/a.txt", "two\n");
+    git(&["mv", "b.txt", "c.txt"]);
+    git(&["commit", "-q", "-a", "-m", "second"]);
+    let at = |rev: Option<&str>| {
+        let locator = match rev {
+            Some(rev) => Locator::at_rev(&root, rev),
+            None => Locator::disk(&root),
+        };
+        Source::open(&locator).unwrap()
+    };
+    let options = anydiff_core::CompareOptions::default();
+    for right in [Some("HEAD"), Some("index"), None] {
+        let result =
+            anydiff_core::compare::compare(&at(Some("HEAD~1")), &at(right), &options).unwrap();
+        let pairs: Vec<_> = result
+            .pairs
+            .iter()
+            .filter(|pair| pair.status != anydiff_core::Status::Equal)
+            .map(|pair| (pair.status, pair.path()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                (anydiff_core::Status::Modified, "a.txt"),
+                (anydiff_core::Status::Moved, "c.txt")
+            ],
+            "{right:?}"
+        );
+    }
+}
