@@ -738,7 +738,12 @@ fn content_ids(
     metadata: &[Option<std::fs::Metadata>],
     hash_kind: gix::hash::Kind,
 ) -> Result<Vec<Ids>> {
-    if entries.iter().all(|entry| entry.id.is_some()) {
+    // An id of a repository with other ids says nothing about the content on the other side.
+    let usable = |id: &ObjectId| id.kind() == hash_kind;
+    if entries
+        .iter()
+        .all(|entry| entry.id.as_ref().is_some_and(usable))
+    {
         return Ok(entries
             .iter()
             .map(|entry| Ids {
@@ -754,11 +759,12 @@ fn content_ids(
         .map_init(
             || None::<EntryReader>,
             |reader, (entry, metadata)| {
-                if let Some(id) = entry.id.or_else(|| {
+                let known = entry.id.or_else(|| {
                     index
                         .as_ref()
                         .and_then(|index| index.blob_id(entry, metadata.as_ref()))
-                }) {
+                });
+                if let Some(id) = known.filter(usable) {
                     return Ok(Ids {
                         raw: id,
                         normalized: None,

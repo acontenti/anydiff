@@ -286,12 +286,13 @@ fn a_tracked_file_is_listed_although_it_is_ignored() {
 fn the_index_has_a_file_with_a_conflict() {
     let repo = TestRepo::new();
     repo.write("f.txt", "base\n").write("g.txt", "g\n");
+    repo.write("h.txt", "base\n");
     repo.commit("base");
     repo.branch("other").checkout("other");
-    repo.write("f.txt", "theirs\n");
+    repo.write("f.txt", "theirs\n").write("h.txt", "theirs\n");
     repo.commit("theirs");
     repo.checkout("main");
-    repo.write("f.txt", "ours\n");
+    repo.write("f.txt", "ours\n").remove("h.txt");
     repo.commit("ours");
     let merge = std::process::Command::new("git")
         .args(["merge", "-q", "other"])
@@ -300,7 +301,9 @@ fn the_index_has_a_file_with_a_conflict() {
         .unwrap();
     assert!(!merge.status.success());
     let index = open(&repo, "", Some("index")).unwrap();
+    // The current branch deleted h.txt, which the other one changed.
     assert_eq!(paths(&index), ["f.txt", "g.txt"]);
+    assert!(open(&repo, "h.txt", Some("index")).is_err());
     let options = anydiff_core::CompareOptions::default();
     let head = open(&repo, "", Some("HEAD")).unwrap();
     let result = anydiff_core::compare::compare(&head, &index, &options).unwrap();
@@ -356,6 +359,39 @@ fn a_repository_with_sha256_ids() {
                 (anydiff_core::Status::Moved, "c.txt")
             ],
             "{right:?}"
+        );
+    }
+    // A folder outside, with the same content under other names
+    repo.write("plain/a.txt", "two\n")
+        .write("plain/d.txt", "b\n");
+    let plain = Source::open(&Locator::disk(repo.path().join("plain"))).unwrap();
+    for left in [Some("HEAD"), Some("index"), None] {
+        let result = anydiff_core::compare::compare(&at(left), &plain, &options).unwrap();
+        let moved: Vec<_> = result
+            .pairs
+            .iter()
+            .filter(|pair| pair.status == anydiff_core::Status::Moved)
+            .map(|pair| pair.path())
+            .collect();
+        assert_eq!(moved, ["d.txt"], "{left:?}");
+    }
+}
+
+#[test]
+fn a_link_in_the_place_of_a_tracked_folder_is_a_link() {
+    let repo = TestRepo::new();
+    repo.write("dir/a.txt", "a\n");
+    repo.commit("first");
+    std::fs::rename(repo.path().join("dir"), repo.path().join("moved")).unwrap();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink("moved", repo.path().join("dir"));
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir("moved", repo.path().join("dir"));
+    // Windows makes links only in developer mode or for an administrator.
+    if made.is_ok() {
+        assert_eq!(
+            paths(&open(&repo, "", None).unwrap()),
+            ["dir", "moved/a.txt"]
         );
     }
 }

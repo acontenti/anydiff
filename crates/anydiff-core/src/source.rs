@@ -468,7 +468,10 @@ fn open_in(
             let index = repo.index_or_empty().map_err(git_err)?;
             let (kind, id) = if rel.is_empty() {
                 (NodeKind::Dir, None)
-            } else if let Some(entry) = index.entry_by_path(rel.as_bytes().as_bstr()) {
+            } else if let Some(entry) = index
+                .entry_by_path(rel.as_bytes().as_bstr())
+                .filter(|entry| matches!(entry.stage_raw(), 0 | 2))
+            {
                 let kind = entry
                     .mode
                     .to_tree_entry_mode()
@@ -724,8 +727,18 @@ fn add_tracked(root: &Path, files: &mut Vec<(Entry, Option<fs::Metadata>)>) {
     };
     let listed: std::collections::HashSet<String> =
         files.iter().map(|(entry, _)| name(&entry.path)).collect();
+    let links: std::collections::HashSet<String> = files
+        .iter()
+        .filter(|(entry, _)| entry.kind == NodeKind::Symlink)
+        .map(|(entry, _)| entry.path.clone())
+        .collect();
     for entry in tracked {
         if entry.kind == NodeKind::Submodule || listed.contains(&name(&entry.path)) {
+            continue;
+        }
+        // A link in the place of a folder has the files of another folder.
+        let mut folders = entry.path.match_indices('/').map(|(i, _)| &entry.path[..i]);
+        if folders.any(|folder| links.contains(folder)) {
             continue;
         }
         let Ok(meta) = fs::symlink_metadata(root.join(&entry.path)) else {
@@ -842,17 +855,11 @@ fn list_index(repo: &ThreadSafeRepository, rel: &str) -> Result<Vec<Entry>> {
     let entries = index
         .prefixed_entries(prefix.as_bytes().as_bstr())
         .unwrap_or_default();
-    // A file with a conflict has a version for each side: the one of the current branch counts, or
-    // the other one if that branch deleted the file.
-    let mut files: Vec<&gix::index::Entry> = Vec::new();
-    for entry in entries.iter().filter(|entry| entry.stage_raw() != 1) {
-        match files.last() {
-            Some(last) if last.path(&index) == entry.path(&index) => {}
-            _ => files.push(entry),
-        }
-    }
-    Ok(files
-        .into_iter()
+    // A file with a conflict has a version for each side. The one of the current branch, stage 2,
+    // counts.
+    Ok(entries
+        .iter()
+        .filter(|entry| matches!(entry.stage_raw(), 0 | 2))
         .map(|entry| {
             let full: &BStr = entry.path(&index);
             let kind = entry

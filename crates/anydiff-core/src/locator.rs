@@ -57,24 +57,31 @@ impl Locator {
     /// Text that names an existing path is a disk path, also when it contains `@`.
     /// Otherwise the text after the last `@` is the revision.
     /// An `@` followed by `{` belongs to the revision, as in `main@{1}`.
-    /// The text after `@@` is a revision that can have an `@`, as the tag `pkg@1.0`.
+    /// The text after the last `@@` is a revision that can have an `@`, as the tag `pkg@1.0`.
+    /// Only if the text before the last `@` exists on disk, that `@` splits it.
     /// An empty `PATH` is the current folder.
     pub fn parse(text: &str) -> Self {
         if Path::new(text).exists() {
             return Locator::disk(text);
         }
-        if let Some((path, rev)) = text.split_once("@@")
-            && !rev.is_empty()
-            && !rev.starts_with('{')
-        {
-            return Locator::at_rev(if path.is_empty() { "." } else { path }, rev);
-        }
-        let split = text
+        let last = text
             .match_indices('@')
             .map(|(i, _)| i)
             .rev()
             .find(|&i| !text[i + 1..].starts_with('{'));
-        match split {
+        // Where more than two `@` follow each other, the first two are the ones that split.
+        let double = text.rfind("@@").map(|i| {
+            let before = text[..i].trim_end_matches('@');
+            before.len()
+        });
+        if let Some(i) = double
+            && !matches!(text[i + 2..].chars().next(), None | Some('{'))
+            && !last.is_some_and(|last| Path::new(&text[..last]).exists())
+        {
+            let path = if i == 0 { "." } else { &text[..i] };
+            return Locator::at_rev(path, &text[i + 2..]);
+        }
+        match last {
             Some(i) if i + 1 < text.len() => {
                 let path = if i == 0 { "." } else { &text[..i] };
                 Locator::at_rev(path, &text[i + 1..])
@@ -88,11 +95,13 @@ impl fmt::Display for Locator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.path.display())?;
         if let Some(rev) = &self.rev {
-            // An `@` in the name of the revision would split it.
+            // An `@` in the name of the revision, or an `@@` in the path, would split the text.
             let name = rev.to_string();
+            let path = self.path.to_string_lossy();
             let splits = name
                 .match_indices('@')
-                .any(|(i, _)| !name[i + 1..].starts_with('{'));
+                .any(|(i, _)| !name[i + 1..].starts_with('{'))
+                || path.contains("@@");
             write!(f, "{}{name}", if splits { "@@" } else { "@" })?;
         }
         Ok(())
@@ -148,6 +157,15 @@ mod tests {
             let locator = Locator::at_rev("no/such/a.txt", rev);
             assert_eq!(Locator::parse(&locator.to_string()), locator, "{locator}");
         }
+        let locator = Locator::at_rev("no/we@@ird/a.txt", "HEAD~1");
+        assert_eq!(locator.to_string(), "no/we@@ird/a.txt@@HEAD~1");
+        assert_eq!(Locator::parse(&locator.to_string()), locator);
+        // The folder of this file exists with an `@@` in its name.
+        let folder = std::env::temp_dir().join(format!("anydiff@@{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = format!("{}@HEAD", folder.display());
+        assert_eq!(Locator::parse(&text), Locator::at_rev(&folder, "HEAD"));
+        std::fs::remove_dir(&folder).unwrap();
     }
 
     #[test]

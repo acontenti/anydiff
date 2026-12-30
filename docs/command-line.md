@@ -45,7 +45,7 @@ With `--print` and `--json` the exit code is 0 if the sides are equal, 1 if they
 A locator is `PATH` for a file or folder on disk, or `PATH@REV` for the same path at a Git revision.
 
 - `REV` is a branch, tag, commit hash, `HEAD~2` or `main@{1}`.
-- `index` is the staged version. During a merge, a file with a conflict is there as the current branch has it. Use `refs/heads/index` for a branch named `index`.
+- `index` is the staged version. During a merge, a file with a conflict is there as the current branch has it, and not at all if that branch deleted it. Use `refs/heads/index` for a branch named `index`.
 - `PATH` can be in any repository. With `REV` it does not need to exist on disk.
 - `PATH@@REV` is for a revision with `@` in its name, such as the tag `pkg@1.0`: `src@@pkg@1.0`.
 - Text that names an existing path is always a disk path, also when it contains `@`.
@@ -67,7 +67,7 @@ Text in different encodings is compared after decoding. A note on stderr says wh
 
 ## Files
 
-`--print` prints a unified diff with changed words marked in color. Without colors, `git apply` takes it as a patch of the left file. Where line breaks differ and do not count, the added lines have those of the left file. `--json` prints `equal`, `binary`, the encoding and line endings of each side, and the unified diff.
+`--print` prints a unified diff with changed words marked in color. Without colors, `patch FILE` applies it to the left file. `git apply` does too, with the path of the file in the two header lines, which here have the locators. Where line breaks differ and do not count, the added lines have those of the left file. A CR alone ends a line here, and not in Git. `--json` prints `equal`, `binary`, the encoding and line endings of each side, and the unified diff.
 
 ## Folders
 
