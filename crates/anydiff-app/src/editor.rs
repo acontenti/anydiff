@@ -377,6 +377,16 @@ impl Editor {
         self.place(self.selection.head)
     }
 
+    /// Columns of the screen before the cursor in its line. A wide character takes two.
+    pub fn cursor_columns(&self) -> usize {
+        let head = self.selection.head;
+        if self.lines.is_empty() || self.after_last_line(head) {
+            return 0;
+        }
+        let (line, col) = self.line_col(head);
+        crate::text::line_columns(&self.line(line)[..col])
+    }
+
     fn place(&self, pos: usize) -> (usize, usize) {
         if self.after_last_line(pos) {
             return (self.lines.len(), 0);
@@ -857,12 +867,23 @@ impl Editor {
             } else {
                 let line = line as usize;
                 let text = self.line(line);
-                let start = crate::text::row_start(text, row as usize, wrap);
+                let row = row as usize;
+                let start = crate::text::row_start(text, row, wrap);
                 // The end of the row, which is the start of the next one
-                let end = crate::text::row_start(text, row as usize + 1, wrap)
+                let end = crate::text::row_start(text, row + 1, wrap)
                     .min(crate::text::expanded_index(text, text.len()));
-                let visual = (start + column).min(end);
-                self.pos(line, self.col_at_visual(line, visual))
+                let mut col = self.col_at_visual(line, (start + column).min(end));
+                // The place after the last character of a row is the start of the next row, so
+                // the cursor goes before that character. The last row has a place at its end.
+                let last_row = rows_of(self, line) as usize - 1;
+                if row < last_row
+                    && crate::text::row_of(text, crate::text::expanded_index(text, col), wrap) > row
+                {
+                    col = crate::text::cells(text)
+                        .nth(end.saturating_sub(1))
+                        .map_or(col, |cell| cell.byte);
+                }
+                self.pos(line, col)
             }
         };
         self.selection.head = new_head;
@@ -1148,6 +1169,31 @@ mod tests {
         assert_eq!(e.line_col(e.selection.head), (0, 9));
         e.move_rows(-10, 4, false);
         assert_eq!(e.selection.head, 0);
+    }
+
+    #[test]
+    fn up_goes_on_past_rows_that_are_full() {
+        // At 10 columns: a line with a full row under rows that are full, and wide characters
+        for above in ["x".repeat(25), "\u{6f22}".repeat(13), "a\t".repeat(9)] {
+            let text = format!("{above}\n{}\n", "y".repeat(10));
+            let mut e = editor(&text, text.len() - 1);
+            let rows = crate::text::wrapped_rows(&above, Some(10)) as usize;
+            let mut heads = Vec::new();
+            for _ in 0..rows {
+                e.move_rows(-1, 10, false);
+                heads.push(e.selection.head);
+            }
+            assert!(heads.windows(2).all(|w| w[1] < w[0]), "{above:?} {heads:?}");
+            let row = |e: &Editor| {
+                let index = crate::text::expanded_index(e.line(0), e.selection.head);
+                crate::text::row_of(e.line(0), index, Some(10))
+            };
+            assert_eq!(row(&e), 0);
+            for expected in 1..rows {
+                e.move_rows(1, 10, false);
+                assert_eq!(row(&e), expected, "{above:?}");
+            }
+        }
     }
 
     #[test]

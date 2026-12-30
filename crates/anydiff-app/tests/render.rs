@@ -1146,6 +1146,53 @@ fn options_of_the_command_line_are_not_saved() {
 }
 
 #[test]
+fn find_from_the_unified_view_and_esc() {
+    use egui::{Key, Modifiers};
+    let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
+    let app = App::from_loaded(Loaded::Files(
+        input("a.txt", &text),
+        input("b.txt", &text.replace("line 3\n", "changed\n")),
+    ));
+    let mut harness = start_harness(app, [900.0, 400.0]);
+    harness
+        .state_mut()
+        .set_view_mode(anydiff_app::ViewMode::Unified);
+    harness.run();
+    press(&mut harness, Modifiers::COMMAND, Key::F);
+    type_text(&mut harness, "line 150");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.mode, anydiff_app::ViewMode::SideBySide);
+    assert_eq!(view.cursor(), (150, 8));
+    let top = view.top_lines()[1];
+    assert!((130.0..150.0).contains(&top), "{top}");
+    // Esc closes the bars.
+    assert!(harness.query_by_label("Match case").is_some());
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert!(harness.query_by_label("Match case").is_none());
+}
+
+#[test]
+fn a_file_that_gets_shorter_stays_in_view() {
+    let repo = anydiff_testutil::TestRepo::new();
+    let text: String = (0..300).map(|i| format!("line {i}\n")).collect();
+    repo.write("a", &text).write("b", &text);
+    let file = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [900.0, 400.0]);
+    open_from_start(&mut harness, &file("a"), &file("b"));
+    harness.state_mut().file_view().unwrap().go_to_line(280, 0);
+    harness.run();
+    repo.write("b", "short\n");
+    std::thread::sleep(Duration::from_millis(1100));
+    for _ in 0..3 {
+        harness.step();
+    }
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.text(anydiff_app::Side::Right), "short\n");
+    assert_eq!(view.top_lines()[1], 0.0);
+}
+
+#[test]
 fn go_to_line() {
     let left: String = (1..=300).map(|i| format!("line {i}\n")).collect();
     let right = left.replace("line 150\n", "line 150 changed\n");

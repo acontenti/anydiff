@@ -1897,7 +1897,8 @@ impl FileView {
                     search = Some(!back);
                     find.focus = true;
                 }
-                if edit.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                // egui takes the focus from the field at Esc, before this.
+                if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
                     close = true;
                 }
                 ui.checkbox(&mut find.match_case, "Match case");
@@ -2092,7 +2093,7 @@ impl FileView {
                 bar.focus = false;
             }
             go = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            close = edit.has_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+            close = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
             go |= ui.button("Go").clicked();
             close |= ui.button("Close").clicked();
         });
@@ -2196,6 +2197,11 @@ impl FileView {
                     head: found.end,
                 };
                 self.reveal_cursor = true;
+                // The selection is shown only side by side.
+                if self.mode == ViewMode::Unified {
+                    self.mode = ViewMode::SideBySide;
+                    self.center_cursor = true;
+                }
                 self.message = None;
             }
             None => self.message = Some("No match".to_string()),
@@ -2417,10 +2423,7 @@ impl FileView {
         let edited = if response.has_focus() {
             self.handle_keys(ui, &geometry)
         } else {
-            let (f7, shift) = ui.input(|i| (i.key_pressed(Key::F7), i.modifiers.shift));
-            if f7 {
-                self.step(!shift);
-            }
+            self.keys_without_cursor(ui);
             false
         };
         if edited {
@@ -2954,6 +2957,32 @@ impl FileView {
         }
     }
 
+    /// The keys that work also while no text has the focus, as in the unified view.
+    fn keys_without_cursor(&mut self, ui: &Ui) {
+        if crate::app::dialog_is_open(ui.ctx()) {
+            return;
+        }
+        let (f7, f3, find, shift) = ui.input(|i| {
+            (
+                i.key_pressed(Key::F7),
+                i.key_pressed(Key::F3),
+                i.modifiers.command && i.key_pressed(Key::F),
+                i.modifiers.shift,
+            )
+        });
+        if f7 {
+            self.step(!shift);
+        }
+        if f3 {
+            self.find_next(!shift);
+        }
+        match &mut self.find {
+            Some(bar) if find => bar.focus = true,
+            None if find => self.toggle_find(),
+            _ => {}
+        }
+    }
+
     /// Handles keys while the view has the focus. Returns true if a text changed.
     fn handle_keys(&mut self, ui: &Ui, geometry: &Geometry) -> bool {
         let events = ui.input(|i| i.events.clone());
@@ -3130,7 +3159,7 @@ impl FileView {
             }
             let editor = &self.panes[i].editor;
             let width = geometry.texts[i].width();
-            let column = editor.cursor_place().1;
+            let column = editor.cursor_columns();
             let x = column as f32 * geometry.digit_width;
             if self.wrap_cols.is_some() {
                 self.horizontal = 0.0;
@@ -3143,6 +3172,10 @@ impl FileView {
         }
         if std::mem::take(&mut self.align_sides) {
             self.sync(self.active, visible);
+        }
+        // A file that another program made shorter was loaded again.
+        for pane in 0..self.panes.len() {
+            self.offsets[pane] = clamp_offset(self.offsets[pane], self.total_rows(pane), visible);
         }
     }
 
@@ -3334,9 +3367,7 @@ impl FileView {
                     }
                 }
             }
-            if selection.start <= range.end + 1
-                && selection.end > range.start
-                && !selection.is_empty()
+            if selection.start <= range.end && selection.end > range.start && !selection.is_empty()
             {
                 let start = selection.start.max(range.start) - range.start;
                 let end = selection.end.min(range.end) - range.start;
@@ -4006,10 +4037,7 @@ impl FileView {
                 self.horizontal = (self.horizontal - delta.x).max(0.0);
             }
         }
-        let (f7, shift) = ui.input(|i| (i.key_pressed(Key::F7), i.modifiers.shift));
-        if f7 {
-            self.step(!shift);
-        }
+        self.keys_without_cursor(ui);
         if let Some(target) = self.pending_jump.take() {
             self.unified_offset = start_of(self.hunk_rows[target]) - visible / 3.0;
         }
