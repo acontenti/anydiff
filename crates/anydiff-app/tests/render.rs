@@ -1458,6 +1458,53 @@ fn the_tree_scrolls_to_the_row_that_the_arrows_select() {
 }
 
 #[test]
+fn a_missing_file_goes_to_the_mapped_folder() {
+    use anydiff_core::{CompareOptions, PathRules};
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a/Plugins/Sim/x.cs", "x\n")
+        .write("a/Plugins/Sim/y.cs", "y\n")
+        .write("b/Sim/y.cs", "y\n")
+        .write("b/Sim/z.cs", "z\n");
+    let side = |name: &str| anydiff_core::Locator::disk(repo.path().join(name));
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    let open = anydiff_app::Open {
+        sides: vec![side("a"), side("b")],
+        compare: Some(CompareOptions {
+            rules: PathRules {
+                maps: vec![("Plugins/Sim".to_string(), "Sim".to_string())],
+                ..PathRules::default()
+            },
+            ..CompareOptions::default()
+        }),
+        ..Default::default()
+    };
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open_tab(open, &ctx);
+    wait_until_loaded(&mut harness);
+    for (row, label) in [
+        (
+            "Plugins/Sim/x.cs",
+            format!("{}  Copy to the right", icon::ARROW_RIGHT),
+        ),
+        (
+            "Sim/z.cs",
+            format!("{}  Copy to the left", icon::ARROW_LEFT),
+        ),
+    ] {
+        row_menu(&mut harness, row);
+        harness.get_by_label(&label).click();
+        harness.run();
+        harness.get_by_label("Copy").click();
+        wait_until_loaded(&mut harness);
+    }
+    assert_eq!(repo.read("b/Sim/x.cs"), "x\n");
+    assert_eq!(repo.read("a/Plugins/Sim/z.cs"), "z\n");
+    let view = harness.state_mut().folder_view().unwrap();
+    assert!(view.visible_paths().is_empty());
+}
+
+#[test]
 fn copy_files_of_folders_and_ask_before_the_trash() {
     use egui_phosphor::regular as icon;
     let repo = anydiff_testutil::TestRepo::new();

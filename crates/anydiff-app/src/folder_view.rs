@@ -167,6 +167,8 @@ pub struct FolderView {
     pub tools: Tools,
     /// The rules of the paths of the comparison, one line each. The app sets them.
     pub rules: Vec<String>,
+    /// The same rules, for the place of a file that is missing on a side. The app sets them.
+    pub path_rules: anydiff_core::PathRules,
     /// The button of `tools` that the user clicked. The app takes it.
     pub tool_request: Option<Tool>,
     /// The user asked to compare the folders again, with F5. The app takes it.
@@ -217,6 +219,7 @@ impl FolderView {
             tools: Tools::default(),
             tool_request: None,
             rules: Vec::new(),
+            path_rules: anydiff_core::PathRules::default(),
             refresh_request: false,
             writable: [false; 2],
             on_disk: [false; 2],

@@ -595,4 +595,26 @@ fn maps_and_pairs_pair_files_at_other_paths() {
         result.unused_rules,
         ["pair Missing.sln=Sim.sln: Missing.sln is not in the left folder"]
     );
+
+    // The whole left folder pairs with a folder of the right side, and a folder that is not there
+    // gives a note.
+    let maps = rules(&[], &[], &[("Plugins", "."), ("Main", "Nothing")], &[]);
+    let result = compare(
+        &open(&repo, "a", Some("HEAD")),
+        &open(&repo, "b", Some("HEAD")),
+        &maps,
+    )
+    .unwrap();
+    let moved = result.pairs.iter().filter(|p| p.status == Status::Moved);
+    assert_eq!(moved.count(), 0);
+    assert_eq!(
+        result.unused_rules,
+        ["map Main=Nothing: no file of the left folder is under Main"]
+    );
+    let maps = rules(&[], &[], &[("Plugins/Sim", "Nothing")], &[]);
+    let (a, b) = (open(&repo, "a", None), open(&repo, "b", None));
+    assert_eq!(
+        compare(&a, &b, &maps).unwrap().unused_rules,
+        ["map Plugins/Sim=Nothing: no file of the right folder is under Nothing"]
+    );
 }

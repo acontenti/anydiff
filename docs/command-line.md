@@ -97,7 +97,7 @@ anydiff --exclude "Icons/**" --map "Plugins/Sim=Sim" --pair "Main.sln=Sim.sln" o
 - `--include GLOB` compares only the files that match one of the patterns. `--exclude GLOB` leaves out the files that match one. Both can be given more than once.
 - A pattern is a path relative to the compared folders, with `/` between folders. `*` and `?` stay inside a folder, `**` crosses folders, and letter case does not count. A pattern without `/` matches a file or folder name at any depth, as `*.md`. A pattern that matches a folder takes the files in it.
 - The patterns apply to both sides, before files are paired, so a left-out file is never paired as moved. Left-out files are not in the list or in the counts.
-- `--map LEFT=RIGHT` pairs the files under the left folder `LEFT` by path with the files under the right folder `RIGHT`, as if they were in the same place. They are equal or modified, not moved.
+- `--map LEFT=RIGHT` pairs the files under the left folder `LEFT` by path with the files under the right folder `RIGHT`, as if they were in the same place. They are equal or modified, not moved. `.` is the compared folder itself.
 - `--pair LEFT=RIGHT` pairs a left file with a right file, whatever their names and content. A file of a pair takes part even if a pattern leaves it out.
 - Pairs come first, then the same path after the maps, then identical and similar content.
 - A map or a pair that finds no file is a note on stderr, and is in `unused_rules` in JSON. The JSON also has `rules`, and each pair has `paired_by`: `path`, `map`, `pair`, `content` or `similarity`.

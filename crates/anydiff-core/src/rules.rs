@@ -47,6 +47,20 @@ impl PathRules {
         self.compile().map(|_| ())
     }
 
+    /// The path on the other side of a file that is only on one side, where the maps pair it.
+    /// `path` is on the left side if `from_left`.
+    pub fn other_path(&self, path: &str, from_left: bool) -> String {
+        let rules = if from_left {
+            self.compile()
+        } else {
+            self.swapped().compile()
+        };
+        rules.map_or_else(
+            |_| path.to_string(),
+            |rules| rules.mapped(path).into_owned(),
+        )
+    }
+
     pub(crate) fn compile(&self) -> Result<CompiledRules> {
         let patterns = |list: &[String]| -> Result<Vec<Pattern>> {
             list.iter().map(|text| Pattern::new(text)).collect()
@@ -71,11 +85,20 @@ impl PathRules {
     }
 }
 
-/// A path of a rule with `/` between folders and no `/` or `./` at the ends.
+/// A path of a rule with `/` between folders and no `/` or `./` at the ends. The compared folder
+/// itself, `.`, is empty.
 fn clean(path: &str) -> String {
     let path = path.replace('\\', "/");
     let path = path.trim_start_matches("./").trim_matches('/');
-    path.to_string()
+    if path == "." { "" } else { path }.to_string()
+}
+
+/// True if a path is `folder` or a path in it. The empty folder has every path.
+pub(crate) fn is_under(path: &str, folder: &str) -> bool {
+    folder.is_empty()
+        || path
+            .strip_prefix(folder)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// A pattern of `--include` or `--exclude`.
@@ -226,6 +249,17 @@ mod tests {
         assert_eq!(rules.mapped("Plugins/b.cs"), "Other/b.cs");
         assert_eq!(rules.mapped("lib/c.cs"), "c.cs");
         assert_eq!(rules.mapped("Plugins2/d.cs"), "Plugins2/d.cs");
+    }
+
+    #[test]
+    fn a_dot_is_the_compared_folder() {
+        let rules = |left: &str, right: &str| PathRules {
+            maps: vec![(left.to_string(), right.to_string())],
+            ..PathRules::default()
+        };
+        assert_eq!(rules("src", ".").other_path("src/a.rs", true), "a.rs");
+        assert_eq!(rules("src", ".").other_path("a.rs", false), "src/a.rs");
+        assert_eq!(rules("./", "src").other_path("a.rs", true), "src/a.rs");
     }
 
     #[test]

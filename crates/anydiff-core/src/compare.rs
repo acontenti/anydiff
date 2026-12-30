@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use gix::{ObjectId, ThreadSafeRepository};
 use rayon::prelude::*;
 
-use crate::rules::{CompiledRules, PathRules};
+use crate::rules::{CompiledRules, PathRules, is_under};
 use crate::similarity::{Fingerprint, normalize};
 use crate::source::{Entry, EntryReader, Source};
 use crate::treediff::{EqualFolder, diff_trees};
@@ -695,17 +695,15 @@ fn apply_rules(collected: Collected, rules: &CompiledRules) -> (Collected, Vec<S
         }
     }
     for (l, r) in rules.map_folders() {
-        let under = |path: &str| {
-            l.is_empty()
-                || path == l
-                || path
-                    .strip_prefix(l.as_str())
-                    .is_some_and(|rest| rest.starts_with('/'))
-        };
-        if !left.iter().any(|entry| under(&entry.path)) {
-            unused.push(format!(
-                "map {l}={r}: no file of the left folder is under {l}"
-            ));
+        for (side, folder, entries) in [("left", l, &left), ("right", r, &right)] {
+            if !entries.iter().any(|entry| is_under(&entry.path, folder)) {
+                unused.push(format!(
+                    "map {}={}: no file of the {side} folder is under {folder}",
+                    named_folder(l),
+                    named_folder(r)
+                ));
+                break;
+            }
         }
     }
     drop((left_index, right_index));
@@ -720,6 +718,11 @@ fn apply_rules(collected: Collected, rules: &CompiledRules) -> (Collected, Vec<S
         },
         unused,
     )
+}
+
+/// The folder of a rule as the user gives it: `.` for the compared folder.
+fn named_folder(folder: &str) -> &str {
+    if folder.is_empty() { "." } else { folder }
 }
 
 fn file_name(path: &str) -> &str {

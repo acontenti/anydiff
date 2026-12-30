@@ -636,6 +636,7 @@ impl Session {
                     view.select_pair(index, false);
                 }
                 view.rules = describe_rules(&request.compare.rules);
+                view.path_rules = request.compare.rules;
                 **folders = Folders { view, left, right };
             }
             return;
@@ -721,6 +722,7 @@ impl Session {
         } = &mut self.screen
         {
             folders.view.rules = describe_rules(&request.compare.rules);
+            folders.view.path_rules = request.compare.rules;
         }
         if let Some((files, shown)) = self.open_after_load.take() {
             self.open_files(&files, shown, ctx);
@@ -2867,7 +2869,10 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
                 let Some(entry) = entries[*from] else {
                     continue;
                 };
-                let target = entries[1 - from].as_ref().map_or(&entry.path, |e| &e.path);
+                let target = match entries[1 - from] {
+                    Some(there) => there.path.clone(),
+                    None => folders.view.path_rules.other_path(&entry.path, *from == 0),
+                };
                 let bytes = sources[*from]
                     .reader()
                     .read(entry)
@@ -3200,13 +3205,17 @@ fn open_pair(
     options: DiffOptions,
 ) -> Result<(FileView, [Locator; 2]), String> {
     let pair = &folders.view.comparison.pairs[index];
-    let input = |source: &Source, entry: &Option<Entry>, other: &Option<Entry>| {
-        let path = entry
-            .as_ref()
-            .or(other.as_ref())
-            .map_or("", |e| e.path.as_str());
+    let input = |side: usize, source: &Source| {
+        let entries = [&pair.left, &pair.right];
+        let (entry, other) = (entries[side], entries[1 - side]);
+        let path = match (entry, other) {
+            (Some(entry), _) => entry.path.clone(),
+            // The place where a missing file belongs
+            (None, Some(other)) => folders.view.path_rules.other_path(&other.path, side == 1),
+            (None, None) => String::new(),
+        };
         // The path of an entry has `/` between folders: the separators of the system here.
-        let path: PathBuf = Path::new(path).components().collect();
+        let path: PathBuf = Path::new(&path).components().collect();
         let locator = Locator {
             path: source.locator().path.join(&path),
             rev: source.locator().rev.clone(),
@@ -3236,8 +3245,8 @@ fn open_pair(
             locator,
         ))
     };
-    let (left, left_locator) = input(&folders.left, &pair.left, &pair.right)?;
-    let (right, right_locator) = input(&folders.right, &pair.right, &pair.left)?;
+    let (left, left_locator) = input(0, &folders.left)?;
+    let (right, right_locator) = input(1, &folders.right)?;
     Ok((
         FileView::new(left, right).with_options(options),
         [left_locator, right_locator],
