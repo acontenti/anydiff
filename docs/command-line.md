@@ -45,7 +45,7 @@ With `--print` and `--json` the exit code is 0 if the sides are equal, 1 if they
 A locator is `PATH` for a file or folder on disk, or `PATH@REV` for the same path at a Git revision.
 
 - `REV` is a branch, tag, commit hash, `HEAD~2` or `main@{1}`.
-- `index` is the staged version. Use `refs/heads/index` for a branch named `index`.
+- `index` is the staged version. During a merge, a file with a conflict is there as the current branch has it. Use `refs/heads/index` for a branch named `index`.
 - `PATH` can be in any repository. With `REV` it does not need to exist on disk.
 - `PATH@@REV` is for a revision with `@` in its name, such as the tag `pkg@1.0`: `src@@pkg@1.0`.
 - Text that names an existing path is always a disk path, also when it contains `@`.
@@ -72,6 +72,8 @@ Text in different encodings is compared after decoding. A note on stderr says wh
 ## Folders
 
 `--print` lists the files that differ. Counts per status go to stderr.
+
+A folder on disk is listed without `.git` and without the files that `.gitignore` excludes, unless Git tracks them. If all the files of the folder are excluded, as in a folder with build results, they are all listed.
 
 | Status | Meaning |
 | --- | --- |

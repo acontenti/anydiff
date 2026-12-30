@@ -262,3 +262,47 @@ fn a_link_in_git_is_the_path_it_points_to() {
         assert_eq!(source.read().unwrap(), target.as_bytes(), "{rev}");
     }
 }
+
+#[test]
+fn a_tracked_file_is_listed_although_it_is_ignored() {
+    let repo = TestRepo::new();
+    repo.write(".gitignore", "*.log\ndist/\n")
+        .write("keep.log", "kept\n")
+        .write("other.log", "ignored\n")
+        .write("dist/out.js", "built\n");
+    repo.git(&["add", "-f", ".gitignore", "keep.log"]);
+    repo.git(&["commit", "-q", "-m", "first"]);
+    let disk = open(&repo, "", None).unwrap();
+    assert_eq!(paths(&disk), [".gitignore", "keep.log"]);
+    let options = anydiff_core::CompareOptions::default();
+    let head = open(&repo, "", Some("HEAD")).unwrap();
+    let result = anydiff_core::compare::compare(&head, &disk, &options).unwrap();
+    assert!(result.is_equal());
+    // A folder that Git ignores can be compared on its own.
+    assert_eq!(paths(&open(&repo, "dist", None).unwrap()), ["out.js"]);
+}
+
+#[test]
+fn the_index_has_a_file_with_a_conflict() {
+    let repo = TestRepo::new();
+    repo.write("f.txt", "base\n").write("g.txt", "g\n");
+    repo.commit("base");
+    repo.branch("other").checkout("other");
+    repo.write("f.txt", "theirs\n");
+    repo.commit("theirs");
+    repo.checkout("main");
+    repo.write("f.txt", "ours\n");
+    repo.commit("ours");
+    let merge = std::process::Command::new("git")
+        .args(["merge", "-q", "other"])
+        .current_dir(repo.path())
+        .output()
+        .unwrap();
+    assert!(!merge.status.success());
+    let index = open(&repo, "", Some("index")).unwrap();
+    assert_eq!(paths(&index), ["f.txt", "g.txt"]);
+    let options = anydiff_core::CompareOptions::default();
+    let head = open(&repo, "", Some("HEAD")).unwrap();
+    let result = anydiff_core::compare::compare(&head, &index, &options).unwrap();
+    assert!(result.is_equal(), "{:?}", result.pairs);
+}

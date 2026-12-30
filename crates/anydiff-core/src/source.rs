@@ -139,7 +139,7 @@ impl Source {
     /// Lists every file under a folder, recursively, sorted by path.
     ///
     /// A folder on disk skips `.git` and the files that `.gitignore` and `.ignore` exclude.
-    /// The index lists only unconflicted entries.
+    /// The index lists a file with a conflict as the current branch has it.
     pub fn list(&self) -> Result<Vec<Entry>> {
         Ok(self.list_with_metadata()?.0)
     }
@@ -698,9 +698,60 @@ fn read_blob(repo: &ThreadSafeRepository, id: ObjectId) -> Result<Vec<u8>> {
 }
 
 /// Scans a folder with one thread per CPU. The result is not sorted.
+/// The files of a folder on disk that Git does not ignore, and those that it tracks although they
+/// are ignored. A folder where every file is ignored, such as one with build results, has them all.
 fn list_disk(root: &Path) -> Result<Vec<(Entry, Option<fs::Metadata>)>> {
+    let mut files = walk_disk(root, true)?;
+    add_tracked(root, &mut files);
+    if files.is_empty() {
+        return walk_disk(root, false);
+    }
+    Ok(files)
+}
+
+/// Adds the files in the index of Git that are on disk and not in `files`.
+fn add_tracked(root: &Path, files: &mut Vec<(Entry, Option<fs::Metadata>)>) {
+    let Ok((repo, rel)) = discover(root) else {
+        return;
+    };
+    let Ok(tracked) = list_index(&repo.into_sync(), &rel) else {
+        return;
+    };
+    // Windows and macOS find a file under a name in another letter case.
+    let name = |path: &str| match cfg!(any(windows, target_os = "macos")) {
+        true => path.to_lowercase(),
+        false => path.to_string(),
+    };
+    let listed: std::collections::HashSet<String> =
+        files.iter().map(|(entry, _)| name(&entry.path)).collect();
+    for entry in tracked {
+        if entry.kind == NodeKind::Submodule || listed.contains(&name(&entry.path)) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(root.join(&entry.path)) else {
+            continue;
+        };
+        let kind = match meta.file_type() {
+            kind if kind.is_symlink() => NodeKind::Symlink,
+            kind if kind.is_file() => NodeKind::File,
+            _ => continue,
+        };
+        files.push((
+            Entry {
+                path: entry.path,
+                kind,
+                id: None,
+            },
+            Some(meta),
+        ));
+    }
+}
+
+/// Every file under a folder on disk, without those that `.gitignore` excludes if `ignores`.
+fn walk_disk(root: &Path, ignores: bool) -> Result<Vec<(Entry, Option<fs::Metadata>)>> {
     let (sender, receiver) = std::sync::mpsc::channel();
     ignore::WalkBuilder::new(root)
+        .standard_filters(ignores)
         .hidden(false)
         .filter_entry(|entry| entry.file_name() != ".git")
         .build_parallel()
@@ -791,9 +842,17 @@ fn list_index(repo: &ThreadSafeRepository, rel: &str) -> Result<Vec<Entry>> {
     let entries = index
         .prefixed_entries(prefix.as_bytes().as_bstr())
         .unwrap_or_default();
-    Ok(entries
-        .iter()
-        .filter(|entry| entry.stage_raw() == 0)
+    // A file with a conflict has a version for each side: the one of the current branch counts, or
+    // the other one if that branch deleted the file.
+    let mut files: Vec<&gix::index::Entry> = Vec::new();
+    for entry in entries.iter().filter(|entry| entry.stage_raw() != 1) {
+        match files.last() {
+            Some(last) if last.path(&index) == entry.path(&index) => {}
+            _ => files.push(entry),
+        }
+    }
+    Ok(files
+        .into_iter()
         .map(|entry| {
             let full: &BStr = entry.path(&index);
             let kind = entry
