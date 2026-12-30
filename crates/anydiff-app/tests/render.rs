@@ -49,6 +49,7 @@ fn input(label: &str, text: &str) -> FileInput {
         revision: label.split_once('@').map(|(_, rev)| rev.to_string()),
         content: Some(decode(text.as_bytes().to_vec())),
         disk_path: None,
+        disk_bytes: None,
     }
 }
 
@@ -236,6 +237,7 @@ fn edit_save_undo_and_find() {
         revision: (!disk).then(|| "HEAD".to_string()),
         content: Some(source.read_content().unwrap()),
         disk_path: disk.then(|| path.clone()),
+        disk_bytes: disk.then(|| source.read().unwrap()),
     };
     let right = Source::open(&Locator::disk(&path)).unwrap();
     let app = App::from_loaded(Loaded::Files(input(&left, false), input(&right, true)));
@@ -412,6 +414,37 @@ fn closing_the_window_asks_about_every_tab_with_edits() {
 }
 
 #[test]
+fn a_file_that_changed_while_its_tab_was_hidden_is_not_overwritten() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    for name in ["a1", "b1", "a2", "b2"] {
+        repo.write(name, "one\n");
+    }
+    let file = |name: &str| anydiff_core::Locator::disk(repo.path().join(name));
+    let mut harness = start_harness(App::start(), [1000.0, 400.0]);
+    let ctx = harness.ctx.clone();
+    // Both comparisons load at once, and only the second one is on the screen.
+    for (left, right) in [("a1", "b1"), ("a2", "b2")] {
+        let open = anydiff_app::Open {
+            sides: vec![file(left), file(right)],
+            ..Default::default()
+        };
+        harness.state_mut().open_tab(open, &ctx);
+    }
+    wait_until_loaded(&mut harness);
+    std::thread::sleep(Duration::from_millis(500));
+    repo.write("b1", "changed by another program\n");
+    press(&mut harness, Modifiers::COMMAND, Key::Tab);
+    wait_until_loaded(&mut harness);
+    assert!(shown_file(&mut harness).ends_with("b1"));
+
+    click(&mut harness, egui::pos2(700.0, 122.0));
+    type_text(&mut harness, "x");
+    press(&mut harness, Modifiers::COMMAND, Key::S);
+    assert!(repo.read("b1").starts_with("changed by another program"));
+}
+
+#[test]
 fn a_minimized_window_shows_again_to_ask_about_edits() {
     use egui::ViewportCommand;
     let repo = anydiff_testutil::TestRepo::new();
@@ -468,6 +501,7 @@ fn both_sides_editable() {
             path: rel.into(),
             revision: None,
             content: Some(decode(std::fs::read(&path).unwrap())),
+            disk_bytes: Some(std::fs::read(&path).unwrap()),
             disk_path: Some(path),
         }
     };
@@ -555,6 +589,7 @@ fn steep_bands() {
             path: rel.into(),
             revision: None,
             content: Some(decode(std::fs::read(&path).unwrap())),
+            disk_bytes: Some(std::fs::read(&path).unwrap()),
             disk_path: Some(path),
         }
     };
@@ -616,6 +651,7 @@ fn merge_window() {
         anydiff_core::merge::merge(left, base, right, &anydiff_core::DiffOptions::default());
     assert_eq!(merge.conflicts(), 1);
     let mut result = input("main.rs", base);
+    result.disk_bytes = Some(base.as_bytes().to_vec());
     result.disk_path = Some(output.clone());
     let app = App::from_loaded(Loaded::Merge(Box::new(MergeInput {
         left: input("main.rs@ours", left),
@@ -1509,6 +1545,7 @@ fn binary_input(label: &str, bytes: Vec<u8>) -> FileInput {
         revision: None,
         content: Some(decode(bytes)),
         disk_path: None,
+        disk_bytes: None,
     }
 }
 

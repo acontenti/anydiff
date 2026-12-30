@@ -23,6 +23,19 @@ pub struct FileInput {
     /// The file on disk for a side that can be edited and saved.
     /// It does not need to exist: saving creates it.
     pub disk_path: Option<PathBuf>,
+    /// The bytes that `content` was read from, for a side with a `disk_path`. None if the file
+    /// did not exist. A change of the file after that is a change to load or to ask about.
+    pub disk_bytes: Option<Vec<u8>>,
+}
+
+/// Reads a file. None if it does not exist. A file that exists and cannot be read, as while
+/// another program locks it, is an error.
+pub fn read_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// The file on disk behind an editable pane.
@@ -99,9 +112,10 @@ fn default_format() -> TextFormat {
 impl Pane {
     /// `fallback` is the format of a new file, usually the format of the other side.
     pub fn new(input: FileInput, fallback: Option<TextFormat>) -> Pane {
+        // Without a stamp the first check compares the bytes.
         let disk = input.disk_path.map(|path| DiskFile {
-            bytes: fs::read(&path).ok(),
-            stamp: stamp(&path),
+            bytes: input.disk_bytes,
+            stamp: None,
             path,
             last_check: Instant::now(),
         });
@@ -269,15 +283,15 @@ impl Pane {
         if !self.lossless && !options.allow_lossy {
             return Err(SaveError::Lossy);
         }
-        if !options.overwrite_changes && fs::read(&disk.path).ok() != disk.bytes {
+        let io_error = |e| SaveError::Io(format!("{}: {e}", disk.path.display()));
+        if !options.overwrite_changes && read_file(&disk.path).map_err(io_error)? != disk.bytes {
             return Err(SaveError::Conflict);
         }
         let bytes = encode(self.editor.text(), &self.format);
         if let Some(parent) = disk.path.parent() {
             fs::create_dir_all(parent).map_err(|e| SaveError::Io(e.to_string()))?;
         }
-        fs::write(&disk.path, &bytes)
-            .map_err(|e| SaveError::Io(format!("{}: {e}", disk.path.display())))?;
+        fs::write(&disk.path, &bytes).map_err(io_error)?;
         disk.bytes = Some(bytes);
         disk.stamp = stamp(&disk.path);
         self.saved_version = self.editor.version();
@@ -299,11 +313,15 @@ impl Pane {
         }
         disk.last_check = Instant::now();
         let current = stamp(&disk.path);
-        if current == disk.stamp {
+        if current.is_some() && current == disk.stamp {
             return false;
         }
+        // A file that cannot be read now is read again at the next check.
+        let Ok(bytes) = read_file(&disk.path) else {
+            return false;
+        };
         disk.stamp = current;
-        if fs::read(&disk.path).ok() == disk.bytes {
+        if bytes == disk.bytes {
             return false;
         }
         if self.is_dirty() {
@@ -319,7 +337,9 @@ impl Pane {
         let Some(disk) = &mut self.disk else {
             return false;
         };
-        let bytes = fs::read(&disk.path).ok();
+        let Ok(bytes) = read_file(&disk.path) else {
+            return false;
+        };
         disk.stamp = stamp(&disk.path);
         disk.bytes = bytes.clone();
         self.changed_on_disk = false;
@@ -350,7 +370,8 @@ mod tests {
     use super::*;
 
     fn pane_for(path: &Path) -> Pane {
-        let content = fs::read(path).ok().map(decode);
+        let bytes = fs::read(path).ok();
+        let content = bytes.clone().map(decode);
         Pane::new(
             FileInput {
                 label: "test".to_string(),
@@ -358,6 +379,7 @@ mod tests {
                 revision: None,
                 content,
                 disk_path: Some(path.to_path_buf()),
+                disk_bytes: bytes,
             },
             None,
         )
@@ -485,6 +507,33 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_file_locked_by_another_program_keeps_its_text() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir("locked");
+        let path = dir.join("a.txt");
+        fs::write(&path, "one\n").unwrap();
+        let mut pane = pane_for(&path);
+        fs::write(&path, "two\n").unwrap();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(!pane.reload());
+        assert_eq!(pane.editor.text(), "one\n");
+        pane.editor.insert("x");
+        assert!(matches!(
+            pane.save(SaveOptions::default()),
+            Err(SaveError::Io(_))
+        ));
+        drop(lock);
+        assert!(pane.reload());
+        assert_eq!(pane.editor.text(), "two\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn read_only_side() {
         let pane = Pane::new(
@@ -494,6 +543,7 @@ mod tests {
                 revision: Some("HEAD".to_string()),
                 content: Some(decode(b"a\n".to_vec())),
                 disk_path: None,
+                disk_bytes: None,
             },
             None,
         );

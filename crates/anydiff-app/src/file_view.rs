@@ -4324,6 +4324,7 @@ mod tests {
             revision: None,
             content: Some(decode(text.as_bytes().to_vec())),
             disk_path: disk.then(|| std::env::temp_dir().join("anydiff-never-written.txt")),
+            disk_bytes: None,
         }
     }
 

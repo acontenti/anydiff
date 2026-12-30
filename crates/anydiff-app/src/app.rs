@@ -15,7 +15,7 @@ use crate::file_view::{Display, FileView, ViewMode};
 use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
 use crate::instance::Open;
-use crate::pane::FileInput;
+use crate::pane::{FileInput, read_file};
 use crate::point_picker::{PickerAction, PointPicker};
 use crate::settings::Settings;
 use crate::start::{Recents, StartScreen};
@@ -2926,6 +2926,7 @@ fn load(
                     revision: locator.rev.as_ref().map(ToString::to_string),
                     content: None,
                     disk_path: None,
+                    disk_bytes: None,
                 }),
             };
             if let (Err(error), Err(_)) = (&left_source, &right_source) {
@@ -2963,6 +2964,7 @@ fn pasted_input(text: &str, other: &Path) -> FileInput {
         revision: None,
         content: Some(decode(text.as_bytes().to_vec())),
         disk_path: None,
+        disk_bytes: None,
     }
 }
 
@@ -3012,6 +3014,7 @@ fn load_merge(
         path: output.clone(),
         revision: None,
         content: base.content,
+        disk_bytes: read_file(&output).map_err(|e| format!("{}: {e}", output.display()))?,
         disk_path: Some(output),
     };
     Ok(Loaded::Merge(Box::new(MergeInput {
@@ -3037,15 +3040,18 @@ fn revision(source: &Source) -> Option<String> {
 }
 
 fn file_input(source: &Source) -> Result<FileInput, String> {
+    let bytes = source.read().map_err(|e| e.to_string())?;
+    let disk_path = source
+        .disk_path()
+        .filter(|_| source.is_writable())
+        .map(Path::to_path_buf);
     Ok(FileInput {
         label: source.locator().to_string(),
         path: source.locator().path.clone(),
         revision: revision(source),
-        content: Some(source.read_content().map_err(|e| e.to_string())?),
-        disk_path: source
-            .disk_path()
-            .filter(|_| source.is_writable())
-            .map(Path::to_path_buf),
+        disk_bytes: disk_path.is_some().then(|| bytes.clone()),
+        content: Some(decode(bytes)),
+        disk_path,
     })
 }
 
@@ -3085,10 +3091,8 @@ fn open_pair(
             path: source.locator().path.join(&path),
             rev: source.locator().rev.clone(),
         };
-        let content = match entry {
-            Some(entry) => Some(decode(
-                source.reader().read(entry).map_err(|e| e.to_string())?,
-            )),
+        let bytes = match entry {
+            Some(entry) => Some(source.reader().read(entry).map_err(|e| e.to_string())?),
             None => None,
         };
         let disk_path = source
@@ -3100,7 +3104,8 @@ fn open_pair(
                 label: locator.to_string(),
                 path: locator.path.clone(),
                 revision: revision(source),
-                content,
+                disk_bytes: bytes.clone().filter(|_| disk_path.is_some()),
+                content: bytes.map(decode),
                 disk_path,
             },
             locator,
