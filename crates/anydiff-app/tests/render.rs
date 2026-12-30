@@ -1101,6 +1101,51 @@ fn zoom_keys_change_the_size_of_the_text() {
 }
 
 #[test]
+fn a_tab_has_the_text_size_of_the_one_before() {
+    use egui::{Key, Modifiers};
+    let mut harness = start_harness(App::start(), [1100.0, 420.0]);
+    press(&mut harness, Modifiers::COMMAND, Key::T);
+    for _ in 0..3 {
+        press(&mut harness, Modifiers::COMMAND, Key::Plus);
+    }
+    let zoom = harness.state().zoom();
+    press(&mut harness, Modifiers::COMMAND, Key::Tab);
+    assert_eq!(harness.state().zoom(), zoom);
+    assert_eq!(harness.state().settings().zoom, zoom);
+    press(&mut harness, Modifiers::COMMAND, Key::Num0);
+    press(&mut harness, Modifiers::COMMAND, Key::Tab);
+    assert_eq!(harness.state().zoom(), 1.0);
+}
+
+#[test]
+fn options_of_the_command_line_are_not_saved() {
+    use anydiff_core::{DiffOptions, Whitespace};
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a", "one\n").write("b", "one \n");
+    let file = |name: &str| anydiff_core::Locator::disk(repo.path().join(name));
+    let given = DiffOptions {
+        whitespace: Whitespace::Ignore,
+        ..DiffOptions::default()
+    };
+    let mut harness = start_harness(App::start(), [1100.0, 420.0]);
+    let open = anydiff_app::Open {
+        sides: vec![file("a"), file("b")],
+        options: Some(given),
+        ..Default::default()
+    };
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open_tab(open, &ctx);
+    wait_until_loaded(&mut harness);
+    assert_eq!(harness.state_mut().file_view().unwrap().options(), given);
+    assert_eq!(harness.state().settings().options, DiffOptions::default());
+    // Another choice in the toolbar is saved.
+    harness.get_by_label("Aa").click();
+    harness.run();
+    let saved = harness.state().settings().options;
+    assert!(saved.ignore_case && saved.whitespace == Whitespace::Ignore);
+}
+
+#[test]
 fn go_to_line() {
     let left: String = (1..=300).map(|i| format!("line {i}\n")).collect();
     let right = left.replace("line 150\n", "line 150 changed\n");

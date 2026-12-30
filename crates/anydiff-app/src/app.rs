@@ -260,6 +260,8 @@ pub struct Session {
     pub(crate) window_title: String,
     /// Options of every file comparison that opens. They follow the toolbar of the file view.
     options: DiffOptions,
+    /// The options that the command line gave, and the saved ones that they replaced.
+    given_options: Option<[DiffOptions; 2]>,
     mode: ViewMode,
     /// Hide unchanged lines of the unified view away from changes.
     collapse: bool,
@@ -325,6 +327,7 @@ impl Session {
             command: None,
             window_title: "anydiff".to_string(),
             options: DiffOptions::default(),
+            given_options: None,
             mode: ViewMode::SideBySide,
             collapse: true,
             display: Display::default(),
@@ -430,6 +433,7 @@ impl Session {
         self.files_panel_width = settings.files_panel_width;
         ctx.set_theme(settings.theme);
         theme::set_zoom(ctx, self.zoom);
+        self.given_options = Some([self.options, settings.options]);
         self.set_view_mode(settings.mode);
         self
     }
@@ -438,7 +442,11 @@ impl Session {
     pub fn settings(&self) -> Settings {
         Settings {
             theme: self.theme,
-            options: self.options,
+            // The options of the command line are for its comparison, until the user changes them.
+            options: match self.given_options {
+                Some([given, saved]) if given == self.options => saved,
+                _ => self.options,
+            },
             mode: self.mode,
             collapse: self.collapse,
             display: self.display,
@@ -1571,6 +1579,7 @@ impl Session {
         let mut tab = Session::start();
         tab.screen = Screen::Start(StartScreen::with_sides(&sides));
         tab.options = self.options;
+        tab.given_options = self.given_options;
         tab.mode = self.mode;
         tab.collapse = self.collapse;
         tab.display = self.display;
@@ -1634,6 +1643,7 @@ impl Session {
         let sides: Vec<String> = open.sides.iter().map(ToString::to_string).collect();
         tab.screen = Screen::Start(StartScreen::with_sides(&sides));
         if let Some(options) = open.options {
+            tab.given_options = Some([options, self.settings().options]);
             tab.options = options;
         }
         if !open.sides.is_empty() {
@@ -1709,6 +1719,11 @@ impl Session {
         if let Some(zoom) = zoom {
             self.set_zoom(zoom, ctx);
         }
+    }
+
+    /// Takes the size of the text that another tab set.
+    pub(crate) fn follow_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom;
     }
 
     fn set_zoom(&mut self, zoom: f32, ctx: &egui::Context) {

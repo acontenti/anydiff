@@ -45,6 +45,8 @@ pub struct App {
     focused: bool,
     /// The window was asked to close while eframe drew no frames of it.
     close_asked: bool,
+    /// The size of the text, 1 for the normal one.
+    zoom: f32,
 }
 
 /// The comparisons that other anydiff commands send, and the place of the window in the
@@ -75,6 +77,7 @@ impl App {
             incoming: None,
             focused: false,
             close_asked: false,
+            zoom: 1.0,
         }
     }
 
@@ -184,6 +187,7 @@ impl App {
             .into_iter()
             .map(|tab| tab.with_settings(settings, ctx))
             .collect();
+        self.zoom = settings.zoom;
         self
     }
 
@@ -203,7 +207,10 @@ impl App {
 
     /// The preferences of the tab shown.
     pub fn settings(&self) -> Settings {
-        self.tab().settings()
+        Settings {
+            zoom: self.zoom,
+            ..self.tab().settings()
+        }
     }
 
     /// Sets the view mode of the file view of the tab shown.
@@ -263,7 +270,7 @@ impl App {
 
     /// The zoom of the text: 1 is the normal size.
     pub fn zoom(&self) -> f32 {
-        self.tab().zoom()
+        self.zoom
     }
 
     /// The titles of the tabs of the title bar, and the index of the one shown.
@@ -320,8 +327,10 @@ impl App {
 
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        let zoom = self.zoom;
+        self.tab_mut().follow_zoom(zoom);
         if !self.styled {
-            theme::setup(&ctx, self.tab().zoom());
+            theme::setup(&ctx, zoom);
             self.styled = true;
         }
         // The menu that winit makes on macOS quits without the questions, so it is off.
@@ -421,6 +430,8 @@ impl App {
         if let Some(command) = command.filter(|c| c.available(&context)) {
             event = event.or(self.run_command(command, &ctx));
         }
+        // The text of the window has one size for all the tabs.
+        self.zoom = self.tab().zoom();
         match event {
             Some(TabEvent::New) => {
                 let tab = self.tab().new_tab();
