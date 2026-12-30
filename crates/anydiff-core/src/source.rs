@@ -495,8 +495,32 @@ fn resolve_in_commit(
     if rel.is_empty() {
         return Ok(Some((commit.id, NodeKind::Dir, tree.id)));
     }
-    let entry = tree.lookup_entry_by_path(rel).map_err(git_err)?;
-    Ok(entry.map(|entry| (commit.id, node_kind(entry.mode().kind()), entry.object_id())))
+    let found = lookup_in_tree(tree, rel)?;
+    Ok(found.map(|(kind, id)| (commit.id, node_kind(kind), id)))
+}
+
+/// Kind and id of a path in a tree. None if the tree does not have it, also where a file or a
+/// submodule is in the place of a folder of the path.
+pub(crate) fn lookup_in_tree(
+    mut tree: gix::Tree<'_>,
+    path: &str,
+) -> Result<Option<(EntryKind, ObjectId)>> {
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        let Some(entry) = tree.find_entry(part) else {
+            return Ok(None);
+        };
+        let kind = entry.mode().kind();
+        if parts.peek().is_none() {
+            return Ok(Some((kind, entry.object_id())));
+        }
+        if kind != EntryKind::Tree {
+            return Ok(None);
+        }
+        let next = entry.object().map_err(git_err)?.into_tree();
+        tree = next;
+    }
+    Ok(None)
 }
 
 /// Finds the repository that contains `path` and the path relative to its working tree.

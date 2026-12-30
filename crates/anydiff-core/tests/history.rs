@@ -424,3 +424,120 @@ fn index_in_a_repository_without_commits() {
         )]
     );
 }
+
+#[test]
+fn a_shallow_clone_starts_at_its_oldest_commit() {
+    let repo = TestRepo::new();
+    for i in 0..4 {
+        repo.write("a.txt", &format!("{i}\n"));
+        repo.commit(&format!("c{i}"));
+    }
+    let url = format!(
+        "file://{}",
+        repo.path().display().to_string().replace('\\', "/")
+    );
+    repo.git(&["clone", "-q", "--depth", "2", &url, "clone"]);
+    let clone = repo.path().join("clone");
+    let source = Source::open(&Locator::disk(clone.join("a.txt"))).unwrap();
+    let entries = history(&source, &HistoryOptions::default()).unwrap();
+    assert_eq!(
+        summary(&entries),
+        [
+            e("c3", "a.txt", vec![c(Status::Modified, "a.txt", "a.txt")]),
+            e("c2", "a.txt", vec![c(Status::OnlyRight, "", "a.txt")]),
+        ]
+    );
+    assert!(entries[1].commit.as_ref().unwrap().parents.is_empty());
+    let commits = anydiff_core::Repository::discover(&clone).unwrap().0;
+    assert_eq!(commits.commits("HEAD", 0, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn a_path_under_a_former_submodule() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    let id = repo.commit("first");
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{id},lib"),
+    ]);
+    repo.git(&["commit", "-q", "-m", "submodule"]);
+    repo.git(&["rm", "-q", "--cached", "lib"]);
+    repo.write("lib/s.txt", "text\n");
+    repo.commit("files");
+    let entries = history(&open(&repo, "lib/s.txt", None), &HistoryOptions::default()).unwrap();
+    assert_eq!(
+        summary(&entries),
+        [e(
+            "files",
+            "lib/s.txt",
+            vec![c(Status::OnlyRight, "", "lib/s.txt")]
+        )]
+    );
+    let old = Locator::at_rev(repo.path().join("lib/s.txt"), "HEAD~1");
+    assert!(matches!(
+        Source::open(&old),
+        Err(anydiff_core::Error::NotFound(_))
+    ));
+}
+
+#[test]
+fn the_old_path_of_a_folder_is_that_of_the_parent() {
+    let repo = TestRepo::new();
+    for name in ["1.txt", "2.txt", "3.txt"] {
+        repo.write(&format!("lib/{name}"), &lines(name, 8));
+    }
+    repo.commit("add lib");
+    repo.branch("side").checkout("side");
+    repo.write("lib/1.txt", &(lines("1.txt", 8) + "side\n"));
+    repo.commit("edit on side");
+    repo.checkout("main");
+    repo.rename("lib", "src");
+    repo.commit("rename");
+    repo.git(&["merge", "-q", "--no-edit", "side"]);
+    let entries = history(&open(&repo, "src", None), &HistoryOptions::default()).unwrap();
+    let paths: Vec<_> = entries
+        .iter()
+        .map(|entry| {
+            let commit = entry.commit.as_ref().unwrap();
+            let name = commit.summary.split(' ').next().unwrap().to_string();
+            (name, entry.path.as_str(), entry.old_path.as_deref())
+        })
+        .collect();
+    for expected in [
+        ("Merge".to_string(), "src", Some("src")),
+        ("rename".to_string(), "src", Some("lib")),
+        ("edit".to_string(), "lib", Some("lib")),
+        ("add".to_string(), "lib", None),
+    ] {
+        assert!(paths.contains(&expected), "{expected:?} in {paths:?}");
+    }
+}
+
+#[test]
+fn a_date_that_cannot_be_read_does_not_stop_the_history() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit("first");
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("a.txt", "b\n");
+    repo.commit("second");
+    let changed = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    assert_ne!(tree, changed);
+    let who = "x <x@x.invalid>";
+    repo.write(
+        "commit",
+        &format!(
+            "tree {}\nparent {}\nauthor {who} never\ncommitter {who} 1700000000 +0000\n\nodd\n",
+            changed.trim(),
+            parent.trim()
+        ),
+    );
+    let odd = repo.git(&["hash-object", "-t", "commit", "-w", "--literally", "commit"]);
+    let source = open(&repo, "a.txt", Some(odd.trim()));
+    let entries = history(&source, &HistoryOptions::default()).unwrap();
+    assert_eq!(entries.len(), 2);
+}

@@ -113,9 +113,9 @@ A folder on disk inside a Git working tree takes the blob id of unchanged files 
 
 `--history` lists the commits that changed a file or folder, newest first, with the changes of each commit. A path on disk starts at `HEAD`. A path at `index` starts with its staged changes, on the line `index  staged changes`, and goes on at `HEAD`, also when the file or folder was renamed in the index. In JSON the staged changes have `"commit": "index"`. Paths in the output are relative to the repository root, so each change gives the locator of both versions, for example `src/lexer.cpp@a1b2c3d4e5`.
 
-- A file follows its renames, with the same rules as the folder comparison. The list of commits is the same as `git log --follow`.
+- A file follows its renames, with the same rules as the folder comparison. The list of commits is that of `git log --follow`, with two differences: a file that began as a copy of another starts at the copy, and a merge that changed the file is in the list.
 - A folder lists the changed files of each commit. When the folder was renamed, it follows the old folder that most of its moved files come from.
-- A commit with the same content as one of its parents is skipped, and only that parent is followed, as in `git log`.
+- A commit with the same content as one of its parents is skipped, and only that parent is followed, as in `git log`. In a shallow clone the history ends at the oldest commit of the clone.
 - `-n N` stops after N commits. `--no-follow` stops at a rename. `--json` prints JSON with `root`, the working tree that all paths are relative to.
 
 ## Merge

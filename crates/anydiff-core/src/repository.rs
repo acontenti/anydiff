@@ -88,7 +88,7 @@ impl Repository {
                 group.push(Reference {
                     name,
                     kind,
-                    commit: commit_info(&commit)?,
+                    commit: commit_info(&repo, &commit)?,
                 });
             }
             group.sort_by(|a, b| {
@@ -116,7 +116,7 @@ impl Repository {
         for info in walk.skip(skip).take(limit) {
             let info = info.map_err(git_err)?;
             let commit = repo.find_commit(info.id).map_err(git_err)?;
-            commits.push(commit_info(&commit)?);
+            commits.push(commit_info(&repo, &commit)?);
         }
         Ok(commits)
     }
@@ -143,6 +143,6 @@ impl Repository {
         let id = self.resolve(rev)?;
         let repo = self.repo.to_thread_local();
         let commit = repo.find_commit(id).map_err(git_err)?;
-        commit_info(&commit)
+        commit_info(&repo, &commit)
     }
 }

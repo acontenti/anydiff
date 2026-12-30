@@ -8,7 +8,7 @@ use gix::{ObjectId, ThreadSafeRepository};
 
 use crate::compare::{CompareOptions, Pair, PairedBy, Status, compare, compare_trees};
 use crate::locator::Locator;
-use crate::source::{Entry, NodeKind, Source, git_err, node_kind, tree_files};
+use crate::source::{Entry, NodeKind, Source, git_err, lookup_in_tree, node_kind, tree_files};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,6 +66,8 @@ pub struct HistoryEntry {
     pub commit: Option<CommitInfo>,
     /// Path of the file or folder in this commit, relative to the working tree. Empty for the root folder.
     pub path: String,
+    /// Path in the first parent, or in `HEAD` for the staged changes. None if it was not there.
+    pub old_path: Option<String>,
     /// Changes against the first parent, or against `HEAD` for the staged changes,
     /// with paths relative to the working tree.
     /// A file has one change. A folder has one change per changed file.
@@ -229,6 +231,7 @@ fn staged_history(
         entries.push(HistoryEntry {
             commit: None,
             path: path.to_string(),
+            old_path: old_path.clone(),
             changes,
         });
     }
@@ -464,8 +467,9 @@ impl<'a> Walker<'a> {
             };
             let commit = self.local.find_commit(id).map_err(git_err)?;
             entries.push(HistoryEntry {
-                commit: Some(commit_info(&commit)?),
+                commit: Some(commit_info(&self.local, &commit)?),
                 path: path.clone(),
+                old_path: first_change.flatten(),
                 changes,
             });
             for (parent, parent_path) in parents.iter().zip(parent_paths) {
@@ -483,9 +487,10 @@ impl<'a> Walker<'a> {
         }
         let commit = self.local.find_commit(id).map_err(git_err)?;
         let data = CommitData {
-            time: commit.time().map_err(git_err)?.seconds,
+            // A date that cannot be read does not stop the history.
+            time: commit.time().map_or(0, |time| time.seconds),
             tree: commit.tree_id().map_err(git_err)?.detach(),
-            parents: commit.parent_ids().map(|id| id.detach()).collect(),
+            parents: parents(&self.local, &commit)?,
         };
         self.commits.borrow_mut().insert(id, data.clone());
         Ok(data)
@@ -501,8 +506,7 @@ impl<'a> Walker<'a> {
             return Ok(*result);
         }
         let found = self.local.find_tree(tree).map_err(git_err)?;
-        let entry = found.lookup_entry_by_path(path).map_err(git_err)?;
-        let result = entry.map(|e| (e.mode().kind(), e.object_id()));
+        let result = lookup_in_tree(found, path)?;
         self.lookups.borrow_mut().insert(key, result);
         Ok(result)
     }
@@ -652,24 +656,56 @@ impl<'a> Walker<'a> {
     }
 }
 
-pub(crate) fn commit_info(commit: &gix::Commit<'_>) -> Result<CommitInfo> {
-    let author = commit.author().map_err(git_err)?;
-    let time = author.time().map_err(git_err)?;
-    let summary = commit
-        .message()
-        .map_err(git_err)?
-        .summary()
-        .to_str_lossy()
-        .into_owned();
+/// The parents of a commit. The oldest commits of a shallow clone have parents that the clone
+/// does not have, and count as commits without parents, as in Git.
+fn parents(repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<Vec<ObjectId>> {
+    let shallow = repo.shallow_commits().map_err(git_err)?;
+    if shallow.is_some_and(|commits| commits.iter().any(|id| *id == commit.id)) {
+        return Ok(Vec::new());
+    }
+    Ok(commit.parent_ids().map(|id| id.detach()).collect())
+}
+
+pub(crate) fn commit_info(repo: &gix::Repository, commit: &gix::Commit<'_>) -> Result<CommitInfo> {
+    let (author_name, author_email, summary, time) = match (commit.author(), commit.message()) {
+        (Ok(author), Ok(message)) => (
+            author.name.to_str_lossy().trim().to_string(),
+            author.email.to_str_lossy().trim().to_string(),
+            message.summary().to_str_lossy().into_owned(),
+            author.time().unwrap_or_default(),
+        ),
+        // Old tools wrote commits that gix does not read, as with a broken date.
+        _ => {
+            let (name, email, summary) = read_damaged(&commit.data.to_str_lossy());
+            (name, email, summary, gix::date::Time::default())
+        }
+    };
     Ok(CommitInfo {
         id: commit.id,
-        parents: commit.parent_ids().map(|id| id.detach()).collect(),
-        author_name: author.name.to_str_lossy().trim().to_string(),
-        author_email: author.email.to_str_lossy().trim().to_string(),
+        parents: parents(repo, commit)?,
+        author_name,
+        author_email,
         time: time.seconds,
         offset: time.offset,
         summary,
     })
+}
+
+/// The name and email of the author and the first line of the message, from the text of a commit.
+fn read_damaged(text: &str) -> (String, String, String) {
+    let (header, message) = text.split_once("\n\n").unwrap_or((text, ""));
+    let author = header
+        .lines()
+        .find_map(|line| line.strip_prefix("author "))
+        .unwrap_or_default();
+    let (name, rest) = author.split_once('<').unwrap_or((author, ""));
+    let email = rest.split('>').next().unwrap_or_default();
+    let summary = message.trim_start().lines().next().unwrap_or_default();
+    (
+        name.trim().to_string(),
+        email.trim().to_string(),
+        summary.trim().to_string(),
+    )
 }
 
 #[cfg(test)]

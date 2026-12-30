@@ -88,19 +88,10 @@ impl HistoryPanel {
                 .join(std::path::Path::new(path).components().collect::<PathBuf>())
         };
         let path = native(&entry.path);
-        // Before a rename: the old path of the file, or the path of the folder in the entry
-        // before it in time.
-        let old_path = if self.folder {
-            self.entries
-                .get(index + 1)
-                .map_or_else(|| path.clone(), |older| native(&older.path))
-        } else {
-            entry
-                .changes
-                .first()
-                .and_then(|change| change.left.as_ref())
-                .map_or_else(|| path.clone(), |old| native(&old.path))
-        };
+        let old_path = entry
+            .old_path
+            .as_deref()
+            .map_or_else(|| path.clone(), native);
         Some(match &entry.commit {
             Some(commit) => {
                 let id = short(&commit.id.to_string());
