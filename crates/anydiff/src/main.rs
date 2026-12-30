@@ -1,3 +1,4 @@
+mod color;
 mod print_compare;
 mod print_diff;
 mod print_history;
@@ -390,8 +391,8 @@ fn history(cli: &Cli, path: &str) -> Result<()> {
             source.repository_root().as_deref(),
         )?;
     } else {
-        let mut out = anstream::AutoStream::new(io::stdout().lock(), cli.color.choice());
-        print_history::print_text(&mut out, &entries)?;
+        let (mut out, paint) = color::output(cli.color.choice());
+        print_history::print_text(&mut out, paint, &entries)?;
     }
     Ok(())
 }
@@ -404,8 +405,8 @@ fn compare(cli: &Cli, left: &Source, right: &Source) -> Result<bool> {
     if cli.json {
         print_compare::print_json(&comparison, &labels.0, &labels.1, cli.all, &options.rules)?;
     } else {
-        let mut out = anstream::AutoStream::new(io::stdout().lock(), cli.color.choice());
-        print_compare::print_text(&mut out, &comparison, cli.all)?;
+        let (mut out, paint) = color::output(cli.color.choice());
+        print_compare::print_text(&mut out, paint, &comparison, cli.all)?;
         print_compare::print_summary(&comparison);
     }
     Ok(!comparison.is_equal())
@@ -422,14 +423,20 @@ fn diff(cli: &Cli, left: &Source, right: &Source) -> Result<bool> {
             Content::Text {
                 text: lt,
                 format: lf,
-                ..
+                lossless: left_lossless,
             },
             Content::Text {
                 text: rt,
                 format: rf,
-                ..
+                lossless: right_lossless,
             },
-        ) => (lt, lf, rt, rf),
+        ) => {
+            // Bytes that do not decode become the same character, and hide a difference.
+            if !(left_lossless && right_lossless) && lt == rt && left.read()? != right.read()? {
+                return undecoded_bytes_differ(cli, &left_label, &right_label);
+            }
+            (lt, lf, rt, rf)
+        }
         (l, r) => {
             let differ = l != r;
             if cli.json {
@@ -449,7 +456,7 @@ fn diff(cli: &Cli, left: &Source, right: &Source) -> Result<bool> {
     let encodings_differ =
         (left_format.encoding, left_format.bom) != (right_format.encoding, right_format.bom);
     let result = anydiff_core::diff::diff(&left_text, &right_text, &options);
-    let line_endings_ignored = result.line_endings_differ && options.ignore_line_endings;
+    let line_endings_ignored = result.line_endings_ignored();
     if cli.json {
         let unified = anydiff_core::unified::unified(
             &left_text,
@@ -488,17 +495,33 @@ fn diff(cli: &Cli, left: &Source, right: &Source) -> Result<bool> {
             eol_name(right_format.line_ending)
         );
     }
-    let mut out = anstream::AutoStream::new(io::stdout().lock(), cli.color.choice());
+    let (mut out, paint) = color::output(cli.color.choice());
     print_diff::print(
         &mut out,
-        &left_text,
-        &right_text,
+        paint,
+        [&left_text, &right_text],
         &result,
         cli.context,
-        &left_label,
-        &right_label,
+        [&left_label, &right_label],
     )?;
     Ok(!result.is_empty())
+}
+
+/// Reports two files with the same text and other bytes, which their encoding does not explain.
+fn undecoded_bytes_differ(cli: &Cli, left: &str, right: &str) -> Result<bool> {
+    if cli.json {
+        print_json(&json!({
+            "left": left,
+            "right": right,
+            "binary": false,
+            "equal": false,
+            "undecoded_bytes_differ": true,
+            "diff": "",
+        }))?;
+    } else {
+        println!("Files {left} and {right} differ in bytes that are not valid text");
+    }
+    Ok(true)
 }
 
 fn print_json(value: &serde_json::Value) -> Result<()> {

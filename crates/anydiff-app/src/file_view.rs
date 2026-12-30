@@ -623,7 +623,9 @@ impl FileView {
             options: DiffOptions::default(),
             diff: TextDiff {
                 hunks: Vec::new(),
+                ignored: Vec::new(),
                 line_endings_differ: false,
+                left_line_break: None,
             },
             links: vec![Link::default(); count - 1],
             merge: None,

@@ -3,6 +3,8 @@ use std::io::{self, Write};
 use anydiff_core::{Comparison, Pair, PairedBy, PathRules, Status};
 use serde_json::{Value, json};
 
+use crate::color::Paint;
+
 const RESET: &str = "\x1b[0m";
 const RED: &str = "\x1b[31m";
 const GREEN: &str = "\x1b[32m";
@@ -28,7 +30,12 @@ fn path(entry: &Option<anydiff_core::Entry>) -> Option<&str> {
 
 /// One line per pair: a status letter, then the path, or `left -> right` for a moved file.
 /// With `all`, equal folders are listed as `=     path/ (N files)`.
-pub fn print_text(out: &mut impl Write, comparison: &Comparison, all: bool) -> io::Result<()> {
+pub fn print_text(
+    out: &mut impl Write,
+    paint: Paint,
+    comparison: &Comparison,
+    all: bool,
+) -> io::Result<()> {
     let mut lines: Vec<(&str, String)> = Vec::new();
     if all {
         for folder in &comparison.equal_folders {
@@ -44,7 +51,7 @@ pub fn print_text(out: &mut impl Write, comparison: &Comparison, all: bool) -> i
         }
     }
     for pair in shown(comparison, all) {
-        lines.push((pair.path(), pair_line(pair)));
+        lines.push((pair.path(), pair_line(pair, paint)));
     }
     lines.sort_by(|a, b| a.0.cmp(b.0));
     for (_, line) in lines {
@@ -53,8 +60,8 @@ pub fn print_text(out: &mut impl Write, comparison: &Comparison, all: bool) -> i
     Ok(())
 }
 
-/// A status letter and the path, or `left -> right` for a moved file, with ANSI colors.
-pub fn pair_line(pair: &Pair) -> String {
+/// A status letter and the path, or `left -> right` for a moved file.
+pub fn pair_line(pair: &Pair, paint: Paint) -> String {
     let (code, color) = match pair.status {
         Status::Equal => ("=".to_string(), ""),
         Status::Modified => ("M".to_string(), YELLOW),
@@ -63,6 +70,7 @@ pub fn pair_line(pair: &Pair) -> String {
         Status::OnlyLeft => ("D".to_string(), RED),
         Status::OnlyRight => ("A".to_string(), GREEN),
     };
+    let color = paint.code(color);
     let reset = if color.is_empty() { "" } else { RESET };
     match (path(&pair.left), path(&pair.right)) {
         (Some(l), Some(r)) if l != r => format!("{color}{code:<6}{l} -> {r}{reset}"),

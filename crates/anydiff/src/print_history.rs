@@ -3,6 +3,7 @@ use std::io::{self, Write};
 use anydiff_core::HistoryEntry;
 use serde_json::{Value, json};
 
+use crate::color::Paint;
 use crate::print_compare::{pair_json, pair_line};
 
 const RESET: &str = "\x1b[0m";
@@ -11,24 +12,25 @@ const DIM: &str = "\x1b[2m";
 
 /// One line per commit with short hash, date, author and summary, then one indented line per change.
 /// The staged changes have the line `index  staged changes`.
-pub fn print_text(out: &mut impl Write, entries: &[HistoryEntry]) -> io::Result<()> {
+pub fn print_text(out: &mut impl Write, paint: Paint, entries: &[HistoryEntry]) -> io::Result<()> {
+    let [yellow, dim, reset] = [YELLOW, DIM, RESET].map(|code| paint.code(code));
     for entry in entries {
         match &entry.commit {
             Some(commit) => {
                 let hash = commit.id.to_string();
                 writeln!(
                     out,
-                    "{YELLOW}{}{RESET}  {}  {DIM}{}{RESET}  {}",
+                    "{yellow}{}{reset}  {}  {dim}{}{reset}  {}",
                     &hash[..10.min(hash.len())],
                     &commit.date_time()[..10],
                     commit.author_name,
                     commit.summary
                 )?;
             }
-            None => writeln!(out, "{YELLOW}index{RESET}       {DIM}staged changes{RESET}")?,
+            None => writeln!(out, "{yellow}index{reset}       {dim}staged changes{reset}")?,
         }
         for change in &entry.changes {
-            writeln!(out, "    {}", pair_line(change))?;
+            writeln!(out, "    {}", pair_line(change, paint))?;
         }
     }
     Ok(())

@@ -500,3 +500,56 @@ fn compare_with_rules() {
     let files = anydiff(&repo, &["--json", "--exclude", "x", "same.txt", "same.txt"]);
     assert_eq!(files.status.code(), Some(2));
 }
+
+/// Applies the printed diff of two texts to the first one with `git apply`.
+fn apply_printed(left: &str, right: &str, options: &[&str]) -> String {
+    let repo = TestRepo::new();
+    repo.write("old/f", left).write("new/f", right);
+    let args = [&["--print"], options, &["old/f", "new/f"]].concat();
+    let output = anydiff(&repo, &args);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let patch = String::from_utf8(output.stdout).unwrap();
+    let patch =
+        patch
+            .replacen("--- old/f", "--- a/old/f", 1)
+            .replacen("+++ new/f", "+++ b/old/f", 1);
+    repo.write("p.patch", &patch);
+    repo.git(&["apply", "p.patch"]);
+    repo.read("old/f")
+}
+
+#[test]
+fn a_printed_diff_is_a_patch() {
+    let crlf = |text: &str| text.replace('\n', "\r\n");
+    let (left, right) = ("1\n2\n3\n4\n5\n6\n7\n8\n", "X\n2\n3\n#n\n4\n5\n6\n7\nY\n");
+    assert_eq!(apply_printed(left, right, &[]), right);
+    assert_eq!(apply_printed(&crlf(left), &crlf(right), &[]), crlf(right));
+    // The ignored line is between two changes.
+    assert_eq!(apply_printed(left, right, &["-I", "^#"]), right);
+    // Line breaks that do not count stay as they are, and those that count change.
+    assert_eq!(apply_printed(&crlf(left), right, &[]), crlf(right));
+    assert_eq!(apply_printed(&crlf(left), right, &["--strict-eol"]), right);
+    // Control characters of the text
+    let (left, right) = ("a \u{1b}[1mb\u{1b}[0m\u{7}\n", "a b\u{1}\n");
+    assert_eq!(apply_printed(left, right, &[]), right);
+}
+
+#[test]
+fn files_with_other_undecoded_bytes_differ() {
+    let repo = TestRepo::new();
+    let bom = b"\xef\xbb\xbf";
+    for (name, byte) in [("a", 0xe8), ("b", 0xe9), ("c", 0xe8)] {
+        let bytes = [&bom[..], b"caff", &[byte], b"\n"].concat();
+        fs::write(repo.path().join(name), bytes).unwrap();
+    }
+    let output = anydiff(&repo, &["--print", "a", "b"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stdout(&output).contains("differ in bytes"));
+    let json: serde_json::Value =
+        serde_json::from_slice(&anydiff(&repo, &["--json", "a", "b"]).stdout).unwrap();
+    assert_eq!(json["equal"], false);
+    assert_eq!(
+        anydiff(&repo, &["--print", "a", "c"]).status.code(),
+        Some(0)
+    );
+}

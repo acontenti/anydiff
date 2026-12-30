@@ -111,13 +111,23 @@ pub struct Hunk {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextDiff {
     pub hunks: Vec<Hunk>,
+    /// Changed blocks that are no change because of `DiffOptions::ignore_lines`. A printed diff
+    /// has them where they are near other changes.
+    pub ignored: Vec<Hunk>,
     /// True if the two texts use different line breaks.
     pub line_endings_differ: bool,
+    /// The line break of the left text, if the two texts differ in it and that does not count.
+    pub left_line_break: Option<&'static str>,
 }
 
 impl TextDiff {
     pub fn is_empty(&self) -> bool {
         self.hunks.is_empty()
+    }
+
+    /// True if the two texts use different line breaks and that does not count as a change.
+    pub fn line_endings_ignored(&self) -> bool {
+        self.left_line_break.is_some()
     }
 }
 
@@ -204,7 +214,7 @@ pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
     let right_lines = split_lines(right);
     let line_diff = line_diff(&left_lines, &right_lines, options);
 
-    let hunks = line_diff
+    let (hunks, ignored) = line_diff
         .hunks()
         .map(|hunk| {
             let left_part = &left_lines[hunk.before.start as usize..hunk.before.end as usize];
@@ -223,7 +233,7 @@ pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
                 right_spans,
             }
         })
-        .filter(|hunk| match &options.ignore_lines {
+        .partition(|hunk| match &options.ignore_lines {
             Some(pattern) => {
                 let all_match = |lines: &[&str], range: &Range<u32>| {
                     lines[range.start as usize..range.end as usize]
@@ -233,15 +243,21 @@ pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
                 !(all_match(&left_lines, &hunk.left) && all_match(&right_lines, &hunk.right))
             }
             None => true,
-        })
-        .collect();
+        });
 
     let (left_eol, right_eol) = (line_ending(left), line_ending(right));
+    let line_endings_differ =
+        left_eol != right_eol && left_eol != LineEnding::None && right_eol != LineEnding::None;
+    let left_line_break = match left_eol {
+        LineEnding::CrLf => "\r\n",
+        _ => "\n",
+    };
     TextDiff {
         hunks,
-        line_endings_differ: left_eol != right_eol
-            && left_eol != LineEnding::None
-            && right_eol != LineEnding::None,
+        ignored,
+        line_endings_differ,
+        left_line_break: (line_endings_differ && options.ignore_line_endings)
+            .then_some(left_line_break),
     }
 }
 

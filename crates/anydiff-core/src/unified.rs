@@ -40,6 +40,37 @@ pub fn groups(hunks: &[Hunk], left_len: u32, right_len: u32, context: u32) -> Ve
     groups
 }
 
+/// The groups of a printed diff, and the blocks that they index: the changed blocks, and the
+/// ignored ones near them, whose lines a patch needs too.
+pub fn printed_groups(
+    diff: &TextDiff,
+    left_len: u32,
+    right_len: u32,
+    context: u32,
+) -> (Vec<Group>, Vec<Hunk>) {
+    let mut blocks: Vec<(bool, &Hunk)> = diff.hunks.iter().map(|hunk| (true, hunk)).collect();
+    blocks.extend(diff.ignored.iter().map(|hunk| (false, hunk)));
+    blocks.sort_by_key(|(_, hunk)| (hunk.left.start, hunk.right.start));
+    let hunks: Vec<Hunk> = blocks.iter().map(|(_, hunk)| (*hunk).clone()).collect();
+    let mut groups = groups(&hunks, left_len, right_len, context);
+    groups.retain(|group| {
+        blocks[group.hunks.clone()]
+            .iter()
+            .any(|(counts, _)| *counts)
+    });
+    (groups, hunks)
+}
+
+/// The end of a printed line. A line break with CR keeps it, so that the diff works as a patch.
+/// Added lines get the line break of the left text where the difference is ignored.
+pub fn line_end(line_break: &str, added: bool, diff: &TextDiff) -> &'static str {
+    let line_break = match diff.left_line_break {
+        Some(left) if added && !line_break.is_empty() => left,
+        _ => line_break,
+    };
+    if line_break == "\r\n" { "\r\n" } else { "\n" }
+}
+
 /// One line of unified diff output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnifiedLine {
@@ -103,13 +134,14 @@ pub fn unified(
     let left_lines = split_lines(left);
     let right_lines = split_lines(right);
     let mut out = format!("--- {left_label}\n+++ {right_label}\n");
-    for group in groups(
-        &diff.hunks,
+    let (groups, hunks) = printed_groups(
+        diff,
         left_lines.len() as u32,
         right_lines.len() as u32,
         context,
-    ) {
-        for line in group_lines(&group, &diff.hunks) {
+    );
+    for group in groups {
+        for line in group_lines(&group, &hunks) {
             let (prefix, text) = match line {
                 UnifiedLine::Header(l, r) => {
                     writeln!(out, "{}", header(&l, &r)).unwrap();
@@ -120,7 +152,12 @@ pub fn unified(
                 UnifiedLine::Added { right } => ('+', right_lines[right as usize]),
             };
             let (body, line_break) = split_line_break(text);
-            writeln!(out, "{prefix}{body}").unwrap();
+            write!(
+                out,
+                "{prefix}{body}{}",
+                line_end(line_break, prefix == '+', diff)
+            )
+            .unwrap();
             if line_break.is_empty() {
                 out.push_str("\\ No newline at end of file\n");
             }
@@ -187,6 +224,41 @@ mod tests {
             unified_default("a\n", "", 0),
             "--- a\n+++ b\n@@ -1 +0,0 @@\n-a\n"
         );
+    }
+
+    #[test]
+    fn lines_keep_their_line_breaks() {
+        assert_eq!(
+            unified_default("a\r\nb\r\n", "a\r\nB\r\n", 3),
+            "--- a\n+++ b\n@@ -1,2 +1,2 @@\n a\r\n-b\r\n+B\r\n"
+        );
+        // The difference in line breaks is ignored: a patch leaves those of the left text.
+        assert_eq!(
+            unified_default("a\r\nb\r\n", "a\nB\n", 3),
+            "--- a\n+++ b\n@@ -1,2 +1,2 @@\n a\r\n-b\r\n+B\r\n"
+        );
+        assert_eq!(
+            unified_default("a\nb\n", "a\r\nB\r\n", 3),
+            "--- a\n+++ b\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n"
+        );
+    }
+
+    #[test]
+    fn ignored_lines_near_a_change_are_in_the_diff() {
+        let options = DiffOptions {
+            ignore_lines: Some(crate::diff::LinePattern::new("^#").unwrap()),
+            ..DiffOptions::default()
+        };
+        let print = |left: &str, right: &str| {
+            unified(left, right, &diff(left, right, &options), 1, "a", "b")
+        };
+        assert_eq!(
+            print("1\n2\n3\n", "one\n2\n#n\n3\n"),
+            "--- a\n+++ b\n@@ -1,3 +1,4 @@\n-1\n+one\n 2\n+#n\n 3\n"
+        );
+        // Away from a change they are left out.
+        let out = print("1\n2\n3\n4\n5\n6\n", "one\n2\n3\n4\n5\n#n\n6\n");
+        assert_eq!(out, "--- a\n+++ b\n@@ -1,2 +1,2 @@\n-1\n+one\n 2\n");
     }
 
     #[test]

@@ -67,7 +67,7 @@ Text in different encodings is compared after decoding. A note on stderr says wh
 
 ## Files
 
-`--print` prints a unified diff with changed words marked in color. `--json` prints `equal`, `binary`, the encoding and line endings of each side, and the unified diff.
+`--print` prints a unified diff with changed words marked in color. Without colors, `git apply` takes it as a patch of the left file. Where line breaks differ and do not count, the added lines have those of the left file. `--json` prints `equal`, `binary`, the encoding and line endings of each side, and the unified diff.
 
 ## Folders
 
