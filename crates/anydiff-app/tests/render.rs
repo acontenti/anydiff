@@ -1763,7 +1763,8 @@ fn whitespace_tabs_and_scrolling_apart() {
     view.set_display(display);
     harness.run();
     let tops = harness.state_mut().file_view().unwrap().top_lines();
-    assert_eq!(tops[0], tops[1]);
+    // The alignment of the middle of the view rounds.
+    assert!((tops[0] - tops[1]).abs() < 0.001, "{tops:?}");
 }
 
 #[test]
