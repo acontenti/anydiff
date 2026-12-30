@@ -15,6 +15,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # The Windows executables have the C runtime inside, so they start also where
+  # the Visual C++ runtime is not installed.
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+  CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
 
 jobs:
   build:
@@ -77,6 +81,10 @@ jobs:
           set -- ${{ join(matrix.targets, ' ') }}
           case "${{ matrix.name }}" in
             windows-*)
+              if grep -a -q -i VCRUNTIME140 "target/$1/release/anydiff.exe"; then
+                echo "::error::anydiff.exe needs the Visual C++ runtime"
+                exit 1
+              fi
               cp "target/$1/release/anydiff.exe" "dist/$stage/"
               (cd dist && 7z a -tzip "$stage.zip" "$stage" > /dev/null)
               archive="$stage.zip" ;;
