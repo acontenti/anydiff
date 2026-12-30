@@ -1411,6 +1411,10 @@ impl FileView {
 
     /// Copies a block of a link to pane `to`, one of the two panes of the link.
     fn transfer_link(&mut self, link: usize, hunk: usize, to: usize, append: bool) {
+        // While large texts are compared, the blocks are those of the texts before the last edit.
+        if !self.diff_ready() {
+            return;
+        }
         let from = if to == link { link + 1 } else { link };
         let (from_range, to_range) = (self.range_in(from, hunk), self.range_in(to, hunk));
         let target_break = self.panes[to].editor.line_break();
@@ -4624,6 +4628,23 @@ mod tests {
         assert_eq!(view.links[0].blocks.hunks[1], (3..4, 3..6));
         // The right change after it, G, moved down by two lines.
         assert_eq!(view.links[1].blocks.hunks[2], (8..8, 7..8));
+    }
+
+    #[test]
+    fn a_block_of_an_old_comparison_is_not_copied() {
+        let left: String = (0..30_000)
+            .map(|i| format!("line {i} of the text\n"))
+            .collect();
+        let right = left.replace("line 20000 ", "changed ");
+        let mut view = FileView::new(input(&left, true), input(&right, true));
+        // An edit moves the lines, and the comparison of the large texts has not run again.
+        view.panes[1].editor.insert("new\n");
+        let edited = view.text(Side::Right).to_string();
+        view.transfer(0, Side::Right, false);
+        assert_eq!(view.text(Side::Right), edited);
+        view.recompute_now();
+        view.transfer(1, Side::Right, false);
+        assert!(view.text(Side::Right).ends_with(&left));
     }
 
     #[test]
