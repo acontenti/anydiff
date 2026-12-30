@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
-use anydiff_core::{Comparison, Status};
+use anydiff_core::{Comparison, Pair, Status};
 use egui::{Align2, Color32, Key, Sense, Ui, pos2, vec2};
 
 use crate::tools::{Tool, Tools};
@@ -37,11 +37,11 @@ enum Row {
 pub enum FolderAction {
     /// Copy the files of pairs from side `from`, 0 for the left and 1 for the right, to the other side.
     /// A file replaces the file it is paired with, or goes to the same path.
-    Copy { from: usize, pairs: Vec<usize> },
+    Copy { from: usize, pairs: Vec<Pair> },
     /// Delete the files of pairs on a side, or a whole folder on it.
     Delete {
         side: usize,
-        pairs: Vec<usize>,
+        pairs: Vec<Pair>,
         folder: Option<String>,
     },
     /// Open a file of a side with the default app of the system,
@@ -653,6 +653,14 @@ impl FolderView {
     fn row_menu(&self, ui: &mut Ui, row: &Row) -> Option<FolderAction> {
         use egui_phosphor::regular as icon;
         let pairs = self.row_pairs(row);
+        // The files themselves and not their places in the list, which a refresh changes while
+        // the question about the action is open.
+        let files = || -> Vec<Pair> {
+            pairs
+                .iter()
+                .map(|&i| self.comparison.pairs[i].clone())
+                .collect()
+        };
         let has = |side: usize| {
             pairs.iter().any(|&i| {
                 let pair = &self.comparison.pairs[i];
@@ -675,7 +683,7 @@ impl FolderView {
             if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
                 chosen = Some(FolderAction::Copy {
                     from,
-                    pairs: pairs.clone(),
+                    pairs: files(),
                 });
             }
         }
@@ -694,7 +702,7 @@ impl FolderView {
             {
                 chosen = Some(FolderAction::Delete {
                     side,
-                    pairs: pairs.clone(),
+                    pairs: files(),
                     folder: folder.clone(),
                 });
             }
@@ -1408,6 +1416,10 @@ impl FolderView {
     }
 
     fn handle_keys(&mut self, ui: &Ui) {
+        // The keys belong to the question or the dialog above the folders.
+        if crate::app::dialog_is_open(ui.ctx()) {
+            return;
+        }
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
             self.focus_filter = true;
         }

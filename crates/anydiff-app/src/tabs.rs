@@ -355,18 +355,20 @@ impl App {
                 i.consume_key(Modifiers::NONE, Key::F1),
             )
         });
-        if palette_key {
+        let overlay = self.palette.is_some() || self.sheet || self.about.is_some();
+        // A question of the tab, such as the one about unsaved edits, is answered first.
+        let question = !overlay && crate::app::dialog_is_open(&ctx);
+        if palette_key && !question {
             command = Some(Command::Palette);
-        } else if sheet_key {
+        } else if sheet_key && !question {
             command = Some(Command::Shortcuts);
         }
-        let overlay = self.palette.is_some() || self.sheet || self.about.is_some();
         // A window that a merge tool waits for stays on its merge.
         let free = !self.tab().is_merge_tool();
         let shown = self.shown_target();
         let (next, previous) = (self.neighbour_tab(true), self.neighbour_tab(false));
         let keys = ctx.input_mut(|i| {
-            if !free || overlay {
+            if !free || overlay || question {
                 None
             } else if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::T) {
                 Some(TabEvent::Reopen)

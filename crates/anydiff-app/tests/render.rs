@@ -1373,6 +1373,70 @@ fn row_menu(harness: &mut Harness<'_, App>, label: &str) {
 }
 
 #[test]
+fn a_question_about_a_file_is_about_no_other_file() {
+    use egui::{Key, Modifiers};
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    for name in ["m.txt", "n.txt"] {
+        repo.write(&format!("a/{name}"), "one\n");
+        repo.write(&format!("b/{name}"), "two\n");
+    }
+    let dir = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1100.0, 420.0]);
+    open_from_start(&mut harness, &dir("a"), &dir("b"));
+
+    // The keys do nothing to the folders under the question.
+    row_menu(&mut harness, "n.txt");
+    harness
+        .get_by_label(&format!("{}  Copy to the right", icon::ARROW_RIGHT))
+        .click();
+    harness.run();
+    repo.write("a/a.txt", "new\n");
+    press(&mut harness, Modifiers::NONE, Key::F5);
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert!(!harness.state().shows_file());
+    harness.get_by_label("Copy").click();
+    wait_until_loaded(&mut harness);
+    assert_eq!(repo.read("b/n.txt"), "one\n");
+    assert_eq!(repo.read("b/m.txt"), "two\n");
+    assert!(!repo.path().join("b/a.txt").exists());
+
+    // Two files in tabs, with edits in the second one: Ctrl+Tab stays on the question about it.
+    for _ in 0..2 {
+        press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+        press(&mut harness, Modifiers::NONE, Key::Enter);
+        press(
+            &mut harness,
+            Modifiers::COMMAND | Modifiers::SHIFT,
+            Key::Tab,
+        );
+        if harness.state().shows_file() {
+            press(
+                &mut harness,
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                Key::Tab,
+            );
+        }
+    }
+    press(
+        &mut harness,
+        Modifiers::COMMAND | Modifiers::SHIFT,
+        Key::Tab,
+    );
+    assert!(harness.state().shows_file());
+    click(&mut harness, egui::pos2(950.0, 122.0));
+    type_text(&mut harness, "x");
+    let tabs = harness.state().tabs();
+    press(&mut harness, Modifiers::COMMAND, Key::W);
+    press(&mut harness, Modifiers::COMMAND, Key::Tab);
+    press(&mut harness, Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
+    assert_eq!(harness.state().tabs(), tabs);
+    harness.get_by_label("Discard").click();
+    harness.run();
+    assert_eq!(harness.state().tabs().0.len(), tabs.0.len() - 1);
+}
+
+#[test]
 fn copy_files_of_folders_and_ask_before_the_trash() {
     use egui_phosphor::regular as icon;
     let repo = anydiff_testutil::TestRepo::new();

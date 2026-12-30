@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use anydiff_core::compare::compare;
 use anydiff_core::content::decode;
-use anydiff_core::{CompareOptions, DiffOptions, Entry, Locator, NodeKind, Rev, Source};
+use anydiff_core::{CompareOptions, DiffOptions, Entry, Locator, NodeKind, Pair, Rev, Source};
 use egui::{Key, Ui};
 
 use crate::commands::{Command, Context};
@@ -108,14 +108,19 @@ struct Load {
     request: Request,
 }
 
+/// True if a question or a dialog is above the rest of the window. The keys belong to it.
+pub(crate) fn dialog_is_open(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_some())
+}
+
 /// An action that waits for an answer about unsaved edits.
 #[derive(Debug, Clone)]
 enum Pending {
     Close,
     /// Close this tab.
     CloseTab,
-    /// Close the tab of the file on the screen, in the group of a folder comparison.
-    CloseFileTab,
+    /// Close a tab of a file in the group of a folder comparison. It is on the screen.
+    CloseFileTab(usize),
     Open(Request),
     /// Open a pair of the folder view. With a step, it was the next file, or the previous one
     /// if false: the panel of files shows it, and the file view goes to its first or last change.
@@ -232,6 +237,8 @@ pub struct Session {
     screen: Screen,
     /// A comparison that is loading. The screen stays until it is loaded.
     loading: Option<Load>,
+    /// The tab of the group that was on the screen when the loading began.
+    load_tab: Option<usize>,
     /// Error from opening a comparison, a side or a file of the folder view.
     message: Option<String>,
     pending: Option<Pending>,
@@ -306,6 +313,7 @@ impl Session {
         Session {
             screen: Screen::Start(StartScreen::default()),
             loading: None,
+            load_tab: None,
             message: None,
             pending: None,
             closing: false,
@@ -562,6 +570,7 @@ impl Session {
             ctx.request_repaint();
         });
         self.loading = Some(Load { receiver, request });
+        self.load_tab = self.file_tab;
     }
 
     /// Shows a comparison that finished loading, or its error.
@@ -583,6 +592,10 @@ impl Session {
                 return;
             }
         };
+        if !request.refresh {
+            // A question about files of the folders before these has no use.
+            self.folder_action = None;
+        }
         // A refresh keeps the message, such as the error of a copy that came before it.
         if !request.refresh {
             self.message = None;
@@ -606,6 +619,13 @@ impl Session {
                     comparison,
                 );
                 view.adopt_state(&folders.view);
+                // The pair that a question waits to open can have another place now.
+                if let Some(Pending::OpenPair(index, step)) = self.pending {
+                    let path = folders.view.comparison.pairs[index].path();
+                    self.pending = view
+                        .pair_with_path(path)
+                        .map(|index| Pending::OpenPair(index, step));
+                }
                 view.writable = [on_disk(&left), on_disk(&right)];
                 view.set_roots([left.disk_path(), right.disk_path()]);
                 let shown = self
@@ -641,6 +661,11 @@ impl Session {
             .filter(|(files, _)| !files.is_empty());
         if over_folders {
             if let Loaded::Files(left, right) = loaded {
+                // The files replace those of the tab that asked for them, also if another tab
+                // shows now.
+                if self.file_tab != self.load_tab {
+                    self.select_file_tab(self.load_tab, ctx);
+                }
                 let view = self.file_view_for(left, right);
                 if self.file_tab.is_none() {
                     self.file_tabs.push(FileTab {
@@ -874,12 +899,14 @@ impl Session {
             TitleAction::Tab(event) => self.tab_event = Some(event),
             TitleAction::Command(command) => self.command = Some(command),
         }
+        let question = dialog_is_open(&ctx);
         if self.shows_files_panel_button()
+            && !question
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::B))
         {
             self.files_panel = !self.files_panel;
         }
-        if self.shows_files_panel_button() {
+        if self.shows_files_panel_button() && !question {
             let (next, previous) = ctx.input_mut(|i| {
                 (
                     i.consume_key(egui::Modifiers::ALT, Key::ArrowDown),
@@ -1103,7 +1130,7 @@ impl Session {
                 }
             }
             Some(action) => {
-                let question = describe_action(folders, &action);
+                let question = describe_action(&action);
                 self.folder_action = Some((action, question));
             }
             None => {}
@@ -1382,7 +1409,7 @@ impl Session {
         };
         if dirty {
             self.select_file_tab(Some(tab), ctx);
-            self.pending = Some(Pending::CloseFileTab);
+            self.pending = Some(Pending::CloseFileTab(tab));
         } else {
             self.remove_file_tab(tab, ctx);
         }
@@ -1396,6 +1423,11 @@ impl Session {
             self.park();
         }
         self.file_tabs.remove(tab);
+        self.load_tab = match self.load_tab {
+            Some(loading) if loading == tab => None,
+            Some(loading) if loading > tab => Some(loading - 1),
+            loading => loading,
+        };
         self.replaced = None;
         match shown {
             Some(shown) if shown == tab => {
@@ -2209,9 +2241,14 @@ impl Session {
         let Some(pending) = self.pending.clone() else {
             return;
         };
+        // The question is about the file on the screen, and about no other.
+        if matches!(pending, Pending::CloseFileTab(tab) if self.file_tab != Some(tab)) {
+            self.pending = None;
+            return;
+        }
         // These leave only the file on the screen. The others leave the whole tab.
         let only_shown = match &pending {
-            Pending::OpenPair(..) | Pending::CloseFileTab => true,
+            Pending::OpenPair(..) | Pending::CloseFileTab(_) => true,
             Pending::Open(request) => request.over_folders,
             Pending::Close | Pending::CloseTab => false,
         };
@@ -2280,11 +2317,7 @@ impl Session {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 Pending::CloseTab => self.close_tab = true,
-                Pending::CloseFileTab => {
-                    if let Some(tab) = self.file_tab {
-                        self.remove_file_tab(tab, ctx);
-                    }
-                }
+                Pending::CloseFileTab(tab) => self.remove_file_tab(tab, ctx),
                 Pending::Open(request) => self.open(request, ctx),
                 Pending::OpenPair(index, step) => self.open_pair_at(index, step, false, ctx),
             }
@@ -2658,14 +2691,14 @@ fn on_disk(source: &Source) -> bool {
 const SIDE_NAMES: [&str; 2] = ["left", "right"];
 
 /// The question that confirms a copy or delete of the folder view.
-fn describe_action(folders: &Folders, action: &FolderAction) -> String {
-    let pairs = &folders.view.comparison.pairs;
-    let entry = |i: usize, side: usize| [&pairs[i].left, &pairs[i].right][side].as_ref();
-    let files = |list: &[usize], side: usize| -> Vec<&str> {
-        list.iter()
-            .filter_map(|&i| entry(i, side).map(|e| e.path.as_str()))
+fn describe_action(action: &FolderAction) -> String {
+    fn files(pairs: &[Pair], side: usize) -> Vec<&str> {
+        pairs
+            .iter()
+            .filter_map(|pair| [&pair.left, &pair.right][side].as_ref())
+            .map(|entry| entry.path.as_str())
             .collect()
-    };
+    }
     let what = |names: &[&str]| match names {
         [one] => one.to_string(),
         _ => format!("{} files", names.len()),
@@ -2740,7 +2773,6 @@ fn to_trash(path: &Path) -> Result<(), String> {
 /// Copies files of the folder view on disk, or moves them to the Trash.
 fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> {
     let sources = [&folders.left, &folders.right];
-    let pairs = &folders.view.comparison.pairs;
     let root = |side: usize| {
         sources[side]
             .disk_path()
@@ -2750,10 +2782,9 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
     };
     let io = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     match action {
-        FolderAction::Copy { from, pairs: list } => {
+        FolderAction::Copy { from, pairs } => {
             let to_root = root(1 - from)?;
-            for &i in list {
-                let pair = &pairs[i];
+            for pair in pairs {
                 let entries = [&pair.left, &pair.right];
                 let Some(entry) = entries[*from] else {
                     continue;
@@ -2781,12 +2812,9 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
             let path = root(*side)?.join(folder);
             to_trash(&path)?;
         }
-        FolderAction::Delete {
-            side, pairs: list, ..
-        } => {
+        FolderAction::Delete { side, pairs, .. } => {
             let side_root = root(*side)?;
-            for &i in list {
-                let pair = &pairs[i];
+            for pair in pairs {
                 if let Some(entry) = [&pair.left, &pair.right][*side] {
                     let path = side_root.join(&entry.path);
                     to_trash(&path)?;
@@ -3117,4 +3145,56 @@ fn open_pair(
         FileView::new(left, right).with_options(options),
         [left_locator, right_locator],
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::Side;
+    use anydiff_testutil::TestRepo;
+
+    /// A comparison of the folders `a` and `b` of a repository.
+    fn folders(repo: &TestRepo) -> Session {
+        let side = |name: &str| Source::open(&Locator::disk(repo.path().join(name))).unwrap();
+        let loaded = compare_folders(side("a"), side("b"), &CompareOptions::default()).unwrap();
+        Session::from_loaded(loaded)
+    }
+
+    #[test]
+    fn files_that_load_go_to_the_tab_that_asked_for_them() {
+        let repo = TestRepo::new();
+        for name in ["one.txt", "two.txt"] {
+            repo.write(&format!("a/{name}"), "left\n");
+            repo.write(&format!("b/{name}"), "right\n");
+        }
+        let ctx = egui::Context::default();
+        let mut session = folders(&repo);
+        session.open_pair_at(0, None, true, &ctx);
+        session.open_pair_at(1, None, true, &ctx);
+        session.file_view().unwrap().transfer(0, Side::Right, false);
+        assert!(session.shown_is_dirty());
+
+        // The first tab asks for other files, and the second one shows when they are loaded.
+        session.select_file_tab(Some(0), &ctx);
+        session.load_tab = session.file_tab;
+        session.select_file_tab(Some(1), &ctx);
+        let file = |name: &str| Locator::disk(repo.path().join(name));
+        let request = Request {
+            sides: vec![file("a/two.txt"), file("a/one.txt")],
+            output: None,
+            over_folders: true,
+            missing_ok: false,
+            remember: false,
+            texts: Texts::default(),
+            refresh: false,
+            compare: CompareOptions::default(),
+        };
+        let open = |name: &str| file_input(&Source::open(&file(name)).unwrap()).unwrap();
+        let loaded = Loaded::Files(open("a/two.txt"), open("a/one.txt"));
+        session.finish_loading(request, Ok(loaded), &ctx);
+        assert_eq!(session.file_tab, Some(0));
+        session.select_file_tab(Some(1), &ctx);
+        assert!(session.shown_is_dirty());
+        assert_eq!(session.file_view().unwrap().text(Side::Right), "left\n");
+    }
 }
