@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use anydiff_core::content::{decode, encode};
+use anydiff_core::content::{decode, encode, missing_character};
 use anydiff_core::{Content, LineEnding, TextFormat};
 
 use crate::editor::Editor;
@@ -54,6 +54,8 @@ pub enum SaveError {
     Conflict,
     /// The text came from bytes that its encoding cannot reproduce.
     Lossy,
+    /// The text has a character that the encoding of the file does not have.
+    Encoding(char),
     Io(String),
 }
 
@@ -61,6 +63,8 @@ pub enum SaveError {
 pub struct SaveOptions {
     pub overwrite_changes: bool,
     pub allow_lossy: bool,
+    /// Change the file to UTF-8 if its encoding does not have every character of the text.
+    pub change_to_utf8: bool,
 }
 
 /// Time between checks for changes of the file on disk.
@@ -286,6 +290,13 @@ impl Pane {
         let io_error = |e| SaveError::Io(format!("{}: {e}", disk.path.display()));
         if !options.overwrite_changes && read_file(&disk.path).map_err(io_error)? != disk.bytes {
             return Err(SaveError::Conflict);
+        }
+        if let Some(c) = missing_character(self.editor.text(), &self.format) {
+            if !options.change_to_utf8 {
+                return Err(SaveError::Encoding(c));
+            }
+            self.format.encoding = encoding_rs::UTF_8;
+            self.format.bom = false;
         }
         let bytes = encode(self.editor.text(), &self.format);
         if let Some(parent) = disk.path.parent() {

@@ -96,6 +96,8 @@ struct BarPress {
 enum Dialog {
     Conflict(usize),
     Lossy(usize),
+    /// The encoding of the file does not have this character.
+    Encoding(usize, char),
 }
 
 /// The blocks between pane `k` and pane `k + 1`, where `Side::Left` is pane `k`.
@@ -486,6 +488,8 @@ pub struct FileView {
     /// Scroll the cursor to the upper third of the pane, not only into view, in the next frame.
     center_cursor: bool,
     dialog: Option<Dialog>,
+    /// The answers to the questions about saving that came before `dialog`.
+    save_options: SaveOptions,
     pub message: Option<String>,
     /// A side to change, 0 for the left and 1 for the right, and whether to open the chooser
     /// of a Git point at once. The app takes it.
@@ -539,6 +543,16 @@ impl FileView {
         merge: Merge,
         options: DiffOptions,
     ) -> FileView {
+        // The result can take the lines of every side.
+        let lossless = [&left, &result, &right].iter().all(|input| {
+            !matches!(
+                input.content,
+                Some(anydiff_core::Content::Text {
+                    lossless: false,
+                    ..
+                })
+            )
+        });
         let (base, format) = match &result.content {
             Some(anydiff_core::Content::Text { text, format, .. }) => {
                 (text.to_string(), Some(*format))
@@ -552,7 +566,7 @@ impl FileView {
                 bom: false,
                 line_ending: anydiff_core::LineEnding::Lf,
             }),
-            lossless: true,
+            lossless,
         });
         let read_only = |input: FileInput| FileInput {
             disk_path: None,
@@ -625,6 +639,7 @@ impl FileView {
             focus_text: false,
             center_cursor: false,
             dialog: None,
+            save_options: SaveOptions::default(),
             message: None,
             change_request: None,
             tools: Tools::default(),
@@ -1620,7 +1635,13 @@ impl FileView {
         );
     }
 
-    /// Saves one pane. On a conflict or lossy text it opens a dialog and returns false.
+    /// Asks a question about saving a pane. `options` has the answers to the questions before it.
+    fn ask_to_save(&mut self, dialog: Dialog, options: SaveOptions) {
+        self.dialog = Some(dialog);
+        self.save_options = options;
+    }
+
+    /// Saves one pane. If it needs an answer first, it opens a dialog and returns false.
     fn save(&mut self, side: usize, options: SaveOptions) -> bool {
         match self.panes[side].save(options) {
             Ok(()) => {
@@ -1638,11 +1659,15 @@ impl FileView {
                 true
             }
             Err(SaveError::Conflict) => {
-                self.dialog = Some(Dialog::Conflict(side));
+                self.ask_to_save(Dialog::Conflict(side), options);
                 false
             }
             Err(SaveError::Lossy) => {
-                self.dialog = Some(Dialog::Lossy(side));
+                self.ask_to_save(Dialog::Lossy(side), options);
+                false
+            }
+            Err(SaveError::Encoding(c)) => {
+                self.ask_to_save(Dialog::Encoding(side, c), options);
                 false
             }
             Err(SaveError::Io(error)) => {
@@ -1720,13 +1745,22 @@ impl FileView {
         let (side, text, action) = match dialog {
             Dialog::Conflict(side) => (
                 side,
-                "The file changed on disk after it was loaded.",
+                "The file changed on disk after it was loaded.".to_string(),
                 "Overwrite the disk version",
             ),
             Dialog::Lossy(side) => (
                 side,
-                "Some bytes of this file could not be decoded. Saving will change them.",
+                "Some bytes of this file could not be decoded. Saving will change them."
+                    .to_string(),
                 "Save anyway",
+            ),
+            Dialog::Encoding(side, c) => (
+                side,
+                format!(
+                    "The encoding of this file, {}, does not have the character {c}.",
+                    self.panes[side].format.encoding.name()
+                ),
+                "Save as UTF-8",
             ),
         };
         let mut close = false;
@@ -1741,16 +1775,12 @@ impl FileView {
         });
         if confirm {
             self.dialog = None;
-            let options = match dialog {
-                Dialog::Conflict(_) => SaveOptions {
-                    overwrite_changes: true,
-                    allow_lossy: false,
-                },
-                Dialog::Lossy(_) => SaveOptions {
-                    overwrite_changes: false,
-                    allow_lossy: true,
-                },
-            };
+            let mut options = self.save_options;
+            match dialog {
+                Dialog::Conflict(_) => options.overwrite_changes = true,
+                Dialog::Lossy(_) => options.allow_lossy = true,
+                Dialog::Encoding(..) => options.change_to_utf8 = true,
+            }
             self.save(side, options);
         } else if close {
             self.dialog = None;

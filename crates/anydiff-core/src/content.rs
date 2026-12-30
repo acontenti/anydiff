@@ -121,6 +121,19 @@ pub fn encode(text: &str, format: &TextFormat) -> Vec<u8> {
     out
 }
 
+/// The first character of a text that the encoding of `format` does not have.
+/// `encode` writes such a character as a numeric HTML entity.
+pub fn missing_character(text: &str, format: &TextFormat) -> Option<char> {
+    let missing = |text: &str| {
+        // `encode` writes UTF-16 on its own, and it has every character.
+        format.encoding.output_encoding() == format.encoding && format.encoding.encode(text).2
+    };
+    let mut buffer = [0; 4];
+    missing(text)
+        .then(|| text.chars().find(|c| missing(c.encode_utf8(&mut buffer))))
+        .flatten()
+}
+
 pub fn line_ending(text: &str) -> LineEnding {
     let (mut lf, mut crlf, mut cr) = (false, false, false);
     let bytes = text.as_bytes();
@@ -166,6 +179,24 @@ mod tests {
         let (text, format, lossless) = text_of(&content);
         assert!(lossless);
         assert_eq!(encode(text, &format), bytes);
+    }
+
+    #[test]
+    fn characters_that_the_encoding_lacks() {
+        let format = |encoding| TextFormat {
+            encoding,
+            bom: false,
+            line_ending: LineEnding::Lf,
+        };
+        let latin = format(encoding_rs::WINDOWS_1252);
+        assert_eq!(missing_character("caff\u{e8} \u{20ac}\n", &latin), None);
+        assert_eq!(
+            missing_character("caff\u{e8} \u{2192} \u{6f22}\n", &latin),
+            Some('\u{2192}')
+        );
+        for encoding in [UTF_8, UTF_16LE, UTF_16BE] {
+            assert_eq!(missing_character("\u{2192}", &format(encoding)), None);
+        }
     }
 
     #[test]

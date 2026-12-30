@@ -445,6 +445,61 @@ fn a_file_that_changed_while_its_tab_was_hidden_is_not_overwritten() {
 }
 
 #[test]
+fn saving_asks_about_characters_and_bytes_that_would_change() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    let path = |name: &str| repo.path().join(name);
+    let latin = b"perch\xe9 citt\xe0 caff\xe8 pi\xf9\n";
+    std::fs::write(path("a"), latin).unwrap();
+    std::fs::write(path("b"), latin).unwrap();
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    open_from_start(
+        &mut harness,
+        &path("a").display().to_string(),
+        &path("b").display().to_string(),
+    );
+    click(&mut harness, egui::pos2(960.0, 122.0));
+    type_text(&mut harness, " \u{2192}");
+    // The file also changes on disk: both questions are asked, one after the other.
+    std::fs::write(path("b"), "other\n").unwrap();
+    press(&mut harness, Modifiers::COMMAND, Key::S);
+    harness.get_by_label("Overwrite the disk version").click();
+    harness.run();
+    assert_eq!(repo.read("b"), "other\n");
+    save(&mut harness, "encoding_dialog");
+    harness.get_by_label("Save as UTF-8").click();
+    harness.run();
+    assert_eq!(
+        repo.read("b"),
+        "perch\u{e9} citt\u{e0} caff\u{e8} pi\u{f9} \u{2192}\n"
+    );
+    assert!(!harness.state().has_unsaved_edits());
+
+    // A merge of a file with bytes that do not decode asks before it changes them.
+    // They are below the lines on the screen: the test fonts cannot draw them.
+    let mut bytes = b"\xef\xbb\xbf".to_vec();
+    bytes.extend("line\n".repeat(60).bytes());
+    bytes.extend(b"caff\xe8\n");
+    for name in ["left", "base", "right"] {
+        std::fs::write(path(name), &bytes).unwrap();
+    }
+    let open = anydiff_app::Open {
+        sides: ["left", "base", "right"]
+            .iter()
+            .map(|name| anydiff_core::Locator::disk(path(name)))
+            .collect(),
+        output: Some(path("base")),
+        ..Default::default()
+    };
+    let ctx = harness.ctx.clone();
+    harness.state_mut().open_tab(open, &ctx);
+    wait_until_loaded(&mut harness);
+    press(&mut harness, Modifiers::COMMAND, Key::S);
+    harness.get_by_label("Save anyway");
+    assert_eq!(std::fs::read(path("base")).unwrap(), bytes);
+}
+
+#[test]
 fn a_minimized_window_shows_again_to_ask_about_edits() {
     use egui::ViewportCommand;
     let repo = anydiff_testutil::TestRepo::new();
