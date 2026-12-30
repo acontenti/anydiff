@@ -360,7 +360,12 @@ impl Pane {
                 format,
                 lossless,
             }) => {
-                self.editor.set_text(text);
+                // The changes of a merge follow the edits of the result.
+                if self.editor.tracks_changes() {
+                    self.editor.change_to(&text);
+                } else {
+                    self.editor.set_text(text);
+                }
                 self.format = format;
                 self.lossless = lossless;
             }

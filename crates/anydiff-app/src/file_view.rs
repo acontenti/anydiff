@@ -157,6 +157,9 @@ enum Choice {
     Closed,
 }
 
+/// The choices of the changes of a merge, and their ranges in the result.
+type MergePoint = (Vec<[Choice; 2]>, Vec<Range<usize>>);
+
 /// A three-way merge: left, result and right panes.
 struct MergeState {
     /// The chunks that are not equal: the changes.
@@ -171,9 +174,11 @@ struct MergeState {
     base_lines: Vec<Range<usize>>,
     /// Changes left to do when the result was last saved. None before the first save.
     saved_unresolved: Option<usize>,
-    /// `choices` at each depth of the undo history of the result, so that undo and redo
-    /// bring back what was chosen.
-    history: Vec<Vec<[Choice; 2]>>,
+    /// `choices` and `ranges` at each depth of the undo history of the result, so that undo and
+    /// redo bring back what was chosen and where.
+    history: Vec<MergePoint>,
+    /// The change whose lines a choice replaces now. The edit is part of it.
+    taking: Option<usize>,
     /// The count of undo and redo moves of the result that `history` follows.
     seen_moves: u64,
 }
@@ -190,7 +195,8 @@ impl MergeState {
         let choices: Vec<[Choice; 2]> = changes.iter().map(|c| Self::open(c.kind)).collect();
         let mut state = MergeState {
             ranges: Vec::new(),
-            history: vec![choices.clone()],
+            history: Vec::new(),
+            taking: None,
             choices,
             changes,
             base: base.to_string(),
@@ -203,6 +209,7 @@ impl MergeState {
             .iter()
             .map(|c| state.base_offset(c.base.start)..state.base_offset(c.base.end))
             .collect();
+        state.history = vec![(state.choices.clone(), state.ranges.clone())];
         state
     }
 
@@ -233,23 +240,25 @@ impl MergeState {
         !self.choices[change].contains(&Choice::Open)
     }
 
-    /// Keeps `choices` as the state of the undo history at `depth`.
+    /// Keeps `choices` and `ranges` as the state of the undo history at `depth`.
     fn record(&mut self, depth: usize) {
         self.history.truncate(depth);
         while self.history.len() < depth {
             let last = self.history.last().cloned().unwrap_or_default();
             self.history.push(last);
         }
-        self.history.push(self.choices.clone());
+        self.history
+            .push((self.choices.clone(), self.ranges.clone()));
     }
 
-    /// Follows the undo history of the result: after undo or redo, the choices are those
+    /// Follows the undo history of the result: after undo or redo, the choices and ranges are those
     /// of that point of the history; after new edits, the state is kept for their point.
     fn follow_history(&mut self, depth: usize, moves: u64, edited: bool) {
         if moves != self.seen_moves {
             self.seen_moves = moves;
-            if let Some(state) = self.history.get(depth) {
-                self.choices = state.clone();
+            if let Some((choices, ranges)) = self.history.get(depth) {
+                self.choices.clone_from(choices);
+                self.ranges.clone_from(ranges);
             }
         } else if edited {
             self.record(depth);
@@ -270,7 +279,8 @@ impl MergeState {
             .count()
     }
 
-    /// Moves the ranges with a change of the result. A change that the edit touches is done.
+    /// Moves the ranges with a change of the result. A change that an edit of the user touches is
+    /// done. Text next to a change is no part of it.
     fn apply(&mut self, change: TextChange, text_len: usize) {
         let TextChange::Replace {
             at,
@@ -278,23 +288,39 @@ impl MergeState {
             inserted,
         } = change
         else {
-            for range in &mut self.ranges {
-                *range = range.start.min(text_len)..range.end.min(text_len);
-            }
+            // Another text took the place of the result.
+            self.ranges.fill(text_len..text_len);
+            self.choices.fill([Choice::Closed; 2]);
             return;
         };
         let old_end = at + removed;
         let shift = |p: usize| p - removed + inserted;
-        for (range, choices) in self.ranges.iter_mut().zip(&mut self.choices) {
-            // Text typed at the start of the line after a change does not touch it; text typed
-            // where a change has no lines does.
+        for (i, (range, choices)) in self.ranges.iter_mut().zip(&mut self.choices).enumerate() {
             let touched = if removed == 0 {
-                (range.start <= at && at < range.end)
-                    || (range.start == range.end && at == range.start)
+                range.start <= at && at < range.end
             } else {
-                (at < range.end && old_end > range.start)
-                    || (range.start == range.end && at <= range.start && range.start <= old_end)
+                at < range.end && old_end > range.start
             };
+            if let Some(taking) = self.taking {
+                // The lines of the choice go between the changes before and after it. They can
+                // take a part of these where an edit joined their lines.
+                if touched && i != taking {
+                    *choices = [Choice::Closed; 2];
+                }
+                let after = |p: usize| {
+                    if p >= old_end {
+                        shift(p)
+                    } else {
+                        at + inserted
+                    }
+                };
+                *range = match i.cmp(&taking) {
+                    std::cmp::Ordering::Less => range.start.min(at)..range.end.min(at),
+                    std::cmp::Ordering::Equal => range.start.min(at)..after(range.end),
+                    std::cmp::Ordering::Greater => after(range.start)..after(range.end),
+                };
+                continue;
+            }
             if touched {
                 *choices = [Choice::Closed; 2];
             }
@@ -305,7 +331,7 @@ impl MergeState {
             } else {
                 at
             };
-            let end = if range.end < at {
+            let end = if range.end <= at {
                 range.end
             } else if range.end >= old_end {
                 shift(range.end)
@@ -1254,7 +1280,9 @@ impl FileView {
         let mut choices = merge.choices[change];
         let kind = merge.changes[change].kind;
         let append = append || (kind == ChunkKind::Conflict && choices[1 - side] == Choice::Taken);
+        self.set_taking(Some(change));
         self.transfer_link(side, change, 1, append);
+        self.set_taking(None);
         choices[side] = Choice::Taken;
         if kind == ChunkKind::Both {
             choices[1 - side] = Choice::Closed;
@@ -1263,6 +1291,12 @@ impl FileView {
             merge.choices[change] = choices;
         }
         self.record_choices();
+    }
+
+    fn set_taking(&mut self, change: Option<usize>) {
+        if let Some(merge) = &mut self.merge {
+            merge.taking = change;
+        }
     }
 
     /// Leaves out the change of a side: the result stays as it is there.
@@ -1300,7 +1334,9 @@ impl FileView {
             text.push_str(target_break);
         }
         editor.replace_lines(range, &text);
+        self.set_taking(Some(change));
         self.refresh_merge();
+        self.set_taking(None);
         if let Some(merge) = &mut self.merge {
             merge.choices[change] = MergeState::open(kind);
         }
@@ -2946,6 +2982,10 @@ impl FileView {
                 } => self.key(key, modifiers, page, writable),
                 _ => {}
             }
+            // The undo history of the merge keeps the state after each edit.
+            if self.merge.is_some() && self.panes[active].editor.version() != before {
+                self.refresh_merge();
+            }
         }
         self.panes[active].editor.version() != before
     }
@@ -4584,6 +4624,124 @@ mod tests {
         assert_eq!(view.links[0].blocks.hunks[1], (3..4, 3..6));
         // The right change after it, G, moved down by two lines.
         assert_eq!(view.links[1].blocks.hunks[2], (8..8, 7..8));
+    }
+
+    #[test]
+    fn taking_a_change_keeps_the_edits_next_to_it() {
+        // Text typed at the start of the line after the change of "a", then an indented block
+        let mut view = merge_view(LEFT, BASE, RIGHT);
+        view.panes[1].editor.click(2, false);
+        view.panes[1].editor.insert("x");
+        view.refresh_merge();
+        view.take(0, Side::Left, false);
+        assert_eq!(view.result_text(), "A\nxb\nc\nd\ne\nf\n");
+        let editor = &mut view.panes[1].editor;
+        editor.click(2, false);
+        editor.click(7, true);
+        editor.tab();
+        view.refresh_merge();
+        assert_eq!(view.unresolved(), 2);
+        view.reopen(0);
+        assert_eq!(view.result_text(), "a\n    xb\n    c\nd\ne\nf\n");
+        // An edit where a change only adds lines leaves it waiting.
+        let mut view = merge_view("a\nNEW\nb\n", "a\nb\n", "a\nb\n");
+        view.panes[1].editor.click(2, false);
+        view.panes[1].editor.delete(false);
+        view.panes[1].editor.insert("B");
+        view.refresh_merge();
+        assert_eq!(view.unresolved(), 1);
+        view.take(0, Side::Left, false);
+        assert_eq!(view.result_text(), "a\nNEW\nB\n");
+        view.reopen(0);
+        assert_eq!(view.result_text(), "a\nB\n");
+    }
+
+    #[test]
+    fn undo_brings_back_the_places_of_the_changes() {
+        let mut view = merge_view(LEFT, BASE, RIGHT);
+        view.panes[1].editor.select_all();
+        view.panes[1].editor.insert("x");
+        view.refresh_merge();
+        // Only the line that goes after the end of the text still waits.
+        assert_eq!(view.unresolved(), 1);
+        assert!(view.panes[1].editor.undo());
+        view.refresh_merge();
+        assert_eq!(view.unresolved(), 3);
+        view.apply_non_conflicting();
+        assert_eq!(view.result_text(), "A\nb\nc\nd\ne\nf\nG\n");
+    }
+
+    #[test]
+    fn choices_change_nothing_outside_their_change() {
+        let mut seed = 7u32;
+        let mut random = |n: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % n
+        };
+        for _ in 0..200 {
+            let mut view = merge_view(LEFT, BASE, RIGHT);
+            for _ in 0..40 {
+                let editor = &mut view.panes[1].editor;
+                let len = editor.text().len();
+                let change = random(3);
+                match random(8) {
+                    0 | 1 => {
+                        editor.click(random(len + 1), false);
+                        editor.insert(["x", "\n", "y\nz"][random(3)]);
+                    }
+                    2 => {
+                        let start = random(len + 1);
+                        editor.click(start, false);
+                        editor.click((start + random(6)).min(len), true);
+                        editor.delete(false);
+                    }
+                    3 => {
+                        editor.undo();
+                    }
+                    4 => {
+                        editor.redo();
+                    }
+                    kind => {
+                        let lines = view.range_in(1, change);
+                        let before: Vec<&str> = view.result_text().lines().collect();
+                        let (head, tail) = (lines.start as usize, lines.end as usize);
+                        let head = before[..head].join("\n");
+                        let tail = before[tail.min(before.len())..].join("\n");
+                        match kind {
+                            5 => view.take(change, Side::Left, false),
+                            6 => view.take(change, Side::Right, false),
+                            _ => view.reopen(change),
+                        }
+                        let after: Vec<&str> = view.result_text().lines().collect();
+                        let after = after.join("\n");
+                        assert!(after.starts_with(&head), "{head:?} {after:?}");
+                        assert!(after.ends_with(&tail), "{tail:?} {after:?}");
+                    }
+                }
+                view.refresh_merge();
+                let (ranges, text) = (&view.merge.as_ref().unwrap().ranges, view.result_text());
+                assert!(
+                    ranges
+                        .iter()
+                        .all(|r| r.start <= r.end && r.end <= text.len())
+                );
+                assert!(
+                    ranges.windows(2).all(|w| w[0].end <= w[1].start),
+                    "{ranges:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_result_changed_by_another_program_keeps_the_other_changes() {
+        let mut view = merge_view(LEFT, BASE, RIGHT);
+        // The line "b" gets longer, before the conflict.
+        view.panes[1].editor.change_to("a\nbbbb\nc\nd\ne\nf\n");
+        view.refresh_merge();
+        assert_eq!(view.unresolved(), 3);
+        view.apply_non_conflicting();
+        assert_eq!(view.result_text(), "A\nbbbb\nc\nd\ne\nf\nG\n");
     }
 
     #[test]

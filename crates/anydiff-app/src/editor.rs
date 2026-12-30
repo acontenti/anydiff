@@ -155,6 +155,11 @@ impl Editor {
         self.changes.get_or_insert_with(Vec::new);
     }
 
+    /// True after `track_changes`.
+    pub fn tracks_changes(&self) -> bool {
+        self.changes.is_some()
+    }
+
     /// The changes since the last call, oldest first.
     pub fn take_changes(&mut self) -> Vec<TextChange> {
         self.changes
@@ -269,6 +274,41 @@ impl Editor {
 
     pub fn line_break(&self) -> &'static str {
         self.line_break
+    }
+
+    /// Changes the text to `text` in one edit of the part that differs, and keeps the history.
+    pub fn change_to(&mut self, text: &str) {
+        let same = |a: &str, b: &str| {
+            a.char_indices()
+                .zip(b.chars())
+                .find(|((_, x), y)| x != y)
+                .map_or(a.len().min(b.len()), |((i, _), _)| i)
+        };
+        let start = same(&self.text, text);
+        let (old, new) = (&self.text[start..], &text[start..]);
+        let end: usize = old
+            .chars()
+            .rev()
+            .zip(new.chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum();
+        let range = start..self.text.len() - end;
+        let inserted = &text[start..text.len() - end];
+        if range.is_empty() && inserted.is_empty() {
+            return;
+        }
+        let head = self.selection.head;
+        let head = if head <= range.start {
+            head
+        } else if head >= range.end {
+            head - range.len() + inserted.len()
+        } else {
+            range.start
+        };
+        self.replace(range, inserted, Selection::cursor(head), false);
+        self.snap_selection();
+        self.preferred_column = None;
     }
 
     /// Replaces the whole text and clears the history.
@@ -1406,6 +1446,27 @@ mod tests {
         let version = e.version();
         e.unindent();
         assert_eq!(e.version(), version);
+    }
+
+    #[test]
+    fn change_to_replaces_only_what_differs() {
+        for (old, new) in [
+            ("a\nb\nc\n", "a\nB\nc\n"),
+            ("aaa", "aa"),
+            ("aa", "aaaa"),
+            ("x\r\ny", "x\ny"),
+            ("caff\u{e8}\n", "caff\u{e9}\n"),
+            ("", "new\n"),
+            ("old\n", ""),
+            ("same", "same"),
+        ] {
+            let mut e = editor(old, old.len());
+            e.change_to(new);
+            assert_eq!(e.text(), new);
+            assert_eq!(e.lines(), line_ranges(new));
+            while e.undo() {}
+            assert_eq!(e.text(), old);
+        }
     }
 
     #[test]
