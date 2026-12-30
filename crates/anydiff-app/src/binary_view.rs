@@ -303,9 +303,10 @@ impl BinaryView {
 /// Paints an image scaled to fit the width and the height left, never above twice its size.
 fn paint_picture(ui: &mut Ui, ctx: &egui::Context, picture: &mut Picture, id: usize, width: f32) {
     let texture = picture.texture.get_or_insert_with(|| {
+        let side = ctx.input(|i| i.max_texture_side);
         ctx.load_texture(
             format!("anydiff image {id}"),
-            Arc::clone(&picture.image),
+            fit_in(&picture.image, side),
             egui::TextureOptions::LINEAR,
         )
     });
@@ -390,6 +391,42 @@ fn hex_row(
     }
     job.append(&text, 0.0, weak);
     job
+}
+
+/// The image, or a smaller copy if a side is longer than `side`, the longest that the graphics
+/// card takes.
+fn fit_in(image: &Arc<egui::ColorImage>, side: usize) -> Arc<egui::ColorImage> {
+    let [width, height] = image.resolution();
+    let longest = width.max(height);
+    if longest <= side || side == 0 {
+        return Arc::clone(image);
+    }
+    let scaled = |length: usize| (length * side / longest).max(1);
+    let (w, h) = (scaled(width), scaled(height));
+    let pixels = image.pixels();
+    // Each pixel is the average of the pixels that it covers.
+    let covered = |i: usize, count: usize, length: usize| {
+        let start = i * length / count;
+        start..((i + 1) * length / count).max(start + 1)
+    };
+    let mut small = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let (rows, columns) = (covered(y, h, height), covered(x, w, width));
+            let count = (rows.len() * columns.len()) as u32;
+            let mut sum = [0u32; 4];
+            for row in rows {
+                for pixel in &pixels[row * width + columns.start..row * width + columns.end] {
+                    for (total, part) in sum.iter_mut().zip(pixel.to_array()) {
+                        *total += u32::from(part);
+                    }
+                }
+            }
+            let [r, g, b, a] = sum.map(|total| (total / count) as u8);
+            small.push(Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    Arc::new(egui::ColorImage::new([w, h], small))
 }
 
 /// Decodes an image, if the bytes are one of the formats that the window knows.
@@ -499,6 +536,20 @@ mod tests {
             )
             .unwrap();
         bytes.into()
+    }
+
+    #[test]
+    fn an_image_too_long_for_the_graphics_card_is_scaled() {
+        let red = Color32::from_rgb(200, 0, 0);
+        let blue = Color32::from_rgb(0, 0, 100);
+        let mut pixels = vec![red; 3 * 4000];
+        pixels.extend(vec![blue; 3 * 4000]);
+        let image = Arc::new(egui::ColorImage::new([3, 8000], pixels));
+        let small = fit_in(&image, 2048);
+        assert_eq!(small.resolution(), [1, 2048]);
+        assert_eq!(small.pixels()[0], red);
+        assert_eq!(small.pixels()[2047], blue);
+        assert!(Arc::ptr_eq(&fit_in(&image, 8000), &image));
     }
 
     #[test]
