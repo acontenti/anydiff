@@ -57,7 +57,7 @@ These apply to the window and to the printed result.
 
 - `--trim-whitespace` ignores whitespace at the start and end of lines.
 - `-w` or `--ignore-whitespace` ignores all whitespace inside lines.
-- `--strict-eol` treats CRLF, CR and LF as different. By default they are equal, and a note on stderr says when they differ.
+- `--strict-eol` treats CRLF, CR and LF as different. By default they are equal. A note on stderr says when they differ.
 - `-i` or `--ignore-case` compares upper and lower case letters as equal.
 - `-I RE` or `--ignore-matching-lines RE` leaves out the changes whose lines all match the regular expression `RE`, as `diff -I` does: a block of changed lines with one line that does not match stays whole. The syntax is that of the Rust `regex` crate. A merge does not use it, and a folder comparison still compares the bytes of files.
 - `-U N` sets the number of unchanged lines around each change in a printed diff. The default is 3.
@@ -68,6 +68,8 @@ Text in different encodings is compared after decoding. A note on stderr says wh
 ## Files
 
 `--print` prints a unified diff with changed words marked in color. Without colors, `patch FILE` applies it to the left file. `git apply` does too, with the path of the file in the two header lines, which here have the locators. Where line breaks differ and do not count, the added lines have those of the left file. A CR alone ends a line here, and not in Git. `--json` prints `equal`, `binary`, the encoding and line endings of each side, and the unified diff.
+
+Bytes that do not decode in the encoding of a file are the character U+FFFD in the diff, and a note on stderr says so. Two files that differ only in such bytes are different: `--print` says it in one line, and the JSON has `undecoded_bytes_differ` and an empty `diff`, without the encodings and line endings.
 
 ## Folders
 
@@ -115,7 +117,12 @@ A folder on disk inside a Git working tree takes the blob id of unchanged files 
 
 `--history` lists the commits that changed a file or folder, newest first, with the changes of each commit. A path on disk starts at `HEAD`. A path at `index` starts with its staged changes, on the line `index  staged changes`, and goes on at `HEAD`, also when the file or folder was renamed in the index. In JSON the staged changes have `"commit": "index"`. Paths in the output are relative to the repository root, so each change gives the locator of both versions, for example `src/lexer.cpp@a1b2c3d4e5`.
 
-- A file follows its renames, with the same rules as the folder comparison. The list of commits is that of `git log --follow`, with two differences: a file that began as a copy of another starts at the copy, and a merge that changed the file is in the list.
+- A file follows its renames, with the same rules as the folder comparison. The list of commits is close to that of `git log --follow`. These are the differences:
+  - A merge that changed the file is in the list.
+  - The history of a file that began as a copy of another starts at the copy.
+  - The history of a file that was deleted and added again starts at the last time it was added.
+  - A renamed empty file is not followed.
+  - After a merge of a branch that renamed the file, the changes to the old path on the other branch are in the list.
 - A folder lists the changed files of each commit. When the folder was renamed, it follows the old folder that most of its moved files come from.
 - A commit with the same content as one of its parents is skipped, and only that parent is followed, as in `git log`. In a shallow clone the history ends at the oldest commit of the clone.
 - `-n N` stops after N commits. `--no-follow` stops at a rename. `--json` prints JSON with `root`, the working tree that all paths are relative to.
@@ -126,8 +133,8 @@ A folder on disk inside a Git working tree takes the blob id of unchanged files 
 
 - The window saves the result to `--output FILE`, or to `BASE` if it is a file on disk. Otherwise `--output` is needed.
 - With `--wait` the exit code is 0 if the result was saved with every change applied or resolved and not edited after, and 1 if not.
-- `--print` prints the result with each conflict between `<<<<<<<`, `=======` and `>>>>>>>` lines, and exits with 1 if there are conflicts. Lines that both sides have at the start or the end of a conflict are outside the markers, as in Git. Git can also split a conflict in two around such lines in its middle.
-- If line breaks do not count and a side has other line breaks than `BASE`, the whole result gets those of that side.
+- `--print` prints the result with each conflict between `<<<<<<<`, `=======` and `>>>>>>>` lines, and exits with 1 if there are conflicts. Lines that both sides have at the start or the end of a conflict are outside the markers, as in Git. Git can also split a conflict in two around such lines in its middle, and it joins two conflicts with up to three lines between them.
+- If line breaks do not count and a side has other line breaks than `BASE`, the whole result gets those of that side. If a text has mixed line breaks, each line gets those of the side that changed them.
 - The whitespace and line ending options decide which lines are equal.
 
 To use anydiff as the diff and merge tool of Git, see [Use with Git](../README.md#use-with-git).
