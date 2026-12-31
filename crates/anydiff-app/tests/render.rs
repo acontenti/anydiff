@@ -1056,6 +1056,7 @@ fn start_screen_shows_errors_and_merges() {
     start.base = text("base.txt");
     start.right = text("right.txt");
     harness.run();
+    save(&mut harness, "start_merge");
     harness
         .get_by_label(&format!(
             "{}  Merge",

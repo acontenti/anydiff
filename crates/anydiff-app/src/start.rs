@@ -166,7 +166,7 @@ impl StartScreen {
                                 "Merge the changes from Base to Left and from Base to Right. \
                                  The result is saved to the Base file.",
                             );
-                        if self.merge {
+                        if self.merge && self.error.is_none() {
                             ui.weak("The result is saved to the Base file.");
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
