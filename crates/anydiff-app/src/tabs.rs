@@ -98,6 +98,10 @@ impl App {
 
     /// Opens a comparison in a new tab and shows it. An empty start screen gives its place to it.
     pub fn open_tab(&mut self, open: Open, ctx: &egui::Context) {
+        // A window that is about to close stays open for it, and asks about every tab again.
+        for tab in &mut self.tabs {
+            tab.closing = false;
+        }
         let tab = self.tab().incoming(open, ctx);
         if self.tabs.len() == 1 && self.tab().is_empty_start() {
             self.tabs.clear();

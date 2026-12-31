@@ -166,6 +166,9 @@ impl StartScreen {
                                 "Merge the changes from Base to Left and from Base to Right. \
                                  The result is saved to the Base file.",
                             );
+                        if self.merge {
+                            ui.weak("The result is saved to the Base file.");
+                        }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let ready = self.sides().iter().all(|s| !s.trim().is_empty());
                             let label = if self.merge { "Merge" } else { "Compare" };

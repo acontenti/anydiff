@@ -3905,3 +3905,50 @@ fn readme_images() {
     // The temporary folder can be deleted only when it is not the current folder.
     std::env::set_current_dir(env!("CARGO_MANIFEST_DIR")).unwrap();
 }
+
+#[test]
+fn a_tab_that_arrives_while_the_window_closes_asks_about_every_tab_again() {
+    let repo = anydiff_testutil::TestRepo::new();
+    for name in ["a1", "b1", "a2", "b2", "a3", "b3"] {
+        repo.write(name, "one\n");
+    }
+    let mut harness = start_harness(App::start(), [1000.0, 400.0]);
+    open_and_edit(&mut harness, repo.path().join("a1"), repo.path().join("b1"));
+    open_and_edit(&mut harness, repo.path().join("a2"), repo.path().join("b2"));
+    close_window(&mut harness);
+    harness.get_by_label("Save").click();
+    harness.run();
+    // Another anydiff command opens a tab while the second question is open.
+    close_window(&mut harness);
+    harness.get_by_label("Discard");
+    let ctx = harness.ctx.clone();
+    let open = anydiff_app::Open {
+        sides: ["a3", "b3"]
+            .map(|name| anydiff_core::Locator::disk(repo.path().join(name)))
+            .to_vec(),
+        ..Default::default()
+    };
+    harness.state_mut().open_tab(open, &ctx);
+    wait_until_loaded(&mut harness);
+    press(&mut harness, egui::Modifiers::COMMAND, egui::Key::Tab);
+    assert!(shown_file(&mut harness).ends_with("b1"));
+    click(&mut harness, egui::pos2(700.0, 122.0));
+    type_text(&mut harness, "z");
+    for name in ["b1", "b2"] {
+        close_window(&mut harness);
+        assert!(shown_file(&mut harness).ends_with(name));
+        harness.get_by_label("Save").click();
+        harness.run();
+        assert_ne!(repo.read(name), "one\n");
+    }
+    assert!(repo.read("b1").contains('z'));
+}
+
+#[test]
+fn a_new_tab_does_not_offer_a_merge_without_its_output() {
+    let repo = anydiff_testutil::TestRepo::new();
+    let mut harness = open_merge(&repo, ["1\n", "0\n", "0\n2\n"]);
+    press(&mut harness, egui::Modifiers::COMMAND, egui::Key::T);
+    let start = harness.state_mut().start_screen().unwrap();
+    assert_eq!([&start.left, &start.base, &start.right], ["", "", ""]);
+}

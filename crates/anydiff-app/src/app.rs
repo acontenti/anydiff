@@ -96,6 +96,20 @@ struct Request {
     compare: CompareOptions,
 }
 
+impl Request {
+    /// False for a merge that is saved to another file than its base. Without that output, the
+    /// same merge would be saved over the base.
+    fn saves_to_base(&self) -> bool {
+        match (&self.output, self.sides.get(1)) {
+            (Some(output), Some(base)) => {
+                let absolute = |path: &Path| std::path::absolute(path).ok();
+                base.rev.is_none() && absolute(output) == absolute(&base.path)
+            }
+            _ => true,
+        }
+    }
+}
+
 /// Pasted texts of the left and right side of a file comparison.
 type Texts = [Option<Arc<str>>; 2];
 
@@ -706,16 +720,11 @@ impl Session {
             }
             self.shown_request = Some(request.clone());
             self.screen = screen_for(loaded, self.options, self.mode, self.collapse, self.display);
-            // The list has only the sides: a merge would open again without its output, and save
-            // over the base, unless that is where it goes.
-            let to_base = match (&request.output, request.sides.get(1)) {
-                (Some(output), Some(base)) => {
-                    let absolute = |path: &Path| std::path::absolute(path).ok();
-                    base.rev.is_none() && absolute(output) == absolute(&base.path)
-                }
-                _ => true,
-            };
-            if request.remember && to_base && request.texts.iter().all(Option::is_none) {
+            // The list has only the sides: a merge would open again without its output.
+            if request.remember
+                && request.saves_to_base()
+                && request.texts.iter().all(Option::is_none)
+            {
                 self.recents.borrow_mut().add(&request.sides);
             }
             self.sides = request.sides;
@@ -818,15 +827,6 @@ impl Session {
             .unwrap_or_default()
     }
 
-    /// Opens the comparison shown with its sides swapped.
-    fn swap(&mut self, ctx: &egui::Context) {
-        if let Some(([left, right], over_folders)) = self.shown_sides() {
-            let [left_text, right_text] = self.shown_texts();
-            self.request(
-                Request {
-                    compare: match over_folders {
-                        // The folders stay as they are under the swapped files.
-                        true => self.compare_options(),
     /// Swaps the sides of a pair of the folders that has a link or a submodule. Returns false for
     /// anything else.
     fn swap_links(&mut self) -> bool {
@@ -869,12 +869,21 @@ impl Session {
         true
     }
 
-                        false => swapped(self.compare_options()),
-                    },
+    /// Opens the comparison shown with its sides swapped.
+    fn swap(&mut self, ctx: &egui::Context) {
         // Loading the sides again would follow a link, and show the file that it points to.
         if self.swap_links() {
             return;
         }
+        if let Some(([left, right], over_folders)) = self.shown_sides() {
+            let [left_text, right_text] = self.shown_texts();
+            self.request(
+                Request {
+                    compare: match over_folders {
+                        // The folders stay as they are under the swapped files.
+                        true => self.compare_options(),
+                        false => swapped(self.compare_options()),
+                    },
                     sides: vec![right, left],
                     output: None,
                     over_folders,
@@ -1635,7 +1644,15 @@ impl Session {
     /// A new tab with the start screen, with the preferences of this one,
     /// and the fields set to the sides of this one.
     pub(crate) fn new_tab(&self) -> Session {
-        let sides: Vec<String> = self.sides.iter().map(ToString::to_string).collect();
+        // The start screen has no field for the output of a merge, and would save over the base.
+        let own_output = self
+            .shown_request
+            .as_ref()
+            .is_some_and(|request| !request.saves_to_base());
+        let sides: Vec<String> = match own_output {
+            true => Vec::new(),
+            false => self.sides.iter().map(ToString::to_string).collect(),
+        };
         let mut tab = Session::start();
         tab.screen = Screen::Start(StartScreen::with_sides(&sides));
         tab.options = self.options;
@@ -1680,12 +1697,13 @@ impl Session {
     /// A new tab that opens again what a closed tab showed.
     pub(crate) fn reopen(&self, closed: ClosedTab, ctx: &egui::Context) -> Session {
         let mut tab = self.new_tab();
-        let sides: Vec<String> = closed
-            .request
-            .sides
-            .iter()
-            .map(ToString::to_string)
-            .collect();
+        let sides: Vec<String> = match closed.request.saves_to_base() {
+            true => {
+                let sides = closed.request.sides.iter();
+                sides.map(ToString::to_string).collect()
+            }
+            false => Vec::new(),
+        };
         tab.screen = Screen::Start(StartScreen::with_sides(&sides));
         tab.open_after_load = Some((closed.files, closed.shown));
         let request = Request {
@@ -2007,7 +2025,7 @@ impl Session {
     /// Darkens the window and says what a drop does while files are dragged over it.
     fn paint_drop_hint(&self, ui: &Ui, window: egui::Rect) {
         let count = ui.input(|i| i.raw.hovered_files.len());
-        if count == 0 {
+        if count == 0 || self.is_merge_tool() {
             return;
         }
         let text = match (&self.screen, count) {
@@ -2893,24 +2911,6 @@ fn write_copy(
     Ok(())
 }
 
-#[cfg(unix)]
-fn remove_link(path: &Path) -> std::io::Result<()> {
-    std::fs::remove_file(path)
-}
-
-/// Windows has two kinds of links, for files and for folders.
-#[cfg(windows)]
-fn remove_link(path: &Path) -> std::io::Result<()> {
-    std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
-}
-
-#[cfg(unix)]
-fn make_link(target: &str, path: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(target, path)
-}
-
-/// Without the right to make links, the copy is a file with the path, as Git writes it.
-#[cfg(windows)]
 /// Lets everyone run a file who can read it.
 #[cfg(unix)]
 fn make_executable(path: &Path) -> std::io::Result<()> {
@@ -2939,6 +2939,24 @@ fn linked_folder(root: &Path, path: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+#[cfg(unix)]
+fn remove_link(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path)
+}
+
+/// Windows has two kinds of links, for files and for folders.
+#[cfg(windows)]
+fn remove_link(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path).or_else(|_| std::fs::remove_dir(path))
+}
+
+#[cfg(unix)]
+fn make_link(target: &str, path: &Path) -> std::io::Result<()> {
+    std::os::unix::fs::symlink(target, path)
+}
+
+/// Without the right to make links, the copy is a file with the path, as Git writes it.
+#[cfg(windows)]
 fn make_link(target: &str, path: &Path) -> std::io::Result<()> {
     use std::os::windows::fs::{symlink_dir, symlink_file};
     let native = target.replace('/', "\\");
@@ -2986,6 +3004,12 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
                     continue;
                 }
                 let path = to_root.join(target);
+                if let Some(link) = linked_folder(&to_root, &path) {
+                    return Err(format!(
+                        "{}: not copied, as its folder is a link to another folder",
+                        link.display()
+                    ));
+                }
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
                 }
@@ -3003,12 +3027,6 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
         }
         FolderAction::Delete {
             side,
-                if let Some(link) = linked_folder(&to_root, &path) {
-                    return Err(format!(
-                        "{}: not copied, as its folder is a link to another folder",
-                        link.display()
-                    ));
-                }
             folder: Some(folder),
             ..
         } => {
@@ -3313,6 +3331,12 @@ fn open_pair(
     index: usize,
     options: DiffOptions,
 ) -> Result<(FileView, [Locator; 2]), String> {
+    let ([left, right], locators) = pair_inputs(folders, index)?;
+    Ok((FileView::new(left, right).with_options(options), locators))
+}
+
+/// Reads both files of a pair of the folder view.
+fn pair_inputs(folders: &Folders, index: usize) -> Result<([FileInput; 2], [Locator; 2]), String> {
     let pair = &folders.view.comparison.pairs[index];
     let input = |side: usize, source: &Source| {
         let entries = [&pair.left, &pair.right];
@@ -3331,12 +3355,6 @@ fn open_pair(
         };
         let bytes = match entry {
             Some(entry) => Some(source.reader().read(entry).map_err(|e| e.to_string())?),
-    let ([left, right], locators) = pair_inputs(folders, index)?;
-    Ok((FileView::new(left, right).with_options(options), locators))
-}
-
-/// Reads both files of a pair of the folder view.
-fn pair_inputs(folders: &Folders, index: usize) -> Result<([FileInput; 2], [Locator; 2]), String> {
             None => None,
         };
         // The text of a link is the path it points to. Saving it would change that file.
@@ -3461,7 +3479,7 @@ mod tests {
         if !path("a/link").is_symlink() {
             return;
         }
-        let mut session = folders(&repo);
+        let session = folders(&repo);
         let Screen::Ready {
             folders: Some(shown),
             ..
@@ -3545,7 +3563,7 @@ mod tests {
         repo.write("a/P/x.txt", "left\n")
             .write("b/S/x.txt", "right\n");
         let ctx = egui::Context::default();
-        let session = folders(&repo);
+        let mut session = folders(&repo);
         let rules = anydiff_core::PathRules {
             maps: vec![("P".to_string(), "S".to_string())],
             ..Default::default()
