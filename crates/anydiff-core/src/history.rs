@@ -29,7 +29,7 @@ impl CommitInfo {
     /// The author time in the author's time zone, as `2026-01-31T14:05:09+01:00`.
     pub fn date_time(&self) -> String {
         let commit = self;
-        let local = commit.time + i64::from(commit.offset);
+        let local = commit.time.saturating_add(i64::from(commit.offset));
         let (days, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
         let (year, month, day) = civil_from_days(days);
         let sign = if commit.offset < 0 { '-' } else { '+' };
@@ -673,7 +673,7 @@ pub(crate) fn shallow_commits(repo: &gix::Repository) -> Result<HashSet<ObjectId
     Ok(shallow.map_or_else(HashSet::new, |commits| commits.iter().copied().collect()))
 }
 
-fn parents(shallow: &HashSet<ObjectId>, commit: &gix::Commit<'_>) -> Vec<ObjectId> {
+pub(crate) fn parents(shallow: &HashSet<ObjectId>, commit: &gix::Commit<'_>) -> Vec<ObjectId> {
     if shallow.contains(&commit.id) {
         return Vec::new();
     }
@@ -693,10 +693,7 @@ pub(crate) fn commit_info(
             author.time().unwrap_or_default(),
         ),
         // Old tools wrote commits that gix does not read, as with a broken date.
-        _ => {
-            let (name, email, summary) = read_damaged(&commit.data.to_str_lossy());
-            (name, email, summary, gix::date::Time::default())
-        }
+        _ => read_damaged(&commit.data.to_str_lossy()),
     };
     Ok(CommitInfo {
         id: commit.id,
@@ -709,20 +706,22 @@ pub(crate) fn commit_info(
     })
 }
 
-/// The name and email of the author and the first line of the message, from the text of a commit.
-fn read_damaged(text: &str) -> (String, String, String) {
+/// The name and email of the author, the first line of the message and the author time, from the
+/// text of a commit.
+fn read_damaged(text: &str) -> (String, String, String, gix::date::Time) {
     let (header, message) = text.split_once("\n\n").unwrap_or((text, ""));
     let author = header
         .lines()
         .find_map(|line| line.strip_prefix("author "))
         .unwrap_or_default();
     let (name, rest) = author.split_once('<').unwrap_or((author, ""));
-    let email = rest.split('>').next().unwrap_or_default();
+    let (email, time) = rest.split_once('>').unwrap_or((rest, ""));
     let summary = message.trim_start().lines().next().unwrap_or_default();
     (
         name.trim().to_string(),
         email.trim().to_string(),
         summary.trim().to_string(),
+        gix::date::parse_header(time.trim()).unwrap_or_default(),
     )
 }
 
@@ -753,6 +752,7 @@ mod date_tests {
             commit(1_709_164_800, 3600).date_time(),
             "2024-02-29T01:00:00+01:00"
         );
+        assert!(commit(i64::MAX, 3600).date_time().ends_with("+01:00"));
         assert_eq!(commit(0, -16_200).date_time(), "1969-12-31T19:30:00-04:30");
     }
 }

@@ -22,7 +22,9 @@ pub fn groups(hunks: &[Hunk], left_len: u32, right_len: u32, context: u32) -> Ve
     while i < hunks.len() {
         let first = &hunks[i];
         let mut j = i;
-        while j + 1 < hunks.len() && hunks[j + 1].left.start - hunks[j].left.end <= 2 * context {
+        while j + 1 < hunks.len()
+            && hunks[j + 1].left.start - hunks[j].left.end <= context.saturating_mul(2)
+        {
             j += 1;
         }
         let last = &hunks[j];

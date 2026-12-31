@@ -543,4 +543,20 @@ fn a_date_that_cannot_be_read_does_not_stop_the_history() {
     let commit = entries[0].commit.as_ref().unwrap();
     assert_eq!(commit.author_email, "x@x.invalid");
     assert_eq!(commit.summary, "odd");
+    // The list of the commits has them too, and a good author date stays.
+    let repository = anydiff_core::Repository::discover(&repo.path()).unwrap().0;
+    let commits = repository.commits(odd.trim(), 0, 10).unwrap();
+    let summaries: Vec<&str> = commits.iter().map(|c| c.summary.as_str()).collect();
+    assert_eq!(summaries, ["odd", "first"]);
+    let rest = repository.commits(odd.trim(), 1, 10).unwrap();
+    assert_eq!(rest.len(), 1);
+    let text = repo.read("commit");
+    let text = text.replace("never", "1700000000 +0100");
+    repo.write(
+        "commit",
+        &text.replace("committer x <x@x.invalid> 1700000000", "committer x never"),
+    );
+    let odd = repo.git(&["hash-object", "-t", "commit", "-w", "--literally", "commit"]);
+    let commit = repository.commit(odd.trim()).unwrap();
+    assert_eq!((commit.time, commit.offset), (1_700_000_000, 3600));
 }

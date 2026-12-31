@@ -478,6 +478,10 @@ fn collect_commit_index(commit: &Source, index: &Source) -> Result<Option<Collec
     }
     let local = index_repo.to_thread_local();
     let file = local.index_or_empty().map_err(crate::source::git_err)?;
+    // Ids of two kinds, SHA-1 and SHA-256, are different for the same content.
+    if tree.kind() != local.object_hash() {
+        return Ok(None);
+    }
     let Some(mut node) = file.tree() else {
         return Ok(None);
     };
@@ -699,9 +703,10 @@ fn apply_rules(collected: Collected, rules: &CompiledRules) -> (Collected, Vec<S
         for (side, folder, entries) in [("left", l, &left), ("right", r, &right)] {
             if !entries.iter().any(|entry| is_under(&entry.path, folder)) {
                 unused.push(format!(
-                    "map {}={}: no file of the {side} folder is under {folder}",
+                    "map {}={}: no file of the {side} folder is under {}",
                     named_folder(l),
-                    named_folder(r)
+                    named_folder(r),
+                    named_folder(folder)
                 ));
                 break;
             }

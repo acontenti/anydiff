@@ -429,7 +429,9 @@ fn is_null_device(path: &Path) -> bool {
 
 fn open_git(locator: &Locator, rev: &Rev) -> Result<Source> {
     let mut error = Error::NotFound(locator.to_string());
-    for (repo, spellings) in discover_in_git(&locator.path)? {
+    let repositories = discover_in_git(&locator.path)?;
+    let innermost = repositories.last().map(|(repo, _)| repo.clone());
+    for (repo, spellings) in repositories {
         for rel in spellings {
             match open_in(&repo, locator, rev, rel) {
                 Ok(Some(source)) => return Ok(source),
@@ -439,6 +441,21 @@ fn open_git(locator: &Locator, rev: &Rev) -> Result<Source> {
                     break;
                 }
             }
+        }
+    }
+    // A folder that is a submodule now can be a folder of the outer repository in the revision.
+    let mut repo = innermost;
+    while let Some(inner) = repo {
+        repo = inner
+            .workdir()
+            .and_then(Path::parent)
+            .and_then(|outside| discover(outside).ok())
+            .map(|(outer, _)| outer);
+        if let Some(outer) = &repo
+            && let Some(rel) = written_in(outer, &locator.path)
+            && let Ok(Some(source)) = open_in(outer, locator, rev, rel)
+        {
+            return Ok(source);
         }
     }
     Err(error)
@@ -509,9 +526,8 @@ fn resolve_in_commit(
         rev: spec.to_string(),
         message,
     };
-    let commit = repo
-        .rev_parse_single(spec)
-        .map_err(|e| bad_rev(e.to_string()))?
+    let commit = find_revision(repo, spec)
+        .map_err(bad_rev)?
         .object()
         .map_err(git_err)?
         .peel_to_commit()
@@ -522,6 +538,43 @@ fn resolve_in_commit(
     }
     let found = lookup_in_tree(tree, rel)?;
     Ok(found.map(|(kind, id)| (commit.id, node_kind(kind), id)))
+}
+
+/// The object that a revision names, as `rev_parse_single`. That one does not find a short id of
+/// more than 20 bytes among the loose objects.
+pub(crate) fn find_revision<'a>(
+    repo: &'a gix::Repository,
+    spec: &str,
+) -> std::result::Result<gix::Id<'a>, String> {
+    repo.rev_parse_single(spec).or_else(|error| {
+        with_loose_id(repo, spec)
+            .and_then(|spec| repo.rev_parse_single(spec.as_str()).ok())
+            .ok_or_else(|| error.to_string())
+    })
+}
+
+/// A revision with its short id in full, if exactly one loose object has it.
+fn with_loose_id(repo: &gix::Repository, spec: &str) -> Option<String> {
+    let digits = spec.bytes().take_while(u8::is_ascii_hexdigit).count();
+    let (short, rest) = spec.split_at(digits);
+    if digits < 4
+        || digits >= repo.object_hash().len_in_hex()
+        || rest.starts_with(|c: char| c.is_alphanumeric())
+    {
+        return None;
+    }
+    let short = short.to_ascii_lowercase();
+    let (folder, start) = short.split_at(2);
+    let files = fs::read_dir(repo.common_dir().join("objects").join(folder)).ok()?;
+    let mut found = files.filter_map(|file| {
+        let name = file.ok()?.file_name().into_string().ok()?;
+        name.starts_with(start).then_some(name)
+    });
+    let name = found.next()?;
+    found
+        .next()
+        .is_none()
+        .then(|| format!("{folder}{name}{rest}"))
 }
 
 /// Kind and id of a path in a tree. None if the tree does not have it, also where a file or a
@@ -548,6 +601,26 @@ pub(crate) fn lookup_in_tree(
     Ok(None)
 }
 
+/// A path as it is written, relative to the working tree of a repository. None if no folder of it
+/// is the working tree.
+fn written_in(repo: &gix::Repository, path: &Path) -> Option<String> {
+    let absolute = std::path::absolute(path).ok()?;
+    let workdir = dunce::canonicalize(repo.workdir()?).ok()?;
+    let root = absolute
+        .ancestors()
+        .find(|dir| dunce::canonicalize(dir).is_ok_and(|dir| dir == workdir))?;
+    let parts: Option<Vec<&str>> = absolute
+        .strip_prefix(root)
+        .ok()?
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    Some(parts?.join("/"))
+}
+
 /// The repositories that can contain `path`, each with the paths that it can have there, relative
 /// to the working tree. The path is first as it is written, then as the disk has it now: the disk
 /// can have another letter case, and it follows symbolic links, which Git stores as links.
@@ -556,34 +629,22 @@ fn discover_in_git(path: &Path) -> Result<Vec<(gix::Repository, Vec<String>)>> {
         path: path.to_path_buf(),
         source,
     })?;
-    let written = |repo: &gix::Repository| -> Option<String> {
-        let workdir = dunce::canonicalize(repo.workdir()?).ok()?;
-        let root = absolute
-            .ancestors()
-            .find(|dir| dunce::canonicalize(dir).is_ok_and(|dir| dir == workdir))?;
-        let parts: Option<Vec<&str>> = absolute
-            .strip_prefix(root)
-            .ok()?
-            .components()
-            .map(|component| match component {
-                Component::Normal(name) => name.to_str(),
-                _ => None,
-            })
-            .collect();
-        Some(parts?.join("/"))
-    };
     let mut found = Vec::new();
-    // A link belongs to the repository of its folder. The file it points to can be anywhere.
-    if fs::symlink_metadata(&absolute).is_ok_and(|meta| meta.is_symlink())
-        && let Some(parent) = absolute.parent()
-        && let Ok((repo, _)) = discover(parent)
-        && let Some(rel) = written(&repo)
-    {
-        found.push((repo, vec![rel]));
+    // A link belongs to the repository of its folder. What it points to can be anywhere.
+    let mut prefixes: Vec<&Path> = absolute.ancestors().collect();
+    prefixes.reverse();
+    for prefix in prefixes {
+        if fs::symlink_metadata(prefix).is_ok_and(|meta| meta.is_symlink())
+            && let Some(parent) = prefix.parent()
+            && let Ok((repo, _)) = discover(parent)
+            && let Some(rel) = written_in(&repo, &absolute)
+        {
+            found.push((repo, vec![rel]));
+        }
     }
     match discover(path) {
         Ok((repo, on_disk)) => {
-            let mut spellings: Vec<String> = written(&repo).into_iter().collect();
+            let mut spellings: Vec<String> = written_in(&repo, &absolute).into_iter().collect();
             if !spellings.contains(&on_disk) {
                 spellings.push(on_disk);
             }
@@ -707,22 +768,38 @@ fn read_blob(repo: &ThreadSafeRepository, id: ObjectId) -> Result<Vec<u8>> {
 /// The files of a folder on disk that Git does not ignore, and those that it tracks although they
 /// are ignored. A folder where every file is ignored, such as one with build results, has them all.
 fn list_disk(root: &Path) -> Result<Vec<(Entry, Option<fs::Metadata>)>> {
-    let mut files = walk_disk(root, true)?;
-    add_tracked(root, &mut files);
+    let (mut files, repositories) = walk_disk(root, true)?;
+    add_tracked(root, &repositories, &mut files);
     if files.is_empty() {
-        return walk_disk(root, false);
+        return Ok(walk_disk(root, false)?.0);
     }
     Ok(files)
 }
 
 /// Adds the files in the index of Git that are on disk and not in `files`.
-fn add_tracked(root: &Path, files: &mut Vec<(Entry, Option<fs::Metadata>)>) {
-    let Ok((repo, rel)) = discover(root) else {
-        return;
-    };
-    let Ok(tracked) = list_index(&repo.into_sync(), &rel) else {
-        return;
-    };
+fn add_tracked(
+    root: &Path,
+    repositories: &[PathBuf],
+    files: &mut Vec<(Entry, Option<fs::Metadata>)>,
+) {
+    let mut tracked = Vec::new();
+    let nested = repositories.iter().map(PathBuf::as_path);
+    for folder in std::iter::once(root).chain(nested.filter(|folder| *folder != root)) {
+        let Some(prefix) = folder.strip_prefix(root).ok().and_then(Path::to_str) else {
+            continue;
+        };
+        let prefix = prefix.replace(std::path::MAIN_SEPARATOR, "/");
+        if let Ok((repo, rel)) = discover(folder)
+            && let Ok(entries) = list_index(&repo.into_sync(), &rel)
+        {
+            tracked.extend(entries.into_iter().map(|mut entry| {
+                if !prefix.is_empty() {
+                    entry.path = format!("{prefix}/{}", entry.path);
+                }
+                entry
+            }));
+        }
+    }
     // Windows and macOS find a file under a name in another letter case.
     let name = |path: &str| match cfg!(any(windows, target_os = "macos")) {
         true => path.to_lowercase(),
@@ -765,12 +842,24 @@ fn add_tracked(root: &Path, files: &mut Vec<(Entry, Option<fs::Metadata>)>) {
 }
 
 /// Every file under a folder on disk, without those that `.gitignore` excludes if `ignores`.
-fn walk_disk(root: &Path, ignores: bool) -> Result<Vec<(Entry, Option<fs::Metadata>)>> {
+type DiskFiles = Vec<(Entry, Option<fs::Metadata>)>;
+
+/// The files under a folder, and the folders that are repositories.
+fn walk_disk(root: &Path, ignores: bool) -> Result<(DiskFiles, Vec<PathBuf>)> {
     let (sender, receiver) = std::sync::mpsc::channel();
+    let repositories = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let found = repositories.clone();
     ignore::WalkBuilder::new(root)
         .standard_filters(ignores)
         .hidden(false)
-        .filter_entry(|entry| entry.file_name() != ".git")
+        .filter_entry(move |entry| {
+            if entry.file_name() != ".git" {
+                return true;
+            }
+            let mut found = found.lock().unwrap_or_else(|e| e.into_inner());
+            found.extend(entry.path().parent().map(Path::to_path_buf));
+            false
+        })
         .build_parallel()
         .run(|| {
             let sender = sender.clone();
@@ -782,7 +871,9 @@ fn walk_disk(root: &Path, ignores: bool) -> Result<Vec<(Entry, Option<fs::Metada
             })
         });
     drop(sender);
-    receiver.into_iter().collect()
+    let files = receiver.into_iter().collect::<Result<_>>()?;
+    let mut repositories = repositories.lock().unwrap_or_else(|e| e.into_inner());
+    Ok((files, std::mem::take(&mut *repositories)))
 }
 
 fn disk_entry(

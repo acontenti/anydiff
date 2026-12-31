@@ -1,11 +1,12 @@
+use std::collections::{BinaryHeap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gix::ObjectId;
 use gix::revision::walk::Sorting;
 use gix::traverse::commit::simple::CommitTimeOrder;
 
-use crate::history::{CommitInfo, commit_info, shallow_commits};
-use crate::source::{discover, git_err};
+use crate::history::{CommitInfo, commit_info, parents, shallow_commits};
+use crate::source::{discover, find_revision, git_err};
 use crate::{Error, Result};
 
 /// A Git repository with a working tree, to list the branches, tags and commits a side can show.
@@ -111,16 +112,25 @@ impl Repository {
         let walk = repo
             .rev_walk([start])
             .sorting(Sorting::ByCommitTime(CommitTimeOrder::NewestFirst))
-            .all()
-            .map_err(git_err)?;
+            .all();
         let shallow = shallow_commits(&repo)?;
-        let mut commits = Vec::new();
-        for info in walk.skip(skip).take(limit) {
-            let info = info.map_err(git_err)?;
-            let commit = repo.find_commit(info.id).map_err(git_err)?;
-            commits.push(commit_info(&shallow, &commit)?);
-        }
-        Ok(commits)
+        let ids = walk.map_err(git_err).and_then(|walk| {
+            walk.skip(skip)
+                .take(limit)
+                .map(|info| Ok(info.map_err(git_err)?.id))
+                .collect::<Result<Vec<ObjectId>>>()
+        });
+        let ids = match ids {
+            Ok(ids) => ids,
+            // The walk stops at a commit that it cannot read in full.
+            Err(_) => walk_damaged(&repo, &shallow, start, skip, limit)?,
+        };
+        ids.into_iter()
+            .map(|id| {
+                let commit = repo.find_commit(id).map_err(git_err)?;
+                commit_info(&shallow, &commit)
+            })
+            .collect()
     }
 
     /// The commit that a revision names, as a branch, tag, hash or `HEAD~2`.
@@ -130,9 +140,8 @@ impl Repository {
             rev: rev.to_string(),
             message,
         };
-        let commit = repo
-            .rev_parse_single(rev)
-            .map_err(|e| bad_rev(e.to_string()))?
+        let commit = find_revision(&repo, rev)
+            .map_err(bad_rev)?
             .object()
             .map_err(git_err)?
             .peel_to_commit()
@@ -147,4 +156,35 @@ impl Repository {
         let commit = repo.find_commit(id).map_err(git_err)?;
         commit_info(&shallow_commits(&repo)?, &commit)
     }
+}
+
+/// The commits reachable from `start`, newest commit time first, reading only the parents and the
+/// time of each. A time that cannot be read is 0, as in Git.
+fn walk_damaged(
+    repo: &gix::Repository,
+    shallow: &HashSet<ObjectId>,
+    start: ObjectId,
+    skip: usize,
+    limit: usize,
+) -> Result<Vec<ObjectId>> {
+    let time = |id: ObjectId| -> Result<i64> {
+        let commit = repo.find_commit(id).map_err(git_err)?;
+        Ok(commit.time().map_or(0, |time| time.seconds))
+    };
+    let mut queue = BinaryHeap::from([(time(start)?, start)]);
+    let mut seen = HashSet::from([start]);
+    let mut ids = Vec::new();
+    while ids.len() < skip.saturating_add(limit)
+        && let Some((_, id)) = queue.pop()
+    {
+        ids.push(id);
+        let commit = repo.find_commit(id).map_err(git_err)?;
+        for parent in parents(shallow, &commit) {
+            if seen.insert(parent) {
+                queue.push((time(parent)?, parent));
+            }
+        }
+    }
+    ids.drain(..skip.min(ids.len()));
+    Ok(ids)
 }

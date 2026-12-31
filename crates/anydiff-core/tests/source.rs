@@ -361,6 +361,26 @@ fn a_repository_with_sha256_ids() {
             "{right:?}"
         );
     }
+    // A short id finds a loose object, also with what follows it.
+    let first = at(Some("HEAD~1")).commit_id().unwrap().to_string();
+    let head = at(Some("HEAD")).commit_id().unwrap().to_string();
+    for rev in [&first[..10], &format!("{}~1", &head[..10])] {
+        assert_eq!(at(Some(rev)).commit_id().unwrap().to_string(), first);
+    }
+    let missing = Locator::at_rev(&root, "0123456789");
+    assert!(Source::open(&missing).is_err());
+    // A commit with SHA-1 ids against the index
+    let old = repo.path().join("old");
+    repo.write("old/a.txt", "two\n").write("old/b.txt", "b\n");
+    repo.git(&["add", "old"]);
+    repo.git(&["commit", "-q", "-m", "old"]);
+    let old = Source::open(&Locator::at_rev(&old, "HEAD")).unwrap();
+    let result = anydiff_core::compare::compare(&old, &at(Some("index")), &options).unwrap();
+    let statuses: Vec<_> = result.pairs.iter().map(|pair| pair.status).collect();
+    assert_eq!(
+        statuses,
+        [anydiff_core::Status::Equal, anydiff_core::Status::Moved]
+    );
     // A folder outside, with the same content under other names
     repo.write("plain/a.txt", "two\n")
         .write("plain/d.txt", "b\n");
@@ -394,4 +414,52 @@ fn a_link_in_the_place_of_a_tracked_folder_is_a_link() {
             ["dir", "moved/a.txt"]
         );
     }
+}
+
+#[test]
+fn tracked_files_of_a_nested_repository_are_listed_when_ignored() {
+    let repo = TestRepo::new();
+    repo.write("top.txt", "t\n");
+    repo.commit("first");
+    repo.git(&["init", "-q", "mod"]);
+    repo.write("mod/.gitignore", "*.log\n")
+        .write("mod/sub/k.log", "tracked\n")
+        .write("mod/other.log", "not tracked\n");
+    repo.git(&["-C", "mod", "add", "-f", ".gitignore", "sub/k.log"]);
+    assert_eq!(
+        paths(&open(&repo, "", None).unwrap()),
+        ["mod/.gitignore", "mod/sub/k.log", "top.txt"]
+    );
+}
+
+#[test]
+fn a_path_through_a_link_is_in_the_repository_of_the_link() {
+    let repo = TestRepo::new();
+    repo.write("dir/a.txt", "first\n");
+    repo.commit("first");
+    std::fs::rename(repo.path().join("dir"), repo.path().join("moved")).unwrap();
+    repo.git(&["init", "-q", "../other"]);
+    repo.write("../other/a.txt", "other\n");
+    let other = repo.path().join("../other");
+    repo.git(&["-C", "../other", "add", "."]);
+    let user = ["-c", "user.name=t", "-c", "user.email=t@t.invalid"];
+    let commit = ["commit", "-q", "-m", "other"];
+    repo.git(&[&["-C", "../other"][..], &user, &commit].concat());
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&other, repo.path().join("dir"));
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(&other, repo.path().join("dir"));
+    // Windows makes links only in developer mode or for an administrator.
+    if made.is_ok() {
+        assert_eq!(read(&repo, "dir/a.txt", Some("HEAD")), "first\n");
+    }
+}
+
+#[test]
+fn a_folder_that_became_a_submodule_is_found_in_an_old_commit() {
+    let repo = TestRepo::new();
+    repo.write("v/m/a.txt", "a\n");
+    let first = repo.commit("first");
+    repo.git(&["init", "-q", "v/m"]);
+    assert_eq!(read(&repo, "v/m/a.txt", Some(first.trim())), "a\n");
 }
