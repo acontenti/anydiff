@@ -134,6 +134,7 @@ pub fn paint_whitespace(
     color: Color32,
 ) {
     let breaks: Vec<usize> = wrap.map_or_else(Vec::new, |cols| row_breaks(line, cols).collect());
+    let (clip, top) = (painter.clip_rect(), pos_of(0).y);
     let mut cells = cells(line).peekable();
     for (byte, c) in line.char_indices() {
         let first = cells.next().expect("a cell for each character");
@@ -147,6 +148,13 @@ pub fn paint_whitespace(
             continue;
         }
         let rows_before = breaks.partition_point(|&start| start <= first.index);
+        let row_top = top + rows_before as f32 * height;
+        if row_top > clip.bottom() {
+            break;
+        }
+        if row_top + height < clip.top() {
+            continue;
+        }
         let in_row = breaks
             .get(rows_before)
             .map_or(count, |&start| count.min(start - first.index));
@@ -305,6 +313,18 @@ pub fn expanded_index(line: &str, byte: usize) -> usize {
     cells(line).take_while(|cell| cell.byte < byte).count()
 }
 
+/// `expanded_index` of each byte of a line, and of its end.
+pub fn expanded_indexes(line: &str) -> Vec<u32> {
+    let mut indexes = vec![0; line.len() + 1];
+    for cell in cells(line) {
+        indexes[cell.byte + 1] += 1;
+    }
+    for i in 1..indexes.len() {
+        indexes[i] += indexes[i - 1];
+    }
+    indexes
+}
+
 /// Byte offset of a character index in the tab-expanded line.
 /// An index inside the spaces of a tab goes to the nearer side of the tab.
 pub fn byte_at_expanded(line: &str, index: usize) -> usize {
@@ -406,6 +426,10 @@ mod tests {
         assert_eq!(expanded_index(line, 2), 4);
         assert_eq!(expanded_index(line, 4), 5);
         assert_eq!(expanded_index(line, 5), 8);
+        let all: Vec<u32> = (0..=line.len())
+            .map(|byte| expanded_index(line, byte) as u32)
+            .collect();
+        assert_eq!(super::expanded_indexes(line), all);
         assert_eq!(byte_at_expanded(line, 4), 2);
         assert_eq!(byte_at_expanded(line, 2), 1);
         assert_eq!(byte_at_expanded(line, 3), 2);

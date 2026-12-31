@@ -452,15 +452,32 @@ impl Session {
         self
     }
 
+    /// The options for the next time. Those of the command line are for its comparison, except the
+    /// ones that the user changed.
+    fn saved_options(&self) -> DiffOptions {
+        fn choose<T: PartialEq>(now: T, given: T, saved: T) -> T {
+            if now == given { saved } else { now }
+        }
+        let (now, Some([given, saved])) = (self.options, self.given_options) else {
+            return self.options;
+        };
+        DiffOptions {
+            whitespace: choose(now.whitespace, given.whitespace, saved.whitespace),
+            ignore_line_endings: choose(
+                now.ignore_line_endings,
+                given.ignore_line_endings,
+                saved.ignore_line_endings,
+            ),
+            ignore_case: choose(now.ignore_case, given.ignore_case, saved.ignore_case),
+            ignore_lines: choose(now.ignore_lines, given.ignore_lines, saved.ignore_lines),
+        }
+    }
+
     /// The preferences as they are now.
     pub fn settings(&self) -> Settings {
         Settings {
             theme: self.theme,
-            // The options of the command line are for its comparison, until the user changes them.
-            options: match self.given_options {
-                Some([given, saved]) if given == self.options => saved,
-                _ => self.options,
-            },
+            options: self.saved_options(),
             mode: self.mode,
             collapse: self.collapse,
             display: self.display,

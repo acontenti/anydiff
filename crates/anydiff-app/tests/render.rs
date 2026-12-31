@@ -1139,11 +1139,11 @@ fn options_of_the_command_line_are_not_saved() {
     wait_until_loaded(&mut harness);
     assert_eq!(harness.state_mut().file_view().unwrap().options(), given);
     assert_eq!(harness.state().settings().options, DiffOptions::default());
-    // Another choice in the toolbar is saved.
+    // Another choice in the toolbar is saved, without the option of the command line.
     harness.get_by_label("Aa").click();
     harness.run();
     let saved = harness.state().settings().options;
-    assert!(saved.ignore_case && saved.whitespace == Whitespace::Ignore);
+    assert!(saved.ignore_case && saved.whitespace == Whitespace::default());
 }
 
 #[test]
@@ -3952,4 +3952,140 @@ fn a_new_tab_does_not_offer_a_merge_without_its_output() {
     press(&mut harness, egui::Modifiers::COMMAND, egui::Key::T);
     let start = harness.state_mut().start_screen().unwrap();
     assert_eq!([&start.left, &start.base, &start.right], ["", "", ""]);
+}
+
+#[test]
+fn the_cursor_at_the_end_of_a_wide_line_is_in_view() {
+    let wide = format!("{}\n", "\u{6f22}".repeat(300));
+    let long = format!("{}\n", "abcde".repeat(150));
+    for text in [&wide, &long] {
+        let repo = anydiff_testutil::TestRepo::new();
+        repo.write("a", text).write("b", text);
+        let path = |name: &str| repo.path().join(name).display().to_string();
+        let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+        // The fonts of a test do not have the wide character. The box in its place is narrow, as
+        // the glyphs of some system fonts.
+        harness
+            .ctx
+            .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+        open_from_start(&mut harness, &path("a"), &path("b"));
+        let view = harness.state_mut().file_view().unwrap();
+        let mut display = view.display();
+        display.wrap = false;
+        view.set_display(display);
+        harness.run();
+        click(&mut harness, egui::pos2(700.0, 122.0));
+        press(&mut harness, egui::Modifiers::NONE, egui::Key::End);
+        assert!(
+            harness.output().platform_output.ime.is_some(),
+            "the cursor is not on the screen"
+        );
+    }
+}
+
+#[test]
+fn a_file_with_shorter_lines_is_in_view() {
+    let repo = anydiff_testutil::TestRepo::new();
+    let long = format!("{}\n", "abcde".repeat(150));
+    repo.write("a", &long).write("b", &long);
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    open_from_start(&mut harness, &path("a"), &path("b"));
+    let view = harness.state_mut().file_view().unwrap();
+    let mut display = view.display();
+    display.wrap = false;
+    view.set_display(display);
+    harness.run();
+    click(&mut harness, egui::pos2(700.0, 122.0));
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::End);
+    repo.write("a", "short\n").write("b", "short\n");
+    let start = Instant::now();
+    while harness
+        .state_mut()
+        .file_view()
+        .unwrap()
+        .text(anydiff_app::Side::Right)
+        != "short\n"
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "not loaded again"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        harness.step();
+    }
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::End);
+    assert!(harness.output().platform_output.ime.is_some());
+    save(&mut harness, "shorter_lines");
+}
+
+#[test]
+fn esc_closes_the_bars_from_anywhere() {
+    use egui::{Key, Modifiers};
+    let text = "one\ntwo\n";
+    let app = App::from_loaded(Loaded::Files(input("a.txt", text), input("b.txt", text)));
+    let mut harness = start_harness(app, [900.0, 400.0]);
+    press(&mut harness, Modifiers::COMMAND, Key::F);
+    type_text(&mut harness, "two");
+    harness.get_by_label("Next").click();
+    harness.run();
+    click(&mut harness, egui::pos2(700.0, 160.0));
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert!(harness.query_by_label("Match case").is_none());
+    press(&mut harness, Modifiers::COMMAND, Key::G);
+    type_text(&mut harness, "zz");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert!(harness.query_by_label("Go").is_some());
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert!(harness.query_by_label("Go").is_none());
+}
+
+#[test]
+fn the_first_change_after_the_unified_view() {
+    let left: String = (1..=400).map(|i| format!("line {i}\n")).collect();
+    let mut right = left.clone();
+    for line in [5, 200, 390] {
+        right = right.replace(&format!("line {line}\n"), "changed\n");
+    }
+    let app = App::from_loaded(Loaded::Files(input("a", &left), input("b", &right)));
+    let mut harness = start_harness(app, [1000.0, 420.0]);
+    let state = harness.state_mut();
+    state.set_view_mode(anydiff_app::ViewMode::Unified);
+    state.file_view().unwrap().set_collapse(false);
+    harness.run();
+    while harness.state_mut().file_view().unwrap().unified_top() < 100.0 {
+        harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 250.0)));
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -3.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        harness.run();
+    }
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::F7);
+    let top = harness.state_mut().file_view().unwrap().unified_top();
+    assert!((180.0..205.0).contains(&top), "{top}");
+}
+
+#[test]
+fn a_long_line_with_many_changed_words_is_drawn_fast() {
+    let line = "var a=1,b=\"x\";".repeat(2000) + "\n";
+    let time = |right: &str| {
+        let app = App::from_loaded(Loaded::Files(input("a", &line), input("b", right)));
+        let mut harness = start_harness(app, [1000.0, 420.0]);
+        for _ in 0..4 {
+            harness.step();
+        }
+        let start = Instant::now();
+        harness.step();
+        start.elapsed()
+    };
+    let (one, many) = (
+        time(&line.replacen("b=", "c=", 1)),
+        time(&line.replace("b=", "c=")),
+    );
+    println!("one change {one:?}, many changes {many:?}");
+    assert!(many < one * 5 + Duration::from_millis(100));
 }

@@ -269,12 +269,8 @@ impl FolderView {
         let selected = old
             .selected
             .and_then(|s| old.rows.get(s))
-            .map(|row| old.row_label(row));
-        self.selected = selected.and_then(|label| {
-            self.rows
-                .iter()
-                .position(|row| self.row_label(row) == label)
-        });
+            .map(|row| old.row_place(row));
+        self.selected = selected.and_then(|place| self.find_row(&place));
     }
 
     /// The pairs that the filters show, in the order of the tree, also those under collapsed folders.
@@ -461,15 +457,11 @@ impl FolderView {
         let selected = self
             .selected
             .and_then(|s| self.rows.get(s))
-            .map(|row| self.row_label(row));
+            .map(|row| self.row_place(row));
         let mut rows = Vec::new();
         self.push_rows(&self.root, "", 0, &mut rows);
         self.rows = rows;
-        self.selected = selected.and_then(|label| {
-            self.rows
-                .iter()
-                .position(|row| self.row_label(row) == label)
-        });
+        self.selected = selected.and_then(|place| self.find_row(&place));
     }
 
     fn push_rows(
@@ -841,6 +833,25 @@ impl FolderView {
     }
 
     /// Text of a row for screen readers and tests.
+    /// The row of a place. If a side of the pair is new or gone, the row with the same label.
+    fn find_row(&self, place: &(String, [Option<String>; 2])) -> Option<usize> {
+        let find = |matches: &dyn Fn(&Row) -> bool| self.rows.iter().position(matches);
+        find(&|row| self.row_place(row) == *place)
+            .or_else(|| find(&|row| self.row_label(row) == place.0))
+    }
+
+    /// The label of a row and the paths of its files, which two rows with one label differ in.
+    fn row_place(&self, row: &Row) -> (String, [Option<String>; 2]) {
+        let paths = match row {
+            Row::Pair { index, .. } => {
+                let pair = &self.comparison.pairs[*index];
+                [&pair.left, &pair.right].map(|entry| entry.as_ref().map(|e| e.path.clone()))
+            }
+            _ => [None, None],
+        };
+        (self.row_label(row), paths)
+    }
+
     fn row_label(&self, row: &Row) -> String {
         match row {
             Row::Folder { path, .. } => format!("{path}/"),

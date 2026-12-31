@@ -329,6 +329,9 @@ impl Editor {
         if range.is_empty() && inserted.is_empty() {
             return;
         }
+        if let Some(line_break) = main_line_break(text) {
+            self.line_break = line_break;
+        }
         let head = self.selection.head;
         let head = if head <= range.start {
             head
@@ -433,16 +436,6 @@ impl Editor {
     /// The line of the cursor and its column with tabs expanded, both counted from 0.
     pub fn cursor_place(&self) -> (usize, usize) {
         self.place(self.selection.head)
-    }
-
-    /// Columns of the screen before the cursor in its line. A wide character takes two.
-    pub fn cursor_columns(&self) -> usize {
-        let head = self.selection.head;
-        if self.lines.is_empty() || self.after_last_line(head) {
-            return 0;
-        }
-        let (line, col) = self.line_col(head);
-        crate::text::line_columns(&self.line(line)[..col])
     }
 
     fn place(&self, pos: usize) -> (usize, usize) {
@@ -954,9 +947,12 @@ impl Editor {
                 // The place after the last character of a row is the start of the next row, so
                 // the cursor goes before that character. The last row has a place at its end.
                 let last_row = rows_of(self, line) as usize - 1;
-                if row < last_row
-                    && crate::text::row_of(text, crate::text::expanded_index(text, col), wrap) > row
-                {
+                let row_of_col =
+                    crate::text::row_of(text, crate::text::expanded_index(text, col), wrap);
+                if row_of_col < row {
+                    // A tab that starts in the row before: the cursor goes after it.
+                    col += text[col..].chars().next().map_or(0, char::len_utf8);
+                } else if row < last_row && row_of_col > row {
                     col = crate::text::cells(text)
                         .nth(end.saturating_sub(1))
                         .map_or(col, |cell| cell.byte);
@@ -1616,5 +1612,24 @@ mod tests {
         e.insert("x");
         assert_eq!(e.text(), "x");
         assert_eq!(e.line_col(1), (0, 1));
+    }
+    #[test]
+    fn the_cursor_passes_a_tab_that_two_rows_have() {
+        let text = format!("{}\t{}", "x".repeat(18), "y".repeat(60));
+        let mut e = editor(&text, 0);
+        let mut seen = vec![0];
+        for _ in 0..4 {
+            e.move_rows(1, 20, false);
+            assert!(e.selection.head > *seen.last().unwrap(), "{seen:?}");
+            seen.push(e.selection.head);
+        }
+    }
+
+    #[test]
+    fn a_text_from_disk_gives_its_line_breaks() {
+        let mut e = editor("a\nb\n", 0);
+        e.change_to("a\r\nb\r\nc\r\n");
+        e.newline();
+        assert_eq!(e.text(), "\r\na\r\nb\r\nc\r\n");
     }
 }

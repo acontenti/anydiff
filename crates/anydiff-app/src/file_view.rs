@@ -588,7 +588,11 @@ impl FileView {
             |input: &FileInput| matches!(input.content, Some(anydiff_core::Content::Binary(_)));
         let binary = (is_binary(&left) || is_binary(&right))
             .then(|| BinaryView::new(raw(&left), raw(&right)));
-        let panes = vec![Pane::new(left, right_format), Pane::new(right, left_format)];
+        let mut panes = vec![Pane::new(left, right_format), Pane::new(right, left_format)];
+        // A side without line breaks gets the most common one of the other side.
+        let [left_break, right_break] = [0, 1].map(|side: usize| panes[side].editor.line_break());
+        panes[0].editor.set_line_break(right_break);
+        panes[1].editor.set_line_break(left_break);
         let active = usize::from(panes[1].writable() || !panes[0].writable());
         let mut view = FileView::with_panes(panes, active);
         view.binary = binary;
@@ -1439,11 +1443,6 @@ impl FileView {
         self.panes[self.pane_of(side)].editor.text()
     }
 
-    /// True while the find bar or a dialog is open, which use the Escape key.
-    pub fn uses_escape(&self) -> bool {
-        self.find.is_some() || self.go_to.is_some() || self.dialog.is_some()
-    }
-
     /// The selected text of a side.
     pub fn selected_text(&self, side: Side) -> &str {
         self.panes[self.pane_of(side)].editor.selected_text()
@@ -1950,6 +1949,7 @@ impl FileView {
                 );
             });
         });
+        let escape = self.dialog.is_none() && closes_a_bar(ui.ctx());
         if let Some(find) = &mut self.find {
             let mut close = false;
             let mut search = None;
@@ -1968,10 +1968,7 @@ impl FileView {
                     search = Some(!back);
                     find.focus = true;
                 }
-                // egui takes the focus from the field at Esc, before this.
-                if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                    close = true;
-                }
+                close |= escape;
                 ui.checkbox(&mut find.match_case, "Match case");
                 if ui.button("Previous").on_hover_text("Shift+Enter").clicked() {
                     search = Some(false);
@@ -2132,7 +2129,6 @@ impl FileView {
         }
     }
 
-    /// Opens the find bar with the selected text, or closes it.
     /// Opens the bar of Ctrl+G.
     pub fn open_go_to(&mut self) {
         self.go_to = Some(GoToBar {
@@ -2142,6 +2138,7 @@ impl FileView {
     }
 
     fn go_to_bar(&mut self, ui: &mut Ui) {
+        let escape = self.dialog.is_none() && closes_a_bar(ui.ctx());
         let Some(bar) = &mut self.go_to else {
             return;
         };
@@ -2164,7 +2161,7 @@ impl FileView {
                 bar.focus = false;
             }
             go = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            close = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+            close = escape;
             go |= ui.button("Go").clicked();
             close |= ui.button("Close").clicked();
         });
@@ -2210,6 +2207,7 @@ impl FileView {
         editor.line_of(editor.selection.head)
     }
 
+    /// Opens the find bar with the selected text, or closes it.
     fn toggle_find(&mut self) {
         if self.find.is_some() {
             self.find = None;
@@ -2334,7 +2332,20 @@ impl FileView {
         }
         let pane = self.nav_pane();
         let (blocks, side) = (&self.links[0].blocks, [Side::Left, Side::Right][pane]);
-        let top = self.line_at_row(pane, self.offsets[pane]).0 as u32;
+        let mut top = self.line_at_row(pane, self.offsets[pane]).0 as u32;
+        if self.mode == ViewMode::Unified && self.hunk_rows.len() == count {
+            // The start of the first change that is not above the view
+            let row_of = |row: usize| match &self.unified_starts {
+                Some(starts) => starts[row] as f32,
+                None => row as f32,
+            };
+            let below = |&&row: &&usize| row_of(row) >= self.unified_offset;
+            let next = self.hunk_rows.iter().take_while(|row| !below(row)).count();
+            top = match next < count {
+                true => blocks.start(next, side),
+                false => u32::MAX,
+            };
+        }
         let target = match (self.current, forward) {
             (Some(i), true) => (i + 1).min(count - 1),
             (Some(i), false) => i.saturating_sub(1),
@@ -2500,7 +2511,7 @@ impl FileView {
         if edited {
             self.refresh_diff(ui.ctx());
         }
-        self.apply_scroll(&geometry);
+        self.apply_scroll(ui, &geometry, &font);
         let editor = &self.panes[self.active].editor;
         let head = editor.selection.head;
         if (self.cursor_seen.0, self.cursor_seen.1) != (self.active, head) {
@@ -2738,6 +2749,20 @@ impl FileView {
         ui.fonts_mut(|f| f.layout_job(job))
     }
 
+    /// Place of the cursor of a pane from the top left corner of its line.
+    fn cursor_in_line(&self, ui: &Ui, side: usize, font: &FontId) -> egui::Pos2 {
+        let editor = &self.panes[side].editor;
+        let head = editor.selection.head;
+        if editor.lines().is_empty() || editor.after_last_line(head) {
+            return egui::Pos2::ZERO;
+        }
+        let (line, col) = editor.line_col(head);
+        let galley = self.line_galley(ui, side, line, font);
+        let text = editor.line(line);
+        let index = galley_index(text, expanded_index(text, col), self.wrap_cols);
+        galley.pos_from_cursor(CCursor::new(index)).min
+    }
+
     /// Screen rect of the cursor of a pane, if it is in view.
     fn cursor_rect(
         &self,
@@ -2747,27 +2772,20 @@ impl FileView {
         font: &FontId,
     ) -> Option<Rect> {
         let editor = &self.panes[side].editor;
-        let (line, col) = editor.line_col(editor.selection.head);
-        let after_last = editor.after_last_line(editor.selection.head);
-        let line_row = if after_last {
+        let line = editor.line_col(editor.selection.head).0;
+        let line_row = if editor.after_last_line(editor.selection.head) {
             self.total_rows(side) as f32
         } else {
             self.row_of(side, line as u32)
         };
         let text_rect = geometry.texts[side];
-        let mut y = text_rect.top() + (line_row - self.offsets[side]) * geometry.line_height;
-        let x = if editor.lines().is_empty() || after_last {
-            0.0
-        } else {
-            let galley = self.line_galley(ui, side, line, font);
-            let text = editor.line(line);
-            let index = galley_index(text, expanded_index(text, col), self.wrap_cols);
-            let pos = galley.pos_from_cursor(CCursor::new(index)).min;
-            y += pos.y;
-            pos.x
-        };
+        let y = text_rect.top() + (line_row - self.offsets[side]) * geometry.line_height;
+        let in_line = self.cursor_in_line(ui, side, font);
         let rect = Rect::from_min_size(
-            pos2(text_rect.left() + x - self.horizontal, y),
+            pos2(
+                text_rect.left() + in_line.x - self.horizontal,
+                y + in_line.y,
+            ),
             vec2(2.0, geometry.line_height),
         );
         text_rect.intersects(rect).then_some(rect)
@@ -3018,12 +3036,7 @@ impl FileView {
             self.follow(side, geometry.visible);
         }
         if delta.x != 0.0 && self.wrap_cols.is_none() {
-            let narrowest = geometry
-                .texts
-                .iter()
-                .map(|t| t.width())
-                .fold(f32::INFINITY, f32::min);
-            let max = (self.content_width(geometry) - narrowest).max(0.0);
+            let max = self.max_horizontal(geometry);
             self.horizontal = (self.horizontal - delta.x).clamp(0.0, max);
         }
     }
@@ -3204,7 +3217,7 @@ impl FileView {
     }
 
     /// Scrolls to a pending change or to the cursor, and keeps the other side aligned.
-    fn apply_scroll(&mut self, geometry: &Geometry) {
+    fn apply_scroll(&mut self, ui: &Ui, geometry: &Geometry, font: &FontId) {
         let visible = geometry.visible;
         if let Some(target) = self.pending_jump.take() {
             let pane = self.nav_pane();
@@ -3228,10 +3241,8 @@ impl FileView {
             } else if line + 1.0 > self.offsets[i] + visible - 1.0 {
                 self.offsets[i] = line + 2.0 - visible;
             }
-            let editor = &self.panes[i].editor;
             let width = geometry.texts[i].width();
-            let column = editor.cursor_columns();
-            let x = column as f32 * geometry.digit_width;
+            let x = self.cursor_in_line(ui, i, font).x;
             if self.wrap_cols.is_some() {
                 self.horizontal = 0.0;
             } else if x < self.horizontal {
@@ -3248,6 +3259,14 @@ impl FileView {
         for pane in 0..self.panes.len() {
             self.offsets[pane] = clamp_offset(self.offsets[pane], self.total_rows(pane), visible);
         }
+        self.horizontal = self.horizontal.clamp(0.0, self.max_horizontal(geometry));
+    }
+
+    /// How far the texts can move to the left.
+    fn max_horizontal(&self, geometry: &Geometry) -> f32 {
+        let widths = geometry.texts.iter().map(|text| text.width());
+        let narrowest = widths.fold(f32::INFINITY, f32::min);
+        (self.content_width(geometry) - narrowest).max(0.0)
     }
 
     /// After pane `master` scrolled: the other panes follow it if the sides scroll together,
@@ -3410,39 +3429,33 @@ impl FileView {
             );
             let galley = text_painter.layout_job(job);
             let origin = pos2(text_rect.left() - self.horizontal, y);
-            // Rects of the bytes `start..end` of the line, one for each row they are on.
-            let spans = |start: usize, end: usize| {
-                span_rects(
+            let spans = std::cell::LazyCell::new(|| {
+                LineSpans::new(
                     &galley,
                     text,
                     origin,
-                    expanded_index(text, start),
-                    expanded_index(text, end),
                     wrap,
                     line_height,
+                    text_painter.clip_rect(),
                 )
-            };
+            });
             let range = editor.lines()[line].clone();
-            for word in words {
-                let (start, end) = (word.start as usize, (word.end as usize).min(text.len()));
-                if start < end && text.is_char_boundary(start) && text.is_char_boundary(end) {
-                    for r in spans(start, end) {
-                        text_painter.rect_filled(r, 0.0, word_color);
-                    }
-                }
+            if !words.is_empty() {
+                spans.fill_words(&text_painter, text, words, word_color);
             }
             if let Some(regex) = regex {
                 for m in regex.find_iter(text) {
-                    for r in spans(m.start(), m.end()) {
-                        text_painter.rect_filled(r, 2.0, match_color);
+                    if spans.is_below(m.start()) {
+                        break;
                     }
+                    spans.fill(&text_painter, m.start(), m.end(), 2.0, match_color);
                 }
             }
             if selection.start <= range.end && selection.end > range.start && !selection.is_empty()
             {
                 let start = selection.start.max(range.start) - range.start;
                 let end = selection.end.min(range.end) - range.start;
-                let mut rects = spans(start, end);
+                let mut rects = spans.rects(start, end);
                 if rects.is_empty() {
                     let index = galley_index(text, expanded_index(text, start), wrap);
                     let pos = origin + galley.pos_from_cursor(CCursor::new(index)).min.to_vec2();
@@ -4224,14 +4237,14 @@ impl FileView {
             let galley = text_painter.layout_job(job);
             let origin = pos2(text_rect.left() - self.horizontal, y);
             // The changed words have a background behind the text, as side by side.
-            for word in words {
-                let (start, end) = (word.start as usize, (word.end as usize).min(text.len()));
-                if start < end && text.is_char_boundary(start) && text.is_char_boundary(end) {
-                    let (start, end) = (expanded_index(text, start), expanded_index(text, end));
-                    for r in span_rects(&galley, text, origin, start, end, wrap, line_height) {
-                        text_painter.rect_filled(r, 0.0, word_color);
-                    }
-                }
+            if !words.is_empty() {
+                let clip = text_painter.clip_rect();
+                LineSpans::new(&galley, text, origin, wrap, line_height, clip).fill_words(
+                    &text_painter,
+                    text,
+                    words,
+                    word_color,
+                );
             }
             if self.display.whitespace {
                 crate::text::paint_whitespace(
@@ -4374,40 +4387,114 @@ fn row_starts(counts: &[u32]) -> Vec<u32> {
     starts
 }
 
-/// Rects of the characters `start..end` of a tab-expanded `line` laid out by `line_job` with
-/// `wrap`, one for each row that they are on. `origin` is the top left corner of the line.
-fn span_rects(
-    galley: &Galley,
-    line: &str,
+/// True if Esc was pressed and no dialog or menu takes it.
+fn closes_a_bar(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.key_pressed(Key::Escape))
+        && !crate::app::dialog_is_open(ctx)
+        && !egui::Popup::is_any_open(ctx)
+}
+
+/// Finds the rects of parts of a drawn line. The line is read once for all of them.
+struct LineSpans<'a> {
+    galley: &'a Galley,
     origin: egui::Pos2,
-    start: usize,
-    end: usize,
-    wrap: Option<usize>,
     height: f32,
-) -> Vec<Rect> {
-    let breaks: Vec<usize> = wrap.map_or_else(Vec::new, |cols| {
-        crate::text::row_breaks(line, cols).collect()
-    });
-    // Index in the laid out text: a line break comes before each row after the first.
-    let laid_out = |index: usize| index + breaks.partition_point(|&start| start <= index);
-    let mut rects = Vec::new();
-    let mut from = start;
-    while from < end {
-        let next_row = breaks.iter().copied().find(|&start| start > from);
-        let to = next_row.map_or(end, |start| end.min(start));
-        let left = galley.pos_from_cursor(CCursor::new(laid_out(from))).min;
-        // After the last character of a row comes its line break, or the end of the text.
-        let right = galley
-            .pos_from_cursor(CCursor::new(laid_out(to - 1) + 1))
-            .min
-            .x;
-        rects.push(Rect::from_min_max(
-            origin + left.to_vec2(),
-            pos2(origin.x + right, origin.y + left.y + height),
-        ));
-        from = to;
+    clip: Rect,
+    /// Expanded index of each byte of the line, and of its end.
+    indexes: Vec<u32>,
+    /// Expanded index of the start of each row after the first.
+    breaks: Vec<usize>,
+    /// Expanded indexes of the rows on the screen.
+    shown: Range<usize>,
+}
+
+impl<'a> LineSpans<'a> {
+    fn new(
+        galley: &'a Galley,
+        line: &str,
+        origin: egui::Pos2,
+        wrap: Option<usize>,
+        height: f32,
+        clip: Rect,
+    ) -> LineSpans<'a> {
+        let breaks: Vec<usize> = wrap.map_or_else(Vec::new, |cols| {
+            crate::text::row_breaks(line, cols).collect()
+        });
+        let row_at = |y: f32| ((y - origin.y) / height).floor().max(0.0) as usize;
+        let start = match row_at(clip.top()) {
+            0 => 0,
+            row => breaks.get(row - 1).copied().unwrap_or(usize::MAX),
+        };
+        // One row more, so that the end of a cut part is not on the screen.
+        let end = breaks.get(row_at(clip.bottom()) + 1).copied();
+        LineSpans {
+            galley,
+            origin,
+            height,
+            clip,
+            indexes: crate::text::expanded_indexes(line),
+            breaks,
+            shown: start..end.unwrap_or(usize::MAX),
+        }
     }
-    rects
+
+    /// True if a part that starts at this byte, and the parts after it, are below the screen.
+    fn is_below(&self, byte: usize) -> bool {
+        self.indexes[byte] as usize >= self.shown.end
+    }
+
+    /// Rects of the bytes `start..end` of the line, one for each row on the screen that they are on.
+    fn rects(&self, start: usize, end: usize) -> Vec<Rect> {
+        // Index in the laid out text: a line break comes before each row after the first.
+        let laid_out = |index: usize| index + self.breaks.partition_point(|&start| start <= index);
+        let x_of = |index: usize| self.galley.pos_from_cursor(CCursor::new(index)).min;
+        let mut rects = Vec::new();
+        let mut from = (self.indexes[start] as usize).max(self.shown.start);
+        let end = (self.indexes[end] as usize).min(self.shown.end);
+        while from < end {
+            let next_row = self.breaks.partition_point(|&start| start <= from);
+            let to = self
+                .breaks
+                .get(next_row)
+                .map_or(end, |&start| end.min(start));
+            let left = x_of(laid_out(from));
+            // After the last character of a row comes its line break, or the end of the text.
+            let right = x_of(laid_out(to - 1) + 1).x;
+            rects.push(Rect::from_min_max(
+                self.origin + left.to_vec2(),
+                pos2(self.origin.x + right, self.origin.y + left.y + self.height),
+            ));
+            from = to;
+        }
+        rects
+    }
+
+    fn fill(&self, painter: &egui::Painter, start: usize, end: usize, radius: f32, color: Color32) {
+        for rect in self.rects(start, end) {
+            if rect.intersects(self.clip) {
+                painter.rect_filled(rect, radius, color);
+            }
+        }
+    }
+
+    /// Fills the changed words of the line.
+    fn fill_words(
+        &self,
+        painter: &egui::Painter,
+        line: &str,
+        words: &[Range<u32>],
+        color: Color32,
+    ) {
+        for word in words {
+            let (start, end) = (word.start as usize, (word.end as usize).min(line.len()));
+            if start < end && line.is_char_boundary(start) && line.is_char_boundary(end) {
+                if self.is_below(start) {
+                    break;
+                }
+                self.fill(painter, start, end, 0.0, color);
+            }
+        }
+    }
 }
 
 fn snap_line(y: f32, width: f32, pixels_per_point: f32) -> f32 {
