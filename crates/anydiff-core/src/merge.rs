@@ -38,6 +38,8 @@ pub struct Merge {
     pub text: String,
     /// Byte range of each chunk in `text`.
     pub ranges: Vec<Range<usize>>,
+    /// The base with the line breaks that the sides gave to its lines, where they do not count.
+    pub base: String,
     /// The line break of every line of the result, if the texts have different ones that do not
     /// count: that of the side that changed the line breaks of the base.
     pub line_break: Option<&'static str>,
@@ -52,6 +54,15 @@ fn with_line_break(out: &mut String, line: &str, line_break: Option<&str>) {
         }
         _ => out.push_str(line),
     }
+}
+
+/// The line break of a line that is the same on the three sides: that of the side that changed it.
+fn changed_line_break<'a>(left: &'a str, base: &str, right: &'a str) -> Option<&'a str> {
+    let base = split_line_break(base).1;
+    [left, right]
+        .into_iter()
+        .map(|line| split_line_break(line).1)
+        .find(|line_break| !line_break.is_empty() && *line_break != base)
 }
 
 /// The line break of the result, for `Merge::line_break`.
@@ -125,9 +136,13 @@ impl Merge {
             }
             let mut left = &left_lines[chunk.left.start as usize..chunk.left.end as usize];
             let mut right = &right_lines[chunk.right.start as usize..chunk.right.end as usize];
-            let same = |(a, b): &(&&str, &&str)| match self.line_break {
-                Some(_) => split_line_break(a).0 == split_line_break(b).0,
-                None => a == b,
+            let same = |(a, b): &(&&str, &&str)| {
+                let ((a, a_break), (b, b_break)) = (split_line_break(a), split_line_break(b));
+                let same_break = match self.line_break {
+                    Some(_) => a_break.is_empty() == b_break.is_empty(),
+                    None => a_break == b_break,
+                };
+                a == b && same_break
             };
             let before = left.iter().zip(right).take_while(same).count();
             push_lines(&mut out, &left[..before]);
@@ -250,6 +265,25 @@ pub fn merge(left: &str, base: &str, right: &str, options: &DiffOptions) -> Merg
     }
 
     let line_break = merged_line_break(left, base, right, options);
+    let mut new_base = String::with_capacity(base.len());
+    for chunk in &chunks {
+        for (i, line) in base_lines[chunk.base.start as usize..chunk.base.end as usize]
+            .iter()
+            .enumerate()
+        {
+            let of_line = if line_break.is_none() && chunk.kind == ChunkKind::Equal {
+                let (l, r) = (
+                    chunk.left.start as usize + i,
+                    chunk.right.start as usize + i,
+                );
+                changed_line_break(left_lines[l], line, right_lines[r])
+            } else {
+                line_break
+            };
+            with_line_break(&mut new_base, line, of_line);
+        }
+    }
+    let base_lines = split_lines(&new_base);
     let mut text = String::with_capacity(base.len().max(left.len()).max(right.len()));
     let mut ranges = Vec::with_capacity(chunks.len());
     for chunk in &chunks {
@@ -268,6 +302,7 @@ pub fn merge(left: &str, base: &str, right: &str, options: &DiffOptions) -> Merg
         chunks,
         text,
         ranges,
+        base: new_base,
         line_break,
     }
 }
@@ -301,6 +336,32 @@ mod tests {
             merge.text_with_markers(&crlf("L\n"), "a\n", "R\n", ["l", "r"]),
             crlf("<<<<<<< l\nL\n=======\nR\n>>>>>>> r\n")
         );
+    }
+
+    #[test]
+    fn mixed_line_breaks_follow_each_line() {
+        let crlf = |text: &str| text.replace('\n', "\r\n");
+        // One line of the left kept LF.
+        let m = merged("A\r\nb\nc\r\nd\r\n", "a\nb\nc\nd\n", "a\r\nb\r\nc\r\nD\r\n");
+        assert_eq!(m.text, "A\r\nb\r\nc\r\nD\r\n");
+        // The left made a mixed base the same everywhere.
+        let base = "a\r\nb\nc\r\nd\r\n";
+        let m = merged(&crlf("a\nb\nc\nd\n"), base, "a\r\nb\nc\r\nD\r\n");
+        assert_eq!(m.text, crlf("a\nb\nc\nD\n"));
+        assert_eq!(m.base, crlf("a\nb\nc\nd\n"));
+        // Nobody changed them.
+        assert_eq!(merged(base, base, base).text, base);
+    }
+
+    #[test]
+    fn a_missing_final_line_break_stays_in_the_conflict() {
+        for line_break in ["\n", "\r\n"] {
+            let right = format!("X{line_break}z");
+            let m = merged("A\nz\n", "a\nz\n", &right);
+            let text = m.text_with_markers("A\nz\n", "a\nz\n", &right, ["l", "r"]);
+            let expected = "<<<<<<< l\nA\nz\n=======\nX\nz\n>>>>>>> r\n";
+            assert_eq!(text, expected.replace('\n', line_break));
+        }
     }
 
     fn kinds(merge: &Merge) -> Vec<ChunkKind> {

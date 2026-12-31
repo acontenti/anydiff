@@ -617,13 +617,7 @@ impl FileView {
             )
         });
         let (base, format) = match &result.content {
-            Some(anydiff_core::Content::Text { text, format, .. }) => {
-                let text = match merge.line_break {
-                    Some(line_break) => convert_line_breaks(text, line_break),
-                    None => text.to_string(),
-                };
-                (text, Some(*format))
-            }
+            Some(anydiff_core::Content::Text { format, .. }) => (merge.base.clone(), Some(*format)),
             _ => (String::new(), None),
         };
         result.content = Some(anydiff_core::Content::Text {
