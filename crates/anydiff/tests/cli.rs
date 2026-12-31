@@ -552,4 +552,29 @@ fn files_with_other_undecoded_bytes_differ() {
         anydiff(&repo, &["--print", "a", "c"]).status.code(),
         Some(0)
     );
+    // With a difference that does not count
+    for (name, byte) in [("d", 0xe8), ("e", 0xe9)] {
+        let bytes = [&bom[..], b"Caff", &[byte], b"\r\n"].concat();
+        fs::write(repo.path().join(name), bytes).unwrap();
+    }
+    for (right, code) in [("d", 0), ("e", 1)] {
+        let output = anydiff(&repo, &["--print", "-i", "a", right]);
+        assert_eq!(output.status.code(), Some(code), "{right}");
+    }
+}
+
+#[test]
+fn line_endings_that_count_are_named() {
+    let repo = TestRepo::new();
+    repo.write("a", "a\rb\r").write("b", "a\nb\n");
+    let output = anydiff(&repo, &["--print", "--strict-eol", "a", "b"]);
+    assert_eq!(output.status.code(), Some(1));
+    let notes = String::from_utf8(output.stderr).unwrap();
+    assert!(notes.contains("line endings differ (CR and LF)"), "{notes}");
+    // The largest number of lines around a change
+    let output = anydiff(
+        &repo,
+        &["--print", "--strict-eol", "-U", "4294967295", "a", "b"],
+    );
+    assert_eq!(output.status.code(), Some(1));
 }

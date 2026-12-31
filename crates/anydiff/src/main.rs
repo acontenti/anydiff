@@ -378,6 +378,12 @@ fn open(text: &str) -> Result<Source> {
 /// Prints the history of a locator.
 fn history(cli: &Cli, path: &str) -> Result<()> {
     let source = open(path)?;
+    let label = source.locator().to_string();
+    // The history of a path on disk is that at HEAD. A link is a file of another repository on disk.
+    let source = match source.disk_path() {
+        Some(_) => Source::open(&Locator::at_rev(&source.locator().path, "HEAD"))?,
+        None => source,
+    };
     let options = HistoryOptions {
         max_entries: cli.max_count,
         follow: !cli.no_follow,
@@ -385,11 +391,7 @@ fn history(cli: &Cli, path: &str) -> Result<()> {
     };
     let entries = anydiff_core::history::history(&source, &options)?;
     if cli.json {
-        print_history::print_json(
-            &entries,
-            &source.locator().to_string(),
-            source.repository_root().as_deref(),
-        )?;
+        print_history::print_json(&entries, &label, source.repository_root().as_deref())?;
     } else {
         let (mut out, paint) = color::output(cli.color.choice());
         print_history::print_text(&mut out, paint, &entries)?;
@@ -432,8 +434,26 @@ fn diff(cli: &Cli, left: &Source, right: &Source) -> Result<bool> {
             },
         ) => {
             // Bytes that do not decode become the same character, and hide a difference.
-            if !(left_lossless && right_lossless) && lt == rt && left.read()? != right.read()? {
-                return undecoded_bytes_differ(cli, &left_label, &right_label);
+            if !(left_lossless && right_lossless) {
+                if anydiff_core::diff::diff(&lt, &rt, &options).is_empty() {
+                    // A character for each byte
+                    let bytes = |source: &Source| -> Result<String> {
+                        Ok(source.read()?.into_iter().map(char::from).collect())
+                    };
+                    let (l, r) = (bytes(left)?, bytes(right)?);
+                    if !anydiff_core::diff::diff(&l, &r, &options).is_empty() {
+                        return undecoded_bytes_differ(cli, &left_label, &right_label);
+                    }
+                }
+                for (label, lossless) in
+                    [(&left_label, left_lossless), (&right_label, right_lossless)]
+                {
+                    if !lossless {
+                        eprintln!(
+                            "note: {label} has bytes that are not valid text. They are U+FFFD in the diff."
+                        );
+                    }
+                }
             }
             (lt, lf, rt, rf)
         }
@@ -491,6 +511,13 @@ fn diff(cli: &Cli, left: &Source, right: &Source) -> Result<bool> {
     if line_endings_ignored {
         eprintln!(
             "note: line endings differ ({} and {}) and are ignored. Use --strict-eol to compare them.",
+            eol_name(left_format.line_ending),
+            eol_name(right_format.line_ending)
+        );
+    }
+    if !options.ignore_line_endings && left_format.line_ending != right_format.line_ending {
+        eprintln!(
+            "note: line endings differ ({} and {})",
             eol_name(left_format.line_ending),
             eol_name(right_format.line_ending)
         );
