@@ -26,6 +26,9 @@ pub struct Entry {
     pub kind: NodeKind,
     /// The Git blob id. Only entries read from Git have it.
     pub id: Option<ObjectId>,
+    /// Git has the file as a program that can be run. Always false for entries on disk, where
+    /// the file itself says it.
+    pub executable: bool,
 }
 
 /// An opened `Locator`: a file or folder on disk, in a commit or in the index.
@@ -754,6 +757,7 @@ fn add_tracked(root: &Path, files: &mut Vec<(Entry, Option<fs::Metadata>)>) {
                 path: entry.path,
                 kind,
                 id: None,
+                executable: false,
             },
             Some(meta),
         ));
@@ -817,6 +821,7 @@ fn disk_entry(
         path: parts.join("/"),
         kind,
         id: None,
+        executable: false,
     };
     Some(Ok((entry, item.metadata().ok())))
 }
@@ -840,6 +845,7 @@ pub(crate) fn tree_files(
             path: format!("{prefix}{}", record.filepath.to_str_lossy()),
             kind: node_kind(record.mode.kind()),
             id: Some(record.oid),
+            executable: record.mode.kind() == EntryKind::BlobExecutable,
         })
         .collect())
 }
@@ -870,6 +876,7 @@ fn list_index(repo: &ThreadSafeRepository, rel: &str) -> Result<Vec<Entry>> {
                 path: full[prefix.len()..].to_str_lossy().into_owned(),
                 kind,
                 id: Some(entry.id),
+                executable: entry.mode == gix::index::entry::Mode::FILE_EXECUTABLE,
             }
         })
         .collect())

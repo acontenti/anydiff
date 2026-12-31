@@ -1661,6 +1661,7 @@ mod tests {
             path: p.to_string(),
             kind: NodeKind::File,
             id: None,
+            executable: false,
         };
         Pair {
             left: left.map(entry),
@@ -1815,6 +1816,7 @@ mod tests {
             path: p.to_string(),
             kind: NodeKind::File,
             id: None,
+            executable: false,
         };
         view.expand_equal_folder(
             0,
@@ -1862,6 +1864,7 @@ mod tests {
             path: p.to_string(),
             kind: NodeKind::File,
             id: None,
+            executable: false,
         };
         view.expand_equal_folder(0, vec![entry("x.txt"), entry("y/z.txt")]);
         assert_eq!(view.visible_paths(), ["y/", "y/z.txt", "x.txt"]);

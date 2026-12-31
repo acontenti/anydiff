@@ -820,6 +820,7 @@ mod tests {
             path: path.to_string(),
             kind: NodeKind::File,
             id: None,
+            executable: false,
         };
         let paths = paths_with_folders(&[entry("a/b/c.txt"), entry("a/d.txt"), entry("e.txt")]);
         assert_eq!(paths, ["a/", "a/b/", "a/b/c.txt", "a/d.txt", "e.txt"]);

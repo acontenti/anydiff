@@ -531,6 +531,7 @@ fn collect_commit_index(commit: &Source, index: &Source) -> Result<Option<Collec
                     path,
                     kind: crate::source::node_kind(item.kind),
                     id: Some(item.id),
+                    executable: item.kind == gix::object::tree::EntryKind::BlobExecutable,
                 });
             }
         }

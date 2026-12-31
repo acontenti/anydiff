@@ -141,6 +141,7 @@ fn file_entry(item: &Item, path: String) -> Entry {
         path,
         kind: node_kind(item.kind),
         id: Some(item.id),
+        executable: item.kind == EntryKind::BlobExecutable,
     }
 }
 

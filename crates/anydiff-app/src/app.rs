@@ -827,8 +827,54 @@ impl Session {
                     compare: match over_folders {
                         // The folders stay as they are under the swapped files.
                         true => self.compare_options(),
+    /// Swaps the sides of a pair of the folders that has a link or a submodule. Returns false for
+    /// anything else.
+    fn swap_links(&mut self) -> bool {
+        let Screen::Ready {
+            folders: Some(folders),
+            file: Some(_),
+        } = &self.screen
+        else {
+            return false;
+        };
+        let path = self
+            .file_tab
+            .and_then(|tab| self.file_tabs[tab].path.as_deref());
+        let Some(index) = path.and_then(|path| folders.view.pair_with_path(path)) else {
+            return false;
+        };
+        let pair = &folders.view.comparison.pairs[index];
+        let entries = [&pair.left, &pair.right].into_iter().flatten();
+        if entries
+            .into_iter()
+            .all(|entry| entry.kind == NodeKind::File)
+        {
+            return false;
+        }
+        let Ok(([left, right], mut sides)) = pair_inputs(folders, index) else {
+            return false;
+        };
+        // The view shows the pair as it is in the folders, or swapped already.
+        let swapped = self.file_sides.as_ref() != Some(&sides);
+        let view = if swapped {
+            self.file_view_for(left, right)
+        } else {
+            sides.reverse();
+            self.file_view_for(right, left)
+        };
+        self.file_sides = Some(sides);
+        if let Screen::Ready { file, .. } = &mut self.screen {
+            *file = Some(Box::new(view));
+        }
+        true
+    }
+
                         false => swapped(self.compare_options()),
                     },
+        // Loading the sides again would follow a link, and show the file that it points to.
+        if self.swap_links() {
+            return;
+        }
                     sides: vec![right, left],
                     output: None,
                     over_folders,
@@ -2819,7 +2865,7 @@ fn to_trash(path: &Path) -> Result<(), String> {
 /// Writes a copy of a file or of a symbolic link, whose `bytes` are the path it points to.
 /// `original` is the file on disk that is copied, if it is on disk.
 fn write_copy(
-    kind: NodeKind,
+    entry: &Entry,
     bytes: &[u8],
     original: Option<&Path>,
     path: &Path,
@@ -2828,7 +2874,7 @@ fn write_copy(
     if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()) {
         remove_link(path)?;
     }
-    if kind == NodeKind::Symlink {
+    if entry.kind == NodeKind::Symlink {
         if path.exists() {
             std::fs::remove_file(path)?;
         }
@@ -2837,11 +2883,12 @@ fn write_copy(
     // A new file can be run if the original can. A file that is there keeps its permissions.
     let new = !path.exists();
     std::fs::write(path, bytes)?;
-    if new
-        && cfg!(unix)
-        && let Some(original) = original
-    {
-        std::fs::set_permissions(path, std::fs::metadata(original)?.permissions())?;
+    if new && cfg!(unix) {
+        if let Some(original) = original {
+            std::fs::set_permissions(path, std::fs::metadata(original)?.permissions())?;
+        } else if entry.executable {
+            make_executable(path)?;
+        }
     }
     Ok(())
 }
@@ -2864,6 +2911,34 @@ fn make_link(target: &str, path: &Path) -> std::io::Result<()> {
 
 /// Without the right to make links, the copy is a file with the path, as Git writes it.
 #[cfg(windows)]
+/// Lets everyone run a file who can read it.
+#[cfg(unix)]
+fn make_executable(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path)?.permissions().mode();
+    std::fs::set_permissions(path, PermissionsExt::from_mode(mode | (mode & 0o444) >> 2))
+}
+
+#[cfg(windows)]
+fn make_executable(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// The first folder of a path under `root` that is a link. A file under it is in another folder,
+/// which takes no part in the comparison.
+fn linked_folder(root: &Path, path: &Path) -> Option<PathBuf> {
+    let mut folders: Vec<&Path> = path
+        .ancestors()
+        .skip(1)
+        .take_while(|folder| *folder != root)
+        .collect();
+    folders.reverse();
+    folders
+        .into_iter()
+        .find(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_symlink()))
+        .map(Path::to_path_buf)
+}
+
 fn make_link(target: &str, path: &Path) -> std::io::Result<()> {
     use std::os::windows::fs::{symlink_dir, symlink_file};
     let native = target.replace('/', "\\");
@@ -2917,8 +2992,7 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
                 let original = sources[*from]
                     .disk_path()
                     .map(|root| root.join(&entry.path));
-                write_copy(entry.kind, &bytes, original.as_deref(), &path)
-                    .map_err(|e| io(&path, e))?;
+                write_copy(entry, &bytes, original.as_deref(), &path).map_err(|e| io(&path, e))?;
             }
             if !submodules.is_empty() {
                 return Err(format!(
@@ -2929,6 +3003,12 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
         }
         FolderAction::Delete {
             side,
+                if let Some(link) = linked_folder(&to_root, &path) {
+                    return Err(format!(
+                        "{}: not copied, as its folder is a link to another folder",
+                        link.display()
+                    ));
+                }
             folder: Some(folder),
             ..
         } => {
@@ -3251,6 +3331,12 @@ fn open_pair(
         };
         let bytes = match entry {
             Some(entry) => Some(source.reader().read(entry).map_err(|e| e.to_string())?),
+    let ([left, right], locators) = pair_inputs(folders, index)?;
+    Ok((FileView::new(left, right).with_options(options), locators))
+}
+
+/// Reads both files of a pair of the folder view.
+fn pair_inputs(folders: &Folders, index: usize) -> Result<([FileInput; 2], [Locator; 2]), String> {
             None => None,
         };
         // The text of a link is the path it points to. Saving it would change that file.
@@ -3261,7 +3347,9 @@ fn open_pair(
         let disk_path = source
             .disk_path()
             .filter(|_| source.is_writable() && is_file)
-            .map(|root| root.join(&path));
+            .map(|root| (root, root.join(&path)))
+            .filter(|(root, path)| linked_folder(root, path).is_none())
+            .map(|(_, path)| path);
         Ok::<_, String>((
             FileInput {
                 label: locator.to_string(),
@@ -3276,10 +3364,7 @@ fn open_pair(
     };
     let (left, left_locator) = input(0, &folders.left)?;
     let (right, right_locator) = input(1, &folders.right)?;
-    Ok((
-        FileView::new(left, right).with_options(options),
-        [left_locator, right_locator],
-    ))
+    Ok(([left, right], [left_locator, right_locator]))
 }
 
 #[cfg(test)]
@@ -3378,7 +3463,7 @@ mod tests {
         }
         let mut session = folders(&repo);
         let Screen::Ready {
-            folders: Some(folders),
+            folders: Some(shown),
             ..
         } = &session.screen
         else {
@@ -3386,9 +3471,9 @@ mod tests {
         };
         let action = FolderAction::Copy {
             from: 0,
-            pairs: folders.view.comparison.pairs.clone(),
+            pairs: shown.view.comparison.pairs.clone(),
         };
-        apply_action(folders, &action).unwrap();
+        apply_action(shown, &action).unwrap();
         for name in ["b/link", "b/new"] {
             assert_eq!(
                 std::fs::read_link(path(name)).unwrap(),
@@ -3398,11 +3483,61 @@ mod tests {
         assert_eq!(repo.read("b/one.txt"), "one\n");
         assert_eq!(repo.read("b/two.txt"), "two\n");
 
-        // The path of a link is shown, and not edited.
-        session.open_pair_at(0, None, true, &egui::Context::default());
+        // The path of a link is shown, and not edited. Swapped sides show the paths too.
+        let ctx = egui::Context::default();
+        make_link("two.txt", &path("a/swapped")).unwrap();
+        make_link("one.txt", &path("b/swapped")).unwrap();
+        let mut session = folders(&repo);
+        let index = session
+            .folder_view()
+            .unwrap()
+            .pair_with_path("swapped")
+            .unwrap();
+        session.open_pair_at(index, None, true, &ctx);
+        for sides in [["two.txt", "one.txt"], ["one.txt", "two.txt"]] {
+            let view = session.file_view().unwrap();
+            assert_eq!([view.text(Side::Left), view.text(Side::Right)], sides);
+            assert!(!view.is_writable(Side::Left) && !view.is_writable(Side::Right));
+            session.swap(&ctx);
+            assert!(!session.is_loading());
+        }
         let view = session.file_view().unwrap();
-        assert_eq!(view.text(Side::Left), "one.txt");
-        assert!(!view.is_writable(Side::Left) && !view.is_writable(Side::Right));
+        assert_eq!(view.text(Side::Left), "two.txt");
+    }
+
+    #[test]
+    fn nothing_is_copied_through_a_linked_folder() {
+        let repo = TestRepo::new();
+        repo.write("a/dir/x.txt", "from a\n")
+            .write("b/one.txt", "one\n")
+            .write("outside/x.txt", "outside\n");
+        let path = |name: &str| repo.path().join(name);
+        make_link(&path("outside").display().to_string(), &path("b/dir")).unwrap();
+        // Windows makes links only in developer mode or for an administrator.
+        if !path("b/dir").is_symlink() {
+            return;
+        }
+        let mut session = folders(&repo);
+        let view = session.folder_view().unwrap();
+        let index = view.pair_with_path("dir/x.txt").unwrap();
+        let action = FolderAction::Copy {
+            from: 0,
+            pairs: vec![view.comparison.pairs[index].clone()],
+        };
+        let Screen::Ready {
+            folders: Some(folders),
+            ..
+        } = &session.screen
+        else {
+            panic!("folders");
+        };
+        let error = apply_action(folders, &action).unwrap_err();
+        assert!(error.contains("link to another folder"), "{error}");
+        assert_eq!(repo.read("outside/x.txt"), "outside\n");
+        // The missing side is not written through the link either.
+        session.open_pair_at(index, None, true, &egui::Context::default());
+        let view = session.file_view().unwrap();
+        assert!(view.is_writable(Side::Left) && !view.is_writable(Side::Right));
     }
     #[test]
     fn swapped_files_leave_the_rules_of_the_folders() {
@@ -3410,7 +3545,7 @@ mod tests {
         repo.write("a/P/x.txt", "left\n")
             .write("b/S/x.txt", "right\n");
         let ctx = egui::Context::default();
-        let mut session = folders(&repo);
+        let session = folders(&repo);
         let rules = anydiff_core::PathRules {
             maps: vec![("P".to_string(), "S".to_string())],
             ..Default::default()

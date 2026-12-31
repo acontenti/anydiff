@@ -182,6 +182,7 @@ fn staged_history(
         path: path.to_string(),
         kind,
         id,
+        executable: false,
     };
     let changes = match (&old_path, is_dir) {
         (Some(old), true) => {
@@ -570,6 +571,7 @@ impl<'a> Walker<'a> {
                 path: path.to_string(),
                 kind: node_kind(kind),
                 id: Some(target),
+                executable: kind == EntryKind::BlobExecutable,
             };
             let Some((old_path, old_kind, old_id)) = old else {
                 return Ok(vec![Pair {
@@ -584,6 +586,7 @@ impl<'a> Walker<'a> {
                 path: old_path.to_string(),
                 kind: node_kind(old_kind),
                 id: Some(old_id),
+                executable: old_kind == EntryKind::BlobExecutable,
             };
             let (status, similarity) = match (old_path == path, old_id == target) {
                 (true, _) => (Status::Modified, None),
