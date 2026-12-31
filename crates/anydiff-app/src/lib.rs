@@ -16,6 +16,8 @@ pub mod layout;
 mod palette;
 mod pane;
 pub mod point_picker;
+#[cfg(target_os = "macos")]
+mod quit;
 mod settings;
 mod start;
 mod tabs;

@@ -337,11 +337,6 @@ impl App {
             theme::setup(&ctx, zoom);
             self.styled = true;
         }
-        // The menu that winit makes on macOS quits without the questions, so it is off.
-        if cfg!(target_os = "macos") && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Q))
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
         self.close_window_after_questions(&ctx);
         let context = self.context();
         // The palette and the sheet take their keys before the tab, which also uses Esc and Enter.
@@ -655,6 +650,14 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+        // The exit code of a merge tool tells if the merge is done, so its window closes first.
+        #[cfg(target_os = "macos")]
+        crate::quit::set_at_once(
+            !self
+                .tabs
+                .iter()
+                .any(|tab| tab.has_unsaved_edits() || tab.is_merge_tool()),
+        );
     }
 
     #[cfg(windows)]
@@ -692,6 +695,8 @@ pub fn run(open: Open, listen: bool) -> Result<(), String> {
         "anydiff",
         native_options(title),
         Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            crate::quit::watch(&cc.egui_ctx);
             let settings = Settings::load(cc.storage);
             let options = open.options.unwrap_or(settings.options);
             let ctx = &cc.egui_ctx;
@@ -741,6 +746,8 @@ pub fn run_merge(
         "anydiff",
         native_options(title),
         Box::new(move |cc| {
+            #[cfg(target_os = "macos")]
+            crate::quit::watch(&cc.egui_ctx);
             let settings = Settings::load(cc.storage);
             let options = options.unwrap_or(settings.options);
             let mut app = App::new_merge(sides, output, options, &cc.egui_ctx)
@@ -768,11 +775,6 @@ fn native_options(title: String) -> eframe::NativeOptions {
         },
         #[cfg(windows)]
         event_loop_builder: Some(Box::new(crate::alt_codes::watch)),
-        #[cfg(target_os = "macos")]
-        event_loop_builder: Some(Box::new(|builder| {
-            use winit::platform::macos::EventLoopBuilderExtMacOS;
-            builder.with_default_menu(false);
-        })),
         ..Default::default()
     }
 }
