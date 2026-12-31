@@ -48,6 +48,16 @@ pub enum TextChange {
     Reset,
 }
 
+/// An edit as the changes of a merge follow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackedEdit {
+    pub change: TextChange,
+    /// The edit starts at the start of a line.
+    pub at_line_start: bool,
+    /// The inserted text ends with a line break.
+    pub ends_line: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
     Left,
@@ -118,7 +128,7 @@ pub struct Editor {
     /// it, so that Shift+Tab takes back what Tab inserted.
     indent: Option<Indent>,
     /// Changes since the last `take_changes`, once `track_changes` turned them on.
-    changes: Option<Vec<TextChange>>,
+    changes: Option<Vec<TrackedEdit>>,
     /// The last changes, each with the version that it made, for `changes_since`.
     log: std::collections::VecDeque<(u64, TextChange)>,
     /// `changes_since` knows every change after this version.
@@ -161,17 +171,31 @@ impl Editor {
     }
 
     /// The changes since the last call, oldest first.
-    pub fn take_changes(&mut self) -> Vec<TextChange> {
+    pub fn take_changes(&mut self) -> Vec<TrackedEdit> {
         self.changes
             .as_mut()
             .map(std::mem::take)
             .unwrap_or_default()
     }
 
-    fn record(&mut self, change: TextChange) {
+    /// Keeps `inserted` in the place of `removed` bytes at `at` for `take_changes`. Call it before
+    /// the text changes.
+    fn track(&mut self, at: usize, removed: usize, inserted: &str) {
+        let at_line_start = at == 0 || self.text[..at].ends_with(['\n', '\r']);
         if let Some(changes) = &mut self.changes {
-            changes.push(change);
+            changes.push(TrackedEdit {
+                change: TextChange::Replace {
+                    at,
+                    removed,
+                    inserted: inserted.len(),
+                },
+                at_line_start,
+                ends_line: inserted.ends_with(['\n', '\r']),
+            });
         }
+    }
+
+    fn record(&mut self, change: TextChange) {
         // The change makes the next version.
         let version = self.version + 1;
         if self.log.len() == LOG_LEN
@@ -313,9 +337,36 @@ impl Editor {
         } else {
             range.start
         };
-        self.replace(range, inserted, Selection::cursor(head), false);
+        self.track_blocks(text);
+        self.replace_tracked(range, inserted, Selection::cursor(head), false);
         self.snap_selection();
         self.preferred_column = None;
+    }
+
+    /// Gives `track` the blocks of lines that differ from `new`, from the last to the first.
+    fn track_blocks(&mut self, new: &str) {
+        if self.changes.is_none() {
+            return;
+        }
+        let options = anydiff_core::DiffOptions {
+            ignore_line_endings: false,
+            ..anydiff_core::DiffOptions::default()
+        };
+        let blocks = anydiff_core::diff::diff(&self.text, new, &options).hunks;
+        let new_editor = Editor::new(new.to_string());
+        for block in blocks.iter().rev() {
+            // As many lines as before: each line is one of its own.
+            let parts: Vec<(Range<u32>, Range<u32>)> = if block.left.len() == block.right.len() {
+                let lines = block.left.clone().zip(block.right.clone());
+                lines.map(|(l, r)| (l..l + 1, r..r + 1)).collect()
+            } else {
+                vec![(block.left.clone(), block.right.clone())]
+            };
+            for (old, new) in parts.into_iter().rev() {
+                let span = self.line_span(old);
+                self.track(span.start, span.len(), new_editor.lines_text(new));
+            }
+        }
     }
 
     /// Replaces the whole text and clears the history.
@@ -334,6 +385,13 @@ impl Editor {
         self.typing = false;
         self.version += 1;
         self.record(TextChange::Reset);
+        if let Some(changes) = &mut self.changes {
+            changes.push(TrackedEdit {
+                change: TextChange::Reset,
+                at_line_start: true,
+                ends_line: false,
+            });
+        }
         // The old text is gone: `changes_since` knows nothing before this version.
         self.log.clear();
         self.log_from = self.version;
@@ -431,6 +489,18 @@ impl Editor {
     }
 
     fn replace(&mut self, range: Range<usize>, inserted: &str, after: Selection, typing: bool) {
+        self.track(range.start, range.len(), inserted);
+        self.replace_tracked(range, inserted, after, typing);
+    }
+
+    /// Replaces a text by parts that were given to `track`, in one step of the undo history.
+    fn replace_tracked(
+        &mut self,
+        range: Range<usize>,
+        inserted: &str,
+        after: Selection,
+        typing: bool,
+    ) {
         let edit = Edit {
             at: range.start,
             removed: self.text[range.clone()].to_string(),
@@ -579,7 +649,7 @@ impl Editor {
         for line in first..=last {
             let range = self.lines[line].clone();
             let (removed, inserted) = change(&self.text[range.clone()]);
-            changes.push((range.start, removed, inserted.len()));
+            changes.push((range.start, removed, inserted));
             text.push_str(inserted);
             let end = if line < last {
                 self.lines[line + 1].start
@@ -596,14 +666,20 @@ impl Editor {
                 .iter()
                 .filter(|(at, ..)| pos > *at)
                 .fold(pos, |new, (at, removed, inserted)| {
-                    new - (*removed).min(pos - at) + inserted
+                    new - (*removed).min(pos - at) + inserted.len()
                 })
         };
         let after = Selection {
             anchor: moved(self.selection.anchor),
             head: moved(self.selection.head),
         };
-        self.replace(span, &text, after, false);
+        // From the last line to the first, so that each place is that of the text before.
+        for &(at, removed, inserted) in changes.iter().rev() {
+            if removed > 0 || !inserted.is_empty() {
+                self.track(at, removed, inserted);
+            }
+        }
+        self.replace_tracked(span, &text, after, false);
         self.preferred_column = None;
     }
 
@@ -655,6 +731,7 @@ impl Editor {
         };
         for edit in step.iter().rev() {
             let range = edit.at..edit.at + edit.inserted.len();
+            self.track(edit.at, edit.inserted.len(), &edit.removed);
             self.record(TextChange::Replace {
                 at: edit.at,
                 removed: edit.inserted.len(),
@@ -677,6 +754,7 @@ impl Editor {
         };
         for edit in &step {
             let range = edit.at..edit.at + edit.removed.len();
+            self.track(edit.at, edit.removed.len(), &edit.inserted);
             self.record(TextChange::Replace {
                 at: edit.at,
                 removed: edit.removed.len(),
@@ -1391,8 +1469,9 @@ mod tests {
         e.undo();
         e.redo();
         e.set_text("new".to_string());
+        let changes: Vec<TextChange> = e.take_changes().iter().map(|edit| edit.change).collect();
         assert_eq!(
-            e.take_changes(),
+            changes,
             [
                 TextChange::Replace {
                     at: 2,

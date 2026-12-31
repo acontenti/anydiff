@@ -14,7 +14,7 @@ use regex::{Regex, RegexBuilder};
 
 use crate::binary_view::BinaryView;
 use crate::colors::Palette;
-use crate::editor::{Motion, Selection, TextChange};
+use crate::editor::{Editor, Motion, Selection, TextChange, TrackedEdit};
 use crate::highlight::LineStyles;
 use crate::layout::{Blocks, HunkKind, Side, clamp_offset, follow_offset};
 use crate::pane::{FileInput, Pane, SaveError, SaveOptions};
@@ -288,14 +288,14 @@ impl MergeState {
             .count()
     }
 
-    /// Moves the ranges with a change of the result. A change that an edit of the user touches is
+    /// Moves the ranges with an edit of the result. A change that an edit of the user touches is
     /// done. Text next to a change is no part of it.
-    fn apply(&mut self, change: TextChange, text_len: usize) {
+    fn apply(&mut self, edit: TrackedEdit, text_len: usize) {
         let TextChange::Replace {
             at,
             removed,
             inserted,
-        } = change
+        } = edit.change
         else {
             // Another text took the place of the result.
             self.ranges.fill(text_len..text_len);
@@ -303,11 +303,31 @@ impl MergeState {
         };
         let old_end = at + removed;
         let shift = |p: usize| p - removed + inserted;
-        for (i, (range, choices)) in self.ranges.iter_mut().zip(&mut self.choices).enumerate() {
-            let touched = if removed == 0 {
-                range.start <= at && at < range.end
+        // Where a place goes that the edit removed, for the start and for the end of a range:
+        // the new text is outside.
+        let start_after = |p: usize| {
+            if p >= old_end {
+                shift(p)
             } else {
-                at < range.end && old_end > range.start
+                at + inserted
+            }
+        };
+        // Text at the end of a change became a part of it: the changes after it move on.
+        let mut taken_in = false;
+        for (i, (range, choices)) in self.ranges.iter_mut().zip(&mut self.choices).enumerate() {
+            let (start, end) = (range.start, range.end);
+            if taken_in {
+                *range = shift(start)..shift(end);
+                continue;
+            }
+            // At the end of a last line without a line break, text goes on in that line.
+            let on_last_line = at == end && start < end && !edit.at_line_start;
+            // Whole lines before the first line of a change
+            let before = removed == 0 && at == start && start < end && edit.ends_line;
+            let touched = if removed == 0 {
+                (start <= at && at < end && !before) || on_last_line
+            } else {
+                (at < end && old_end > start) || on_last_line
             };
             if let Some(taking) = self.taking {
                 // The lines of the choice go between the changes before and after it. They can
@@ -315,39 +335,48 @@ impl MergeState {
                 if touched && i != taking {
                     *choices = [Choice::Closed; 2];
                 }
-                let after = |p: usize| {
-                    if p >= old_end {
-                        shift(p)
-                    } else {
-                        at + inserted
-                    }
-                };
                 *range = match i.cmp(&taking) {
-                    std::cmp::Ordering::Less => range.start.min(at)..range.end.min(at),
-                    std::cmp::Ordering::Equal => range.start.min(at)..after(range.end),
-                    std::cmp::Ordering::Greater => after(range.start)..after(range.end),
+                    std::cmp::Ordering::Less => start.min(at)..end.min(at),
+                    std::cmp::Ordering::Equal => start.min(at)..start_after(end),
+                    std::cmp::Ordering::Greater => start_after(start)..start_after(end),
                 };
                 continue;
             }
             if touched && !self.reloading {
                 *choices = [Choice::Closed; 2];
             }
-            let start = if range.start <= at {
-                range.start
-            } else if range.start >= old_end {
-                shift(range.start)
+            *range = if before {
+                shift(start)..shift(end)
+            } else if touched && start <= at && old_end <= end {
+                // An edit inside the change
+                taken_in = at == end;
+                start..shift(end)
             } else {
-                at
+                let new_start = if start <= at {
+                    start
+                } else {
+                    start_after(start)
+                };
+                let new_end = match () {
+                    () if end <= at => end,
+                    () if end >= old_end => shift(end),
+                    () => at,
+                };
+                new_start..new_end.max(new_start)
             };
-            let end = if range.end <= at {
-                range.end
-            } else if range.end >= old_end {
-                shift(range.end)
-            } else {
-                at + inserted
-            };
-            *range = start..end.max(start);
         }
+    }
+}
+
+/// Starts `text` with a line break if it goes after a last line without one.
+fn end_last_line(editor: &Editor, at: u32, text: &mut String, line_break: &str) {
+    let before = editor.text();
+    if at as usize >= editor.lines().len()
+        && !before.is_empty()
+        && !before.ends_with(['\n', '\r'])
+        && !text.is_empty()
+    {
+        text.insert_str(0, line_break);
     }
 }
 
@@ -1369,6 +1398,7 @@ impl FileView {
         {
             text.push_str(target_break);
         }
+        end_last_line(editor, range.start, &mut text, target_break);
         editor.replace_lines(range, &text);
         self.set_taking(Some(change));
         self.refresh_merge();
@@ -1467,13 +1497,7 @@ impl FileView {
         if !text.is_empty() && !text.ends_with(['\n', '\r']) && (lines_after || append) {
             text.push_str(target_break);
         }
-        let target_text = target.text();
-        if at as usize >= target.lines().len()
-            && !target_text.is_empty()
-            && !target_text.ends_with(['\n', '\r'])
-        {
-            text.insert_str(0, target_break);
-        }
+        end_last_line(target, at, &mut text, target_break);
         if append {
             target.replace_lines(at..at, &text);
         } else {
@@ -1495,6 +1519,22 @@ impl FileView {
         let text_len = result.text().len();
         for change in result.take_changes() {
             merge.apply(change, text_len);
+        }
+        // A change is whole lines. An edit that joins its first line with the line before is an
+        // edit of the change, and that line is outside it from then on.
+        for (range, choices) in merge.ranges.iter_mut().zip(&mut merge.choices) {
+            let line = result.line_of(range.start);
+            let Some(bytes) = result.lines().get(line) else {
+                continue;
+            };
+            if range.start >= range.end || bytes.start >= range.start {
+                continue;
+            }
+            let next = result.lines().get(line + 1).map_or(text_len, |l| l.start);
+            range.start = next.min(range.end);
+            if !merge.reloading {
+                *choices = [Choice::Closed; 2];
+            }
         }
         merge.reloading = false;
         let edited = result.version() != self.merge_version;
@@ -4785,6 +4825,61 @@ mod tests {
     }
 
     #[test]
+    fn text_of_another_program_stays_when_a_change_is_taken() {
+        let base = "a\nb\nc\nd\ne\nf\ng\nh\n";
+        let left = base.replace("d\n", "D\n");
+        for (now, result) in [
+            // The first and the last line, then also the lines next to the change
+            ("a1\nb\nc\nd\ne\nf\ng\nh1\n", "a1\nb\nc\nD\ne\nf\ng\nh1\n"),
+            ("a\nb\nc1\nd\ne1\nf\ng\nh\n", "a\nb\nc1\nD\ne1\nf\ng\nh\n"),
+            ("a\nb\nc1\nd1\ne1\nf\ng\nh\n", "a\nb\nc1\nD\ne1\nf\ng\nh\n"),
+        ] {
+            let mut view = merge_view(&left, base, base);
+            view.panes[1].editor.change_to(now);
+            view.merge.as_mut().unwrap().reloading = true;
+            view.refresh_merge();
+            assert_eq!(view.unresolved(), 1);
+            view.apply_non_conflicting();
+            assert_eq!(view.result_text(), result);
+        }
+        // Lines that are gone take nothing else with them.
+        let mut view = merge_view(&left, base, base);
+        view.panes[1].editor.change_to("a\nx\ny\nh\n");
+        view.merge.as_mut().unwrap().reloading = true;
+        view.refresh_merge();
+        view.apply_non_conflicting();
+        assert_eq!(view.result_text(), "a\nx\ny\nD\nh\n");
+    }
+
+    #[test]
+    fn edits_over_several_lines_keep_the_changes_apart() {
+        // Tab on every line, then the choices of one change are undone.
+        let mut view = merge_view(LEFT, BASE, RIGHT);
+        view.panes[1].editor.select_all();
+        view.panes[1].editor.tab();
+        view.refresh_merge();
+        view.reopen(0);
+        let indented = "a\n    b\n    c\n    d\n    e\n    f\n";
+        assert_eq!(view.result_text(), indented);
+        // Text at the end of a last line without a line break is a part of its change.
+        let mut view = merge_view("a\nb\nC", "a\nb\nc", "a\nb\nc");
+        view.panes[1].editor.click(5, false);
+        view.panes[1].editor.insert("x");
+        view.refresh_merge();
+        assert_eq!(view.unresolved(), 0);
+        assert_eq!(view.apply_non_conflicting(), 0);
+        assert_eq!(view.result_text(), "a\nb\ncx");
+        // A new line above a change leaves it waiting.
+        let mut view = merge_view(LEFT, BASE, RIGHT);
+        view.panes[1].editor.click(0, false);
+        view.panes[1].editor.newline();
+        view.refresh_merge();
+        assert_eq!(view.unresolved(), 3);
+        view.take(0, Side::Left, false);
+        assert_eq!(view.result_text(), "\nA\nb\nc\nd\ne\nf\n");
+    }
+
+    #[test]
     fn many_choices_at_once_are_one_point_of_the_history() {
         let base: String = (0..400).map(|i| format!("line {i}\n")).collect();
         let left = base.replace("0\n", "0 changed\n");
@@ -4980,5 +5075,64 @@ mod tests {
         let mut view = FileView::new(input("a\nb", false), input("a\nc\nd\n", true));
         view.transfer(0, Side::Right, false);
         assert_eq!(view.text(Side::Right), "a\nb");
+    }
+    #[test]
+    fn a_change_that_waits_has_the_lines_of_the_base() {
+        let mut seed = 99u32;
+        let mut random = |n: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % n
+        };
+        let texts = [
+            (LEFT, BASE, RIGHT),
+            ("x\r\ny", "", "x\r\nz\r\n"),
+            ("a\nB\nc", "a\nb\nc", "a\nb\nc\nd"),
+            ("a\nb\nc\nd\n", "a\nb\nc", "a\nb\nc"),
+        ];
+        for round in 0..1200 {
+            let (left, base, right) = texts[round % texts.len()];
+            let mut view = merge_view(left, base, right);
+            for _ in 0..25 {
+                let change = random(view.change_count());
+                let editor = &mut view.panes[1].editor;
+                let at = random(editor.text().len() + 1);
+                match random(7) {
+                    0 | 1 => {
+                        editor.click(at, false);
+                        editor.insert(["x", "\n", "y\nz", "\r\n"][random(4)]);
+                    }
+                    2 => {
+                        let end = (at + random(6)).min(editor.text().len());
+                        editor.click(at, false);
+                        editor.click(end, true);
+                        editor.insert(["", "q", "q\nw"][random(3)]);
+                    }
+                    3 => {
+                        editor.undo();
+                    }
+                    4 => {
+                        editor.redo();
+                    }
+                    5 => view.reopen(change),
+                    _ => {
+                        let side = random(2);
+                        if view.merge.as_ref().unwrap().choices[change][side] == Choice::Open {
+                            view.take(change, [Side::Left, Side::Right][side], random(4) == 0);
+                        }
+                    }
+                }
+                view.refresh_merge();
+                let merge = view.merge.as_ref().unwrap();
+                for (i, chunk) in merge.changes.iter().enumerate() {
+                    if merge.choices[i] != MergeState::open(chunk.kind) {
+                        continue;
+                    }
+                    let found = view.panes[1].editor.lines_text(view.range_in(1, i));
+                    // The line break is that of the result, or missing at the end of the text.
+                    let lines = |text: &str| text.trim_end_matches(['\r', '\n']).to_string();
+                    assert_eq!(lines(found), lines(merge.base_text(i)));
+                }
+            }
+        }
     }
 }
