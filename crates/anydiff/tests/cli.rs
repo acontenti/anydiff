@@ -1,6 +1,7 @@
 use std::fs;
 use std::process::{Command, Output};
 
+use anydiff_core::{Locator, Source};
 use anydiff_testutil::TestRepo;
 
 fn anydiff(repo: &TestRepo, args: &[&str]) -> Output {
@@ -739,6 +740,10 @@ fn what_a_branch_changed() {
     assert_eq!(git, branch);
     assert_eq!(list(&["main...feature/x"]), branch);
     assert_eq!(list(&["@main...feature/x"]), branch);
+    assert_eq!(
+        list(&["main..feature/x"]),
+        ["A sub/new.txt", "M b.txt", "M sub/a.txt"]
+    );
     assert_eq!(list(&["@main...feature/x", "@feature/x"]), branch);
     assert_eq!(list(&["sub@main...feature/x"]), ["A new.txt", "M a.txt"]);
     // Both branches as they are
@@ -769,4 +774,148 @@ fn what_a_branch_changed() {
         "{}",
         stderr(&parted)
     );
+}
+
+#[test]
+fn one_path_that_was_deleted_or_is_a_link_or_a_submodule() {
+    let lib = TestRepo::new();
+    lib.write("l.txt", "l\n");
+    lib.commit("library");
+    let repo = TestRepo::new();
+    // Paths that look like revisions
+    let odd = ["app/[...slug]/page.tsx", "packages/@scope/gone.ts"];
+    for path in odd {
+        repo.write(path, "gone\n");
+    }
+    repo.write("target.txt", "text\n").write("dir/a.txt", "a\n");
+    repo.git(&["config", "core.symlinks", "true"]);
+    let url = lib.path().display().to_string();
+    let allow = "protocol.file.allow=always";
+    repo.git(&["-c", allow, "submodule", "add", "-q", &url, "lib"]);
+    let links = [
+        ("link", "target.txt"),
+        ("folder", "dir"),
+        ("broken", "nowhere"),
+    ];
+    let linked = links.iter().all(|(name, target)| {
+        let path = repo.path().join(name);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, path);
+        #[cfg(windows)]
+        let made = match *name {
+            "folder" => std::os::windows::fs::symlink_dir(target, path),
+            _ => std::os::windows::fs::symlink_file(target, path),
+        };
+        made.is_ok()
+    });
+    repo.commit("first");
+    for path in odd {
+        fs::remove_file(repo.path().join(path)).unwrap();
+        let gone = anydiff(&repo, &["--print", "--color", "never", path]);
+        assert!(stdout(&gone).ends_with("-gone\n"), "{}", stderr(&gone));
+    }
+    // Windows lets only some users make links.
+    if linked {
+        for (name, _) in links {
+            let same = anydiff(&repo, &["--print", name]);
+            assert_eq!(
+                same.status.code(),
+                Some(0),
+                "{name}: {}{}",
+                stdout(&same),
+                stderr(&same)
+            );
+        }
+        let path = repo.path().join("link");
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "a file").unwrap();
+        let changed = anydiff(&repo, &["--print", "link"]);
+        assert_eq!(changed.status.code(), Some(1));
+    }
+    // The submodule at two commits, with its files and without them, when it is an empty folder
+    repo.git(&["tag", "t1"]);
+    repo.git(&["rm", "-q", "--cached", "lib"]);
+    repo.git(&["commit", "-q", "-m", "without lib"]);
+    repo.git(&["tag", "t0"]);
+    let other = "0123456789012345678901234567890123456789";
+    repo.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{other},lib"),
+    ]);
+    repo.git(&["commit", "-q", "-m", "another commit of lib"]);
+    repo.git(&["tag", "t2"]);
+    let id = repo.git(&["rev-parse", "t1:lib"]);
+    repo.git(&["reset", "-q", "--soft", "t1"]);
+    repo.git(&["reset", "-q", "--", "lib"]);
+    let added = anydiff(&repo, &["--print", "--color", "never", "lib@t0..t1"]);
+    let text = stdout(&added);
+    assert!(
+        text.ends_with(&format!("+Subproject commit {id}\n")),
+        "{text}{}",
+        stderr(&added)
+    );
+    for initialised in [true, false] {
+        if !initialised {
+            repo.git(&["submodule", "deinit", "-q", "-f", "lib"]);
+        }
+        let same = anydiff(&repo, &["--print", "lib@t1"]);
+        assert_eq!(
+            same.status.code(),
+            Some(0),
+            "{}{}",
+            stdout(&same),
+            stderr(&same)
+        );
+        // A tag of the outer repository is not one of the submodule.
+        if initialised {
+            let file = anydiff(&repo, &["--print", "lib/l.txt@t1"]);
+            assert_eq!(file.status.code(), Some(2), "{}", stdout(&file));
+        }
+        let changed = anydiff(&repo, &["--print", "--color", "never", "lib@t2"]);
+        let end = format!("-Subproject commit {other}\n+Subproject commit {id}\n");
+        assert!(
+            stdout(&changed).ends_with(&end),
+            "{}{}",
+            stdout(&changed),
+            stderr(&changed)
+        );
+    }
+    // The list of a folder has the same commits.
+    let list = anydiff(&repo, &["--print", "--color", "never", ".@t2"]);
+    assert!(stdout(&list).contains("M     lib\n"), "{}", stdout(&list));
+    let list = anydiff(&repo, &["--print", "--color", "never", ".@t1"]);
+    assert!(!stdout(&list).contains(" lib\n"), "{}", stdout(&list));
+    let empty = anydiff(&repo, &["--print", "lib"]);
+    assert_eq!(empty.status.code(), Some(0), "{}", stderr(&empty));
+}
+
+#[test]
+fn the_first_commit_of_a_shallow_clone_has_no_parent() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "1\n");
+    repo.commit("first");
+    repo.write("a.txt", "2\n");
+    repo.commit("second");
+    repo.write("a.txt", "3\n");
+    repo.commit("third");
+    let url = format!(
+        "file://{}",
+        repo.path().display().to_string().replace('\\', "/")
+    );
+    repo.git(&["clone", "-q", "--depth", "2", &url, "shallow"]);
+    let id = repo.git(&["rev-parse", "--short", "HEAD~1"]);
+    let sides = |rev: &str| {
+        let path = repo.path().join("shallow/a.txt");
+        let (left, right) = (Locator::at_rev(&path, rev), Locator::at_rev(&path, &id));
+        Source::open_pair(&left, &right, true)
+    };
+    // The history names the parent so.
+    let [left, right] = sides(&format!("{id}^")).unwrap();
+    assert!(left.is_missing());
+    assert_eq!(right.read().unwrap(), b"2\n");
+    // A revision of the user is not an empty side.
+    assert!(sides("HEAD~2").is_err());
+    assert!(sides("nowhere").is_err());
 }

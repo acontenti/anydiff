@@ -117,11 +117,16 @@ impl Locator {
 ///
 /// - A path on disk is compared with the last commit.
 /// - `PATH@A...B` compares the merge base with `B`, and `PATH@A..B` compares both, as in
-///   `git diff`. `A...B` alone is the current folder. An end that is not there is `HEAD`.
+///   `git diff`. Without `PATH@` they are for the current folder. A missing end is `HEAD`.
 /// - A path at any other revision is compared with the same path on disk.
 pub fn sides_of_one(text: &str) -> [Locator; 2] {
+    let here = Path::new(text);
+    // A file that was deleted from disk can have an `@` or `...` in its path.
+    if text.contains(['@', '.']) && !here.exists() && crate::source::is_in_head(here) {
+        return [Locator::at_rev(text, "HEAD"), Locator::disk(text)];
+    }
     let mut locator = Locator::parse(text);
-    if locator.rev.is_none() && text.contains("...") && !locator.path.exists() {
+    if locator.rev.is_none() && !locator.path.exists() && is_range(text) {
         locator = Locator::at_rev(".", text);
     }
     let Some(Rev::Commit(rev)) = &locator.rev else {
@@ -141,6 +146,34 @@ pub fn sides_of_one(text: &str) -> [Locator; 2] {
     }
     let disk = Locator::disk(&locator.path);
     [locator, disk]
+}
+
+/// Reads the sides of a comparison that were written as texts. A path on disk next to the same
+/// path in Git is that path, also if it was deleted and has an `@`.
+pub fn parse_sides<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<Locator> {
+    let texts: Vec<&str> = texts.into_iter().collect();
+    let mut sides: Vec<Locator> = texts.iter().map(|text| Locator::parse(text)).collect();
+    if let [left, right] = texts.as_slice() {
+        for (text, other, side) in [(left, 1, 0), (right, 0, 1)] {
+            if sides[other].rev.is_some() && sides[other].path == Path::new(text) {
+                sides[side] = Locator::disk(text);
+            }
+        }
+    }
+    sides
+}
+
+/// True for `A...B`, and for `A..B` if the current repository has both.
+fn is_range(text: &str) -> bool {
+    if text.contains("...") {
+        return true;
+    }
+    let has = |rev: &str| {
+        let rev = if rev.is_empty() { "HEAD" } else { rev };
+        crate::source::has_revision(Path::new("."), rev)
+    };
+    text.split_once("..")
+        .is_some_and(|(from, to)| has(from) && has(to))
 }
 
 impl fmt::Display for Locator {

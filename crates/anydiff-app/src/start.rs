@@ -373,13 +373,15 @@ fn start_folder(text: &str) -> Option<PathBuf> {
 
 /// Reads a locator from a field, without spaces and quotes around it, as pasted from a shell.
 pub fn parse_locator(text: &str) -> Locator {
+    Locator::parse(unquoted(text))
+}
+
+pub fn unquoted(text: &str) -> &str {
     let text = text.trim();
-    let text = text
-        .strip_prefix('"')
+    text.strip_prefix('"')
         .and_then(|t| t.strip_suffix('"'))
         .or_else(|| text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')))
-        .unwrap_or(text);
-    Locator::parse(text)
+        .unwrap_or(text)
 }
 
 /// A locator with an absolute path, so that it means the same from any folder.

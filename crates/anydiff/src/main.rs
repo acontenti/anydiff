@@ -314,7 +314,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
         bail!("--output is for a merge of three files");
     }
     let [left, right] = match cli.second.as_deref() {
-        Some(right) => [open(left)?, open(right)?],
+        Some(right) => {
+            let (left, right) = (Locator::parse(left), Locator::parse(right));
+            Source::open_pair(&left, &right, false)?
+        }
         None => Source::open_one(left).map_err(|error| match error {
             anydiff_core::Error::NoRepository(path) => anyhow::anyhow!(
                 "give two files or folders to compare: {} is not inside a Git repository",

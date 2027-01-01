@@ -622,7 +622,12 @@ fn fold_submodules(
         let id = match submodule_state(&path) {
             Some((head, clean)) => clean.then_some(head),
             // The folder of a submodule that is not checked out is empty.
-            None if count == 0 && path.is_dir() => submodule.id,
+            // It is at the commit of the index then.
+            None if count == 0 && path.is_dir() => {
+                let index = Source::open(&Locator::at_rev(&path, "index")).ok();
+                let id = index.filter(|index| index.kind() == NodeKind::Submodule);
+                id.and_then(|index| index.git_id()).or(submodule.id)
+            }
             None => continue,
         };
         let entry = Entry {

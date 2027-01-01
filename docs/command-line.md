@@ -36,7 +36,7 @@ anydiff --history -n 20 lib/parser/lexer.cpp
 
 With one path, anydiff compares `HEAD` with the working tree: `anydiff .` shows the uncommitted changes, staged and unstaged. `anydiff src@main` compares `src` at `main` with the working tree. `anydiff src@index` shows the unstaged changes. `--print` and `--json` also accept one path. A file that is missing on one side is empty there.
 
-`anydiff main...feature` shows the changes of the branch `feature` since its merge base with `main`, the same as `git diff main...feature`. `anydiff src@main...feature` does it for a file or folder. `anydiff src@main..feature` compares the two branches directly. A missing end is `HEAD`, as in `main...`.
+`anydiff main...feature` shows the changes of the branch `feature` since its merge base with `main`, the same as `git diff main...feature`. It compares the current folder, so run it at the top of the repository to see all the changes. `anydiff src@main...feature` does it for a file or folder. `anydiff main..feature` compares the two branches directly. A missing end is `HEAD`, as in `main...`.
 
 With `--print` and `--json` the exit code is 0 if the sides are equal, 1 if they differ and 2 on error.
 
@@ -59,6 +59,7 @@ A locator is `PATH` for a file or folder on disk, or `PATH@REV` for the same pat
 - `PATH` can be in any repository. With `REV` it does not need to exist on disk.
 - `PATH@@REV` is for a revision with `@` in its name, such as the tag `pkg@1.0`: `src@@pkg@1.0`. The name can have an `@@` too.
 - Text that names an existing path is always a disk path, also when it contains `@`.
+- Git filters, such as those of Git LFS, are not applied: a file of them on disk is different from the same file in a commit.
 - `/dev/null`, and `nul` on Windows, is an empty read-only file. Git passes it for the missing side of an added or deleted file.
 
 ## Comparison options
@@ -87,7 +88,7 @@ Bytes that do not decode in the encoding of a file are the character U+FFFD in t
 
 A folder on disk is listed without `.git` and without the files that `.gitignore` excludes, unless Git tracks them. If all the files of the folder are excluded, as in a folder with build results, they are all listed.
 
-A submodule is one entry against a commit or the index: modified if another commit is checked out, or if its files changed. Two folders on disk compare the files in it.
+Inside a submodule, `HEAD` is that of the submodule. A submodule is one entry against a commit or the index: modified if another commit is checked out, or if its files changed. Two folders on disk compare the files in it.
 
 | Status | Meaning |
 | --- | --- |

@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant, SystemTime};
 
-use anydiff_core::{CompareOptions, DiffOptions, LinePattern, Locator, PathRules, Whitespace};
+use anydiff_core::{
+    CompareOptions, DiffOptions, LinePattern, Locator, PathRules, Whitespace, parse_sides,
+};
 use interprocess::local_socket::{ListenerOptions, Name, Stream, prelude::*};
 
 /// A comparison for a window to open in a new tab.
@@ -154,10 +156,11 @@ impl Open {
         let mut options = DiffOptions::default();
         let mut has_options = false;
         let mut compare = Vec::new();
+        let mut sides = Vec::new();
         for line in lines.filter(|line| !line.is_empty()) {
             let (key, value) = line.split_once('\t')?;
             match key {
-                "side" => open.sides.push(Locator::parse(value)),
+                "side" => sides.push(value),
                 "output" => open.output = Some(PathBuf::from(value)),
                 "missing_ok" => open.missing_ok = value.parse().ok()?,
                 "started" => {
@@ -180,6 +183,7 @@ impl Open {
                 _ => {}
             }
         }
+        open.sides = parse_sides(sides);
         if open.sides.len() > 3 || (open.output.is_some() != (open.sides.len() == 3)) {
             return None;
         }

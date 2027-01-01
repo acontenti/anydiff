@@ -38,6 +38,7 @@ pub struct Source {
     origin: Origin,
 }
 
+#[derive(Clone)]
 enum Origin {
     Disk {
         path: PathBuf,
@@ -82,36 +83,49 @@ impl Source {
     }
 
     /// Opens the two sides of a comparison with one locator, as [`sides_of_one`] gives them.
-    /// A side that does not have the file or folder, or any commit yet, is empty.
     pub fn open_one(text: &str) -> Result<[Source; 2]> {
         let [left, right] = sides_of_one(text);
-        let missing = |locator: &Locator, error: &Error| match error {
-            Error::NotFound(_) => true,
-            Error::BadRevision { rev, .. } if rev == "HEAD" => {
-                discover(&locator.path).is_ok_and(|(repo, _)| repo.head_id().is_err())
+        Source::open_pair(&left, &right, true)
+    }
+
+    /// Opens the two sides of a comparison. With `missing_ok` a side without the file or folder
+    /// that the other side has is empty.
+    ///
+    /// Against a link in Git, a link on disk is the path that it points to. An empty folder on
+    /// disk is the same as the submodule in Git that it is for.
+    pub fn open_pair(left: &Locator, right: &Locator, missing_ok: bool) -> Result<[Source; 2]> {
+        let one = Source::open(left);
+        let other = on_disk_as_in_git(right, Source::open(right), &one);
+        let one = on_disk_as_in_git(left, one, &other);
+        match (one, other) {
+            (Ok(left), Ok(right)) => Ok([left, right]),
+            (Err(error), Ok(source)) if missing_ok && is_missing(left, &error) => {
+                Ok([Source::missing(left, source.kind), source])
             }
-            _ => false,
-        };
-        let empty = |locator: &Locator, kind: NodeKind| Source {
+            (Ok(source), Err(error)) if missing_ok && is_missing(right, &error) => {
+                let missing = Source::missing(right, source.kind);
+                Ok([source, missing])
+            }
+            // The path is nowhere.
+            (Err(error), Err(nowhere)) if is_missing(left, &error) => Err(nowhere),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        }
+    }
+
+    /// An empty side in the place of a file or folder that the other side has.
+    fn missing(locator: &Locator, kind: NodeKind) -> Source {
+        Source {
             kind: match kind {
                 NodeKind::Dir => NodeKind::Dir,
                 _ => NodeKind::File,
             },
             ..Source::empty_folder(locator)
-        };
-        match (Source::open(&left), Source::open(&right)) {
-            (Ok(left), Ok(right)) => Ok([left, right]),
-            (Err(error), Ok(source)) if missing(&left, &error) => {
-                Ok([empty(&left, source.kind), source])
-            }
-            (Ok(source), Err(error)) if missing(&right, &error) => {
-                let right = empty(&right, source.kind);
-                Ok([source, right])
-            }
-            // The path is nowhere.
-            (Err(error), Err(nowhere)) if missing(&left, &error) => Err(nowhere),
-            (Err(error), _) | (_, Err(error)) => Err(error),
         }
+    }
+
+    /// True for the empty side of a file or folder that does not exist there.
+    pub fn is_missing(&self) -> bool {
+        matches!(self.origin, Origin::Empty) && !is_null_device(&self.locator.path)
     }
 
     pub fn locator(&self) -> &Locator {
@@ -151,6 +165,12 @@ impl Source {
             return Err(Error::IsDir(self.locator.to_string()));
         }
         let (repo, id) = match &self.origin {
+            Origin::Disk { path, .. } if self.kind == NodeKind::Symlink => {
+                return link_text(path);
+            }
+            Origin::Disk { path, .. } if self.kind == NodeKind::Submodule => {
+                return Ok(submodule_text(None, path));
+            }
             Origin::Disk { path, .. } => {
                 return fs::read(path).map_err(|source| Error::Io {
                     path: path.clone(),
@@ -392,17 +412,10 @@ impl EntryReader<'_> {
                     source,
                 };
                 if entry.kind == NodeKind::Submodule {
-                    // The same text as in `git diff`
-                    let text = match (entry.id, crate::compare::submodule_state(&path)) {
-                        (Some(id), _) => id.to_string(),
-                        (None, Some((id, _))) => format!("{id}-dirty"),
-                        (None, None) => String::new(),
-                    };
-                    return Ok(format!("Subproject commit {text}\n").into_bytes());
+                    return Ok(submodule_text(entry.id, &path));
                 }
                 if entry.kind == NodeKind::Symlink {
-                    let target = fs::read_link(&path).map_err(io_err)?;
-                    Ok(target.to_string_lossy().replace('\\', "/").into_bytes())
+                    link_text(&path)
                 } else {
                     fs::read(&path).map_err(io_err)
                 }
@@ -420,6 +433,99 @@ impl EntryReader<'_> {
             (None, None) => unreachable!("a reader has a folder or a repository"),
         }
     }
+}
+
+/// A submodule on disk, as `git diff` shows it. `id` is its commit if it has no changes.
+fn submodule_text(id: Option<ObjectId>, path: &Path) -> Vec<u8> {
+    let state = || crate::compare::submodule_state(path);
+    let text = match id.map(|id| (id, true)).or_else(state) {
+        Some((id, true)) => id.to_string(),
+        Some((id, false)) => format!("{id}-dirty"),
+        None => String::new(),
+    };
+    format!("Subproject commit {text}\n").into_bytes()
+}
+
+/// The path that a link on disk points to, as Git keeps it.
+fn link_text(path: &Path) -> Result<Vec<u8>> {
+    let target = fs::read_link(path).map_err(|source| Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(target.to_string_lossy().replace('\\', "/").into_bytes())
+}
+
+/// True if a side did not open because the file or folder, or any commit, is not there. Any other
+/// error, such as a branch that was deleted, is an error also for a side that can be missing.
+fn is_missing(locator: &Locator, error: &Error) -> bool {
+    if matches!(error, Error::NotFound(_)) {
+        return true;
+    }
+    let (Some(Rev::Commit(rev)), Ok((repo, _))) = (&locator.rev, discover(&locator.path)) else {
+        return false;
+    };
+    if rev == "HEAD" {
+        return repo.head_id().is_err();
+    }
+    // The history names the parent of its first commit so. A shallow clone has an id for it, and
+    // not the commit.
+    let id = rev
+        .strip_suffix('^')
+        .filter(|id| id.bytes().all(|b| b.is_ascii_hexdigit()));
+    let commit = id.and_then(|id| {
+        let object = find_revision(&repo, id).ok()?.object().ok()?;
+        object.peel_to_commit().ok()
+    });
+    commit.is_some_and(|commit| {
+        let shallow = crate::history::shallow_commits(&repo).unwrap_or_default();
+        crate::history::parents(&shallow, &commit).is_empty()
+    })
+}
+
+/// The side `source` of `locator`, for a comparison with `other`. A side on disk is a link or a
+/// submodule as Git has it, if the other side is the same path in Git or is a link or submodule.
+fn on_disk_as_in_git(
+    locator: &Locator,
+    source: Result<Source>,
+    other: &Result<Source>,
+) -> Result<Source> {
+    let path = &locator.path;
+    let (None, Ok(other)) = (&locator.rev, other) else {
+        return source;
+    };
+    let on_disk = |kind: NodeKind| Source {
+        locator: locator.clone(),
+        kind,
+        origin: Origin::Disk {
+            path: std::path::absolute(path).unwrap_or(path.clone()),
+            writable: false,
+        },
+    };
+    if path.is_symlink() {
+        // A link from outside leads to a file of a repository. It is not in that repository.
+        let in_git = other.commit_path().map(|(_, _, rel)| rel);
+        let in_git = in_git.or(other.index_path().map(|(_, rel)| rel));
+        let same = in_git.is_some() && in_git == repository_path(path, true).as_deref();
+        if other.kind == NodeKind::Symlink || (same && other.kind == NodeKind::File) {
+            return Ok(on_disk(NodeKind::Symlink));
+        }
+    }
+    if other.kind != NodeKind::Submodule {
+        return source;
+    }
+    if path.join(".git").exists() {
+        return Ok(on_disk(NodeKind::Submodule));
+    }
+    if fs::read_dir(path).is_ok_and(|mut dir| dir.next().is_none()) {
+        // Without its files the submodule is at the commit of the index.
+        let index = Source::open(&Locator::at_rev(path, "index"));
+        return Ok(Source {
+            locator: locator.clone(),
+            kind: NodeKind::Submodule,
+            origin: index.map_or_else(|_| other.origin.clone(), |index| index.origin),
+        });
+    }
+    source
 }
 
 fn open_disk(locator: &Locator) -> Result<Source> {
@@ -495,12 +601,32 @@ fn open_git(locator: &Locator, rev: &Rev) -> Result<Source> {
             .map(|(outer, _)| outer);
         if let Some(outer) = &repo
             && let Some(rel) = written_in(outer, &locator.path)
-            && let Ok(Some(source)) = open_in(outer, locator, rev, rel)
         {
-            return Ok(source);
+            match open_in(outer, locator, rev, rel) {
+                Ok(Some(source)) => return Ok(source),
+                // The revision is of this repository, which did not have the submodule then.
+                Ok(None) if had_no_submodule(outer, &inner, rev) => {
+                    error = Error::NotFound(locator.to_string());
+                }
+                Ok(None) | Err(_) => {}
+            }
         }
     }
     Err(error)
+}
+
+/// True if a repository is a submodule in the index of the one around it, and was not there in a
+/// revision of that one.
+fn had_no_submodule(outer: &gix::Repository, inner: &gix::Repository, rev: &Rev) -> bool {
+    let (Some(workdir), Ok(index)) = (inner.workdir(), outer.index_or_empty()) else {
+        return false;
+    };
+    let (Some(rel), Rev::Commit(rev)) = (written_in(outer, workdir), rev) else {
+        return false;
+    };
+    let entry = index.entry_by_path(rel.as_bytes().as_bstr());
+    entry.is_some_and(|entry| entry.mode.is_submodule())
+        && matches!(resolve_in_commit(outer, rev, &rel), Ok(None))
 }
 
 /// Opens the path `rel` of a repository at a revision. None if the revision does not have it.
@@ -714,6 +840,11 @@ fn discover_in_git(path: &Path) -> Result<Vec<(gix::Repository, Vec<String>)>> {
         Err(_) => {}
     }
     Ok(found)
+}
+
+/// True if the last commit has a path.
+pub(crate) fn is_in_head(path: &Path) -> bool {
+    Source::open(&Locator::at_rev(path, "HEAD")).is_ok()
 }
 
 /// True if the repository of a path has a revision.

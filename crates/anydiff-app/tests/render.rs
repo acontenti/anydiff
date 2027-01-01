@@ -824,7 +824,14 @@ fn wait_for_history(harness: &mut Harness<'_, App>) {
         !harness.state_mut().history().unwrap().is_loading(),
         "the history did not load"
     );
-    harness.run();
+    // The details of the commit load after the list, and draw frames until then.
+    while harness.try_run().is_err() {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the details did not load"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Runs frames until the comparison that is loading is shown.
@@ -1080,6 +1087,93 @@ fn the_start_screen_shows_uncommitted_changes() {
     harness.run();
     let error = harness.state_mut().start_screen().unwrap().error.clone();
     assert!(error.unwrap().starts_with("Enter a right side"));
+}
+
+#[test]
+fn a_missing_side_stays_empty_and_a_missing_revision_is_an_error() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a.txt", "1\n");
+    repo.commit("first");
+    repo.branch("feature");
+    repo.write("new.txt", "new\n");
+    repo.commit("on the branch");
+    let root = real(repo.path()).display().to_string();
+    let new = format!("{root}{}new.txt", std::path::MAIN_SEPARATOR);
+    let open = |harness: &mut Harness<'_, App>, left: &str| {
+        harness.state_mut().start_screen().unwrap().left = left.to_string();
+        harness.state_mut().start_screen().unwrap().right.clear();
+        harness.run();
+        let compare = format!("{}  Compare", egui_phosphor::regular::ARROWS_LEFT_RIGHT);
+        harness.get_by_label(&compare).click();
+        harness.step();
+        wait_until_loaded(harness);
+    };
+    // The recent list opens a file again that only one of the two branches has.
+    let mut harness = start_harness(App::start(), [1400.0, 620.0]);
+    open(&mut harness, &format!("{new}@main..feature"));
+    let title = format!("{new}@main  vs  {new}@feature");
+    assert_eq!(labels(&mut harness), title);
+    harness.get_by_label(egui_phosphor::regular::PLUS).click();
+    harness.run();
+    harness.get_by_label(&title).click();
+    harness.step();
+    wait_until_loaded(&mut harness);
+    assert_eq!(labels(&mut harness), title);
+
+    // A file that was deleted from disk, with a name that looks like a revision
+    let mut harness = start_harness(App::start(), [1400.0, 620.0]);
+    let odd = format!("{root}{}icon@2x.txt", std::path::MAIN_SEPARATOR);
+    repo.write("icon@2x.txt", "icon\n");
+    repo.commit("icon");
+    std::fs::remove_file(&odd).unwrap();
+    open(&mut harness, &odd);
+    let title = format!("{odd}@HEAD  vs  {odd}");
+    assert_eq!(labels(&mut harness), title);
+    let session = harness.state().session_text();
+    harness.get_by_label(egui_phosphor::regular::PLUS).click();
+    harness.run();
+    harness.get_by_label(&title).click();
+    harness.step();
+    wait_until_loaded(&mut harness);
+    assert_eq!(labels(&mut harness), title);
+    // A new tab has the two sides in its fields.
+    harness.get_by_label(egui_phosphor::regular::PLUS).click();
+    harness.run();
+    let compare = format!("{}  Compare", egui_phosphor::regular::ARROWS_LEFT_RIGHT);
+    harness.get_by_label(&compare).click();
+    harness.step();
+    wait_until_loaded(&mut harness);
+    assert_eq!(labels(&mut harness), title);
+    let app = App::start().with_session(&session, &egui::Context::default());
+    let mut harness = start_harness(app, [1400.0, 620.0]);
+    wait_until_loaded(&mut harness);
+    assert_eq!(labels(&mut harness), title);
+
+    // A file of the recent list that is gone is an error.
+    let gone = repo.path().join("gone.txt");
+    repo.write("gone.txt", "1\n");
+    let mut recents = anydiff_app::Recents::default();
+    let sides = [repo.path().join("a.txt"), gone.clone()].map(anydiff_core::Locator::disk);
+    recents.add(&sides, None);
+    std::fs::remove_file(&gone).unwrap();
+    let mut harness = start_harness(App::start().with_recents(recents), [1400.0, 620.0]);
+    let title = format!("{}  vs  {}", sides[0], sides[1]);
+    harness.get_by_label(&title).click();
+    harness.step();
+    wait_until_loaded(&mut harness);
+    let error = harness.state_mut().start_screen().unwrap().error.clone();
+    assert!(error.unwrap().contains("gone.txt does not exist"));
+
+    // The branch is deleted while its comparison is open.
+    let mut harness = start_harness(App::start(), [1400.0, 620.0]);
+    open(&mut harness, &format!("{root}@feature"));
+    repo.checkout("main");
+    repo.git(&["branch", "-D", "feature"]);
+    harness.key_press(egui::Key::F5);
+    harness.step();
+    wait_until_loaded(&mut harness);
+    let message = harness.state().message().unwrap().to_string();
+    assert!(message.contains("\"feature\""), "{message}");
 }
 
 #[derive(Debug)]

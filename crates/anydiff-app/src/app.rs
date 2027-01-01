@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime};
 use anydiff_core::compare::compare;
 use anydiff_core::content::decode;
 use anydiff_core::{
-    CompareOptions, DiffOptions, Entry, Locator, NodeKind, Pair, Rev, Source, sides_of_one,
+    CompareOptions, DiffOptions, Entry, Locator, NodeKind, Pair, Rev, Source, parse_sides,
+    sides_of_one,
 };
 use egui::{Key, Ui};
 
@@ -237,7 +238,7 @@ impl ClosedTab {
         let mut flags = fields.next()?.split(PATH_SEPARATOR);
         let missing_ok = flags.next()? == "missing";
         let compare = crate::instance::compare_from_words(flags)?;
-        let sides: Vec<Locator> = fields.map(Locator::parse).collect();
+        let sides = parse_sides(fields);
         if !(2..=3).contains(&sides.len()) {
             return None;
         }
@@ -1019,13 +1020,15 @@ impl Session {
             let mut texts = self.shown_texts();
             sides[side] = locator;
             texts[side] = text;
+            // The side that stays can be one that was shown empty.
+            let missing_ok = Source::open(&sides[1 - side]).is_err();
             self.request(
                 Request {
                     compare: self.compare_options(),
                     sides: sides.to_vec(),
                     output: None,
                     over_folders,
-                    missing_ok: false,
+                    missing_ok,
                     remember: true,
                     texts,
                     refresh: false,
@@ -2132,38 +2135,29 @@ impl Session {
             }
             _ => (texts, None),
         };
-        let sides: Vec<Locator> = texts
-            .iter()
-            .map(|t| crate::start::parse_locator(t))
-            .collect();
+        let sides = parse_sides(texts.iter().map(|text| crate::start::unquoted(text)));
         if let Screen::Start(start) = &mut self.screen {
             start.error = None;
         }
-        // A single path is compared with its last commit. The recent list has both sides of such
-        // a comparison, and there too the commit can be without the file.
-        let mut missing_ok = false;
+        // A single path is compared with its last commit, which can be without the file. So can one of
+        // two sides with the same path.
+        let one_path = matches!(sides.as_slice(), [left, right]
+            if left.path == right.path && (left.rev.is_some() || right.rev.is_some()));
+        let mut missing_ok = one_path;
         let sides = match sides.as_slice() {
-            [side] => match Source::open_one(&side.to_string()) {
-                Ok(_) => {
-                    missing_ok = true;
-                    sides_of_one(&side.to_string()).to_vec()
-                }
-                Err(error) => {
-                    if let Screen::Start(start) = &mut self.screen {
-                        start.error = Some(match error {
-                            anydiff_core::Error::NoRepository(path) => format!(
-                                "Enter a right side: {} is not in a Git repository",
-                                path.display()
-                            ),
-                            error => error.to_string(),
-                        });
-                    }
+            [side] => {
+                let outside = anydiff_core::Repository::discover(&side.path).is_err();
+                if let Screen::Start(start) = &mut self.screen
+                    && outside
+                {
+                    start.error = Some(format!(
+                        "Enter a right side: {} is not in a Git repository",
+                        side.path.display()
+                    ));
                     return;
                 }
-            },
-            [left, right] if sides_of_one(&left.to_string()) == [left.clone(), right.clone()] => {
-                missing_ok = Source::open_one(&left.to_string()).is_ok();
-                sides
+                missing_ok = true;
+                sides_of_one(&side.to_string()).to_vec()
             }
             _ => sides,
         };
@@ -3370,51 +3364,8 @@ fn load(
         };
         return Ok(Loaded::Files(input(0)?, input(1)?));
     }
-    if missing_ok {
-        let (left_source, right_source) = (Source::open(left), Source::open(right));
-        // A folder that does not exist on a side, as before the commit that added it,
-        // is an empty folder there.
-        let is_dir = |source: &anydiff_core::Result<Source>| {
-            source.as_ref().is_ok_and(|s| s.kind() == NodeKind::Dir)
-        };
-        match (&left_source, &right_source) {
-            (Err(_), right_dir) if is_dir(right_dir) => {
-                let right_source = right_source.map_err(|e| e.to_string())?;
-                return compare_folders(Source::empty_folder(left), right_source, compare);
-            }
-            (left_dir, Err(_)) if is_dir(left_dir) => {
-                let left_source = left_source.map_err(|e| e.to_string())?;
-                return compare_folders(left_source, Source::empty_folder(right), compare);
-            }
-            _ => {}
-        }
-        if left_source.is_err() || right_source.is_err() {
-            let input = |locator: &Locator, source: anydiff_core::Result<Source>| match source {
-                Ok(source) if source.kind() == NodeKind::Dir => {
-                    Err(format!("{locator} is a folder"))
-                }
-                Ok(source) => file_input(&source),
-                Err(_) => Ok(FileInput {
-                    link: false,
-                    label: locator.to_string(),
-                    path: locator.path.clone(),
-                    revision: locator.rev.as_ref().map(ToString::to_string),
-                    content: None,
-                    disk_path: None,
-                    disk_bytes: None,
-                }),
-            };
-            if let (Err(error), Err(_)) = (&left_source, &right_source) {
-                return Err(error.to_string());
-            }
-            return Ok(Loaded::Files(
-                input(left, left_source)?,
-                input(right, right_source)?,
-            ));
-        }
-    }
-    let left = Source::open(left).map_err(|e| e.to_string())?;
-    let right = Source::open(right).map_err(|e| e.to_string())?;
+    let [left, right] =
+        Source::open_pair(left, right, missing_ok).map_err(|error| error.to_string())?;
     match (left.kind(), right.kind()) {
         (NodeKind::Dir, NodeKind::Dir) => compare_folders(left, right, compare),
         (NodeKind::Dir, _) | (_, NodeKind::Dir) => Err(format!(
@@ -3516,6 +3467,17 @@ fn revision(source: &Source) -> Option<String> {
 }
 
 fn file_input(source: &Source) -> Result<FileInput, String> {
+    if source.is_missing() {
+        return Ok(FileInput {
+            link: false,
+            label: source.locator().to_string(),
+            path: source.locator().path.clone(),
+            revision: source.locator().rev.as_ref().map(ToString::to_string),
+            content: None,
+            disk_path: None,
+            disk_bytes: None,
+        });
+    }
     let bytes = source.read().map_err(|e| e.to_string())?;
     let disk_path = source
         .disk_path()
