@@ -2445,6 +2445,64 @@ fn images_side_by_side_and_their_difference() {
     assert_eq!(binary.differing_pixels(), Some(16 * 12 + 7 * 48));
     harness.run();
     save(&mut harness, "images");
+
+    // The wheel zooms both images around the pointer, and a drag moves them.
+    let scale = |harness: &mut Harness<'_, App>| {
+        let binary = harness.state_mut().file_view().unwrap().binary().unwrap();
+        binary.image_scale(1.0).unwrap()
+    };
+    assert_eq!(scale(&mut harness), 2.0);
+    let center = egui::pos2(250.0, 260.0);
+    harness.hover_at(center);
+    harness.run();
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 300.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    assert!(scale(&mut harness) > 8.0, "{}", scale(&mut harness));
+    harness.drag_at(center);
+    harness.step();
+    harness.hover_at(center + egui::vec2(-120.0, -60.0));
+    harness.step();
+    harness.drop_at(center + egui::vec2(-120.0, -60.0));
+    harness.run();
+    save(&mut harness, "images_zoomed");
+    harness.get_by_label("Actual size").click();
+    harness.run();
+    assert!((scale(&mut harness) - 1.0).abs() < 0.01);
+    harness.get_by_label("Fit to window").click();
+    harness.run();
+    assert_eq!(scale(&mut harness), 2.0);
+
+    // The line of the swipe view follows a drag.
+    harness.get_by_label("Swipe").click();
+    harness.run();
+    for _ in 0..3 {
+        harness.get_by_label("Zoom in").click();
+        harness.run();
+    }
+    save(&mut harness, "image_swipe");
+    let line = |harness: &mut Harness<'_, App>| {
+        let binary = harness.state_mut().file_view().unwrap().binary().unwrap();
+        binary.swipe_line()
+    };
+    assert_eq!(line(&mut harness), 0.5);
+    let from = egui::pos2(500.0, 300.0);
+    harness.hover_at(from);
+    harness.step();
+    harness.drag_at(from);
+    harness.step();
+    harness.hover_at(from + egui::vec2(60.0, 0.0));
+    harness.step();
+    harness.drop_at(from + egui::vec2(60.0, 0.0));
+    harness.run();
+    assert!(line(&mut harness) > 0.55, "{}", line(&mut harness));
+    save(&mut harness, "image_swipe_moved");
+
     harness.get_by_label("Difference").click();
     harness.run();
     save(&mut harness, "image_difference");

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use egui::text::LayoutJob;
-use egui::{Color32, FontId, TextFormat, Ui, vec2};
+use egui::{Color32, FontId, Pos2, Rect, Sense, TextFormat, Ui, Vec2, pos2, vec2};
 
 use crate::colors::Palette;
 use crate::tools::{Tool, Tools};
@@ -19,15 +19,93 @@ const MAX_PIXELS: u64 = 64 * 1024 * 1024;
 pub enum BinaryMode {
     /// The two images side by side.
     Images,
+    /// One image over the other, with a line between the left and the right one.
+    Swipe,
     /// One image that marks the pixels that differ.
     Difference,
     /// The bytes in hexadecimal.
     Hex,
 }
 
+/// A small image is not drawn larger than this when it fits in the window.
+const MAX_FIT: f32 = 2.0;
+
+/// The largest size of a pixel of an image on the screen, in points.
+const MAX_PIXEL: f32 = 64.0;
+
+/// How close to the line of the swipe view the pointer moves it.
+const LINE_REACH: f32 = 8.0;
+
+/// The part of the images on the screen, the same for both.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Zoom {
+    /// The size of an image compared with the size that fits in its view.
+    factor: f32,
+    /// The point of an image in the middle of its view, from 0 to 1 in each direction.
+    center: Vec2,
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Zoom {
+            factor: 1.0,
+            center: vec2(0.5, 0.5),
+        }
+    }
+}
+
+/// Points for each pixel of an image that fits in a view.
+fn fit_scale(view: Vec2, image: Vec2) -> f32 {
+    (view.x / image.x)
+        .min(view.y / image.y)
+        .clamp(0.001, MAX_FIT)
+}
+
+impl Zoom {
+    /// Where an image is drawn in its view. It can be larger than the view.
+    fn place(&self, view: Rect, image: Vec2) -> Rect {
+        let size = image * fit_scale(view.size(), image) * self.factor;
+        // An image that fits is in the middle, and a larger one leaves no empty border.
+        let start = |from: f32, to: f32, size: f32, center: f32| {
+            let middle = (from + to) / 2.0;
+            match size <= to - from {
+                true => middle - size / 2.0,
+                false => (middle - center * size).clamp(to - size, from),
+            }
+        };
+        let x = start(view.left(), view.right(), size.x, self.center.x);
+        let y = start(view.top(), view.bottom(), size.y, self.center.y);
+        Rect::from_min_size(pos2(x, y), size)
+    }
+
+    /// Multiplies the size. The point of the image at `at` stays there.
+    fn scale_at(&mut self, by: f32, at: Pos2, view: Rect, image: Vec2) {
+        let before = self.place(view, image);
+        let fit = fit_scale(view.size(), image);
+        self.factor = (self.factor * by).clamp(0.1, (MAX_PIXEL / fit).max(1.0));
+        let point = (at - before.min) / before.size();
+        let size = image * fit * self.factor;
+        self.center = (view.center() - (at - point * size)) / size;
+        self.keep_inside(view, image);
+    }
+
+    fn move_by(&mut self, delta: Vec2, view: Rect, image: Vec2) {
+        self.center -= delta / (image * fit_scale(view.size(), image) * self.factor);
+        self.keep_inside(view, image);
+    }
+
+    /// Takes the middle of the view as it is drawn, so that it does not go on past the edges.
+    fn keep_inside(&mut self, view: Rect, image: Vec2) {
+        let drawn = self.place(view, image);
+        self.center = (view.center() - drawn.min) / drawn.size();
+    }
+}
+
 /// A decoded image.
 struct Picture {
     image: Arc<egui::ColorImage>,
+    /// Every pixel hides what is behind it.
+    opaque: bool,
     format: &'static str,
     texture: Option<egui::TextureHandle>,
 }
@@ -70,6 +148,13 @@ pub struct BinaryView {
     pub mode: BinaryMode,
     /// The user chose the mode before the images were decoded: it stays.
     mode_chosen: bool,
+    zoom: Zoom,
+    /// The first view of the last frame and the size of its image, for the buttons of the zoom.
+    view: Option<(Rect, Vec2)>,
+    /// The line of the swipe view, from 0 to 1 over the width of the images.
+    line: f32,
+    /// The pointer moves the line.
+    moves_line: bool,
 }
 
 impl BinaryView {
@@ -87,6 +172,10 @@ impl BinaryView {
             job: Some(receiver),
             mode: BinaryMode::Images,
             mode_chosen: false,
+            zoom: Zoom::default(),
+            view: None,
+            line: 0.5,
+            moves_line: false,
         }
     }
 
@@ -144,6 +233,73 @@ impl BinaryView {
             .is_some_and(|d| d.pictures.iter().any(Option::is_some))
     }
 
+    /// True if both sides are images that could be decoded.
+    fn has_two_images(&self) -> bool {
+        self.decoded
+            .as_ref()
+            .is_some_and(|d| d.pictures.iter().all(Option::is_some))
+    }
+
+    /// The size of the first image on the screen, in screen pixels for each of its pixels.
+    pub fn image_scale(&self, pixels_per_point: f32) -> Option<f32> {
+        let (view, image) = self.view?;
+        Some(fit_scale(view.size(), image) * self.zoom.factor * pixels_per_point)
+    }
+
+    /// The place of the line of the swipe view, from 0 at the left to 1.
+    pub fn swipe_line(&self) -> f32 {
+        self.line
+    }
+
+    /// The buttons that change the size of the images.
+    fn zoom_buttons(&mut self, ui: &mut Ui) {
+        use egui_phosphor::regular as icon;
+        let ppp = ui.ctx().pixels_per_point();
+        let (Some((view, image)), Some(scale)) = (self.view, self.image_scale(ppp)) else {
+            return;
+        };
+        let mut by = None;
+        let button = |ui: &mut Ui, text: &str, hint: &str| {
+            let button = ui.button(text).on_hover_text(hint);
+            button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+            button.clicked()
+        };
+        if button(ui, icon::MAGNIFYING_GLASS_MINUS, "Zoom out") {
+            by = Some(1.0 / 1.5);
+        }
+        ui.label(format!("{:.0}%", scale * 100.0));
+        if button(ui, icon::MAGNIFYING_GLASS_PLUS, "Zoom in") {
+            by = Some(1.5);
+        }
+        if button(ui, "1:1", "Actual size") {
+            by = Some(1.0 / scale);
+        }
+        if button(ui, icon::CORNERS_OUT, "Fit to window") {
+            self.zoom = Zoom::default();
+        }
+        if let Some(by) = by {
+            self.zoom.scale_at(by, view.center(), view, image);
+        }
+    }
+
+    /// Zooms with the wheel and moves the images with a drag in a view of an image.
+    fn handle_view(&mut self, ui: &Ui, response: &egui::Response, image: Vec2) {
+        let view = response.rect;
+        if response.double_clicked() {
+            self.zoom = Zoom::default();
+        }
+        if let Some(at) = response.hover_pos() {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+            let by = (scroll / 200.0).exp() * pinch;
+            if by != 1.0 {
+                self.zoom.scale_at(by, at, view, image);
+            }
+        }
+        if response.dragged() && !self.moves_line {
+            self.zoom.move_by(response.drag_delta(), view, image);
+        }
+    }
+
     /// Number of pixels that differ, if both sides are images of the same size.
     pub fn differing_pixels(&self) -> Option<usize> {
         let decoded = self.decoded.as_ref()?;
@@ -182,7 +338,11 @@ impl BinaryView {
             tool = tools_at_left(ui, tools);
             if self.has_images() {
                 let before = self.mode;
-                ui.selectable_value(&mut self.mode, BinaryMode::Images, "Images");
+                ui.selectable_value(&mut self.mode, BinaryMode::Images, "Side by side");
+                if self.has_two_images() {
+                    ui.selectable_value(&mut self.mode, BinaryMode::Swipe, "Swipe")
+                        .on_hover_text("Drag the line between the two images");
+                }
                 if self.differing_pixels().is_some() {
                     ui.selectable_value(&mut self.mode, BinaryMode::Difference, "Difference")
                         .on_hover_text("Different pixels in red");
@@ -201,6 +361,10 @@ impl BinaryView {
                 (None, bytes) => format!("{} differ", count(bytes, "byte", "bytes")),
             };
             ui.label(summary);
+            if self.mode != BinaryMode::Hex {
+                ui.separator();
+                self.zoom_buttons(ui);
+            }
             if tools.history.is_some() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     tool = tool.or(tools.history_button(ui));
@@ -210,43 +374,50 @@ impl BinaryView {
         ui.separator();
         match self.mode {
             BinaryMode::Images => self.show_images(ui, labels),
+            BinaryMode::Swipe => self.show_swipe(ui, labels),
             BinaryMode::Difference => self.show_difference(ui),
             BinaryMode::Hex => self.show_hex(ui, labels, &palette),
         }
         tool
     }
 
+    /// The line under the name of an image: its format, its sizes and the zoom.
+    fn details(&self, side: usize) -> String {
+        let size = self.bytes[side].as_ref().map(|bytes| bytes.len());
+        let pictures = self.decoded.as_ref().map(|d| &d.pictures);
+        let picture = pictures.and_then(|pictures| pictures[side].as_ref());
+        match (picture, size) {
+            (Some(picture), Some(size)) => {
+                let [w, h] = picture.image.resolution();
+                let size = count(size, "byte", "bytes");
+                format!("{} · {w} × {h} · {size}", picture.format)
+            }
+            (None, Some(size)) => format!("Not an image · {}", count(size, "byte", "bytes")),
+            (_, None) => "No file on this side".to_string(),
+        }
+    }
+
     fn show_images(&mut self, ui: &mut Ui, labels: [&str; 2]) {
-        let ctx = ui.ctx().clone();
         let width = (ui.available_width() - 12.0) / 2.0;
         let height = ui.available_height();
+        self.view = None;
         ui.horizontal_top(|ui| {
             for (side, label) in labels.into_iter().enumerate() {
                 ui.allocate_ui(vec2(width, height), |ui| {
                     ui.set_min_width(width);
                     ui.vertical(|ui| {
                         ui.strong(label);
-                        let size = self.bytes[side].as_ref().map(|b| b.len());
-                        let picture = self
-                            .decoded
-                            .as_mut()
-                            .and_then(|d| d.pictures[side].as_mut());
-                        match (picture, size) {
-                            (Some(picture), Some(size)) => {
-                                let [w, h] = picture.image.resolution();
-                                ui.weak(format!(
-                                    "{} · {w} × {h} · {}",
-                                    picture.format,
-                                    count(size, "byte", "bytes")
-                                ));
-                                paint_picture(ui, &ctx, picture, side, width);
-                            }
-                            (None, Some(size)) => {
-                                ui.weak(format!("Not an image · {}", count(size, "byte", "bytes")));
-                            }
-                            (_, None) => {
-                                ui.weak("No file on this side");
-                            }
+                        ui.weak(self.details(side));
+                        let size = vec2(width, ui.available_height());
+                        let Some(image) = self.image_size(side) else {
+                            return;
+                        };
+                        let (_, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+                        self.handle_view(ui, &response, image);
+                        self.view = self.view.or(Some((response.rect, image)));
+                        let drawn = self.zoom.place(response.rect, image);
+                        if let Some(picture) = self.picture(side) {
+                            paint_picture(ui, picture, side, drawn, response.rect);
                         }
                     });
                 });
@@ -257,11 +428,86 @@ impl BinaryView {
         });
     }
 
+    /// An image: the left one, the right one or the difference.
+    fn picture(&mut self, index: usize) -> Option<&mut Picture> {
+        let decoded = self.decoded.as_mut()?;
+        match index {
+            0 | 1 => decoded.pictures[index].as_mut(),
+            _ => decoded.difference.as_mut().map(|(picture, _)| picture),
+        }
+    }
+
+    fn image_size(&mut self, index: usize) -> Option<Vec2> {
+        let [w, h] = self.picture(index)?.image.resolution();
+        Some(vec2(w as f32, h as f32))
+    }
+
+    /// The left image at the left of the line, and the right image at its right.
+    fn show_swipe(&mut self, ui: &mut Ui, labels: [&str; 2]) {
+        let details = [self.details(0), self.details(1)];
+        ui.columns(2, |columns| {
+            for (side, ui) in columns.iter_mut().enumerate() {
+                ui.strong(labels[side]);
+                ui.weak(&details[side]);
+            }
+        });
+        let (Some(left), Some(right)) = (self.image_size(0), self.image_size(1)) else {
+            return;
+        };
+        let (view, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let line_x = |view: &BinaryView| {
+            let images = view.zoom.place(response.rect, left);
+            let images = images.union(view.zoom.place(response.rect, right));
+            let images = images.intersect(response.rect);
+            (images, images.left() + view.line * images.width())
+        };
+        let near = |x: f32, at: Option<Pos2>| at.is_some_and(|at| (at.x - x).abs() <= LINE_REACH);
+        let (images, x) = line_x(self);
+        let pressed = ui.input(|i| i.pointer.press_origin());
+        if response.drag_started() {
+            self.moves_line = near(x, pressed);
+        } else if !response.dragged() {
+            self.moves_line = false;
+        }
+        if self.moves_line
+            && let Some(at) = response.interact_pointer_pos()
+        {
+            self.line = ((at.x - images.left()) / images.width().max(1.0)).clamp(0.0, 1.0);
+        }
+        if self.moves_line || near(x, response.hover_pos()) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        self.handle_view(ui, &response, left);
+        self.view = Some((view, left));
+        let (images, x) = line_x(self);
+        for (side, size) in [left, right].into_iter().enumerate() {
+            let drawn = self.zoom.place(view, size);
+            let part = match side {
+                0 => view.with_max_x(x),
+                _ => view.with_min_x(x),
+            };
+            if let Some(picture) = self.picture(side) {
+                paint_picture(ui, picture, side, drawn, part);
+            }
+        }
+        let palette = Palette::new(ui.visuals().dark_mode);
+        let painter = ui.painter_at(view);
+        let stroke = egui::Stroke::new(2.0, palette.current);
+        painter.vline(x, images.y_range(), stroke);
+        painter.circle_filled(pos2(x, images.center().y), 6.0, palette.current);
+    }
+
     fn show_difference(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        let width = ui.available_width();
-        if let Some((picture, _)) = self.decoded.as_mut().and_then(|d| d.difference.as_mut()) {
-            paint_picture(ui, &ctx, picture, 2, width);
+        self.view = None;
+        let Some(image) = self.image_size(2) else {
+            return;
+        };
+        let (view, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.handle_view(ui, &response, image);
+        self.view = Some((view, image));
+        let drawn = self.zoom.place(view, image);
+        if let Some(picture) = self.picture(2) {
+            paint_picture(ui, picture, 2, drawn, view);
         }
     }
 
@@ -300,24 +546,38 @@ impl BinaryView {
     }
 }
 
-/// Paints an image scaled to fit the width and the height left, never above twice its size.
-fn paint_picture(ui: &mut Ui, ctx: &egui::Context, picture: &mut Picture, id: usize, width: f32) {
+/// Paints an image at `rect`, as far as it is inside `clip`.
+fn paint_picture(ui: &Ui, picture: &mut Picture, id: usize, rect: Rect, clip: Rect) {
+    let ctx = ui.ctx();
     let texture = picture.texture.get_or_insert_with(|| {
         let side = ctx.input(|i| i.max_texture_side);
-        ctx.load_texture(
-            format!("anydiff image {id}"),
-            fit_in(&picture.image, side),
-            egui::TextureOptions::LINEAR,
-        )
+        // The pixels of an enlarged image have sharp edges.
+        let options = egui::TextureOptions {
+            magnification: egui::TextureFilter::Nearest,
+            ..egui::TextureOptions::LINEAR
+        };
+        let name = format!("anydiff image {id}");
+        ctx.load_texture(name, fit_in(&picture.image, side), options)
     });
-    let [w, h] = picture.image.resolution();
-    let (w, h) = (w as f32, h as f32);
-    let scale = (width / w).min(ui.available_height() / h).clamp(0.01, 2.0);
-    let size = vec2(w * scale, h * scale);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    // A checkerboard shows the transparent parts.
+    let shown = rect.intersect(clip);
+    if !shown.is_positive() {
+        return;
+    }
+    let painter = ui.painter_at(shown);
+    if !picture.opaque {
+        paint_checkerboard(&painter, shown);
+    }
+    painter.image(
+        texture.id(),
+        rect,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
+
+/// The background of the transparent parts of an image.
+fn paint_checkerboard(painter: &egui::Painter, rect: Rect) {
     let cell = 8.0;
-    let painter = ui.painter_at(rect);
     let (light, dark) = (Color32::from_gray(200), Color32::from_gray(160));
     let mut y = rect.top();
     let mut row = 0;
@@ -327,7 +587,7 @@ fn paint_picture(ui: &mut Ui, ctx: &egui::Context, picture: &mut Picture, id: us
         while x < rect.right() {
             let color = if column % 2 == 0 { light } else { dark };
             painter.rect_filled(
-                egui::Rect::from_min_size(egui::pos2(x, y), vec2(cell, cell)),
+                Rect::from_min_size(pos2(x, y), vec2(cell, cell)),
                 0.0,
                 color,
             );
@@ -337,12 +597,6 @@ fn paint_picture(ui: &mut Ui, ctx: &egui::Context, picture: &mut Picture, id: us
         y += cell;
         row += 1;
     }
-    painter.image(
-        texture.id(),
-        rect,
-        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        Color32::WHITE,
-    );
 }
 
 /// One row of the hexadecimal view of a side: offset, bytes and their characters.
@@ -445,6 +699,7 @@ fn decode(bytes: Option<&[u8]>) -> Option<Picture> {
         rgba.as_raw(),
     );
     Some(Picture {
+        opaque: rgba.pixels().all(|pixel| pixel.0[3] == 255),
         image: Arc::new(image),
         format: format_name(format),
         texture: None,
@@ -490,6 +745,7 @@ fn difference(left: &Picture, right: &Picture) -> (Picture, usize) {
     (
         Picture {
             image: Arc::new(image),
+            opaque: true,
             format: "Difference",
             texture: None,
         },
@@ -550,6 +806,31 @@ mod tests {
         assert_eq!(small.pixels()[0], red);
         assert_eq!(small.pixels()[2047], blue);
         assert!(Arc::ptr_eq(&fit_in(&image, 8000), &image));
+    }
+
+    #[test]
+    fn zoom_keeps_the_point_under_the_pointer() {
+        let view = Rect::from_min_size(pos2(10.0, 20.0), vec2(400.0, 300.0));
+        let image = vec2(800.0, 300.0);
+        let mut zoom = Zoom::default();
+        // The image fits in the middle.
+        let fit = zoom.place(view, image);
+        assert_eq!(
+            fit,
+            Rect::from_min_size(pos2(10.0, 95.0), vec2(400.0, 150.0))
+        );
+        let at = pos2(110.0, 130.0);
+        let point =
+            |zoom: &Zoom| (at - zoom.place(view, image).min) / zoom.place(view, image).size();
+        let before = point(&zoom);
+        zoom.scale_at(4.0, at, view, image);
+        assert!((point(&zoom) - before).length() < 1e-3);
+        // A drag stops at the edge of the image.
+        zoom.move_by(vec2(9999.0, 9999.0), view, image);
+        assert_eq!(zoom.place(view, image).min, view.min);
+        zoom.move_by(vec2(-10.0, -5.0), view, image);
+        let moved = zoom.place(view, image).min - view.min;
+        assert!((moved - vec2(-10.0, -5.0)).length() < 0.1, "{moved}");
     }
 
     #[test]
