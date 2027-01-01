@@ -53,6 +53,8 @@ pub struct PanelEntry {
     /// Path before this point. None if it was not there.
     old_path: Option<String>,
     changes: Vec<Pair>,
+    /// The history can end here too early, as `HistoryEntry::missing_content`.
+    missing_content: bool,
 }
 
 struct Listed {
@@ -278,6 +280,13 @@ impl HistoryPanel {
                     if response.clicked() {
                         clicked = Some(index);
                     }
+                }
+                if listed.entries.iter().any(|entry| entry.missing_content) {
+                    ui.add_space(4.0);
+                    ui.add(egui::Label::new(RichText::new(
+                        "This partial clone does not have all the files, so the history \
+                         before a rename can be missing. git fetch --refetch --no-filter gets them.",
+                    ).small().weak()).wrap());
                 }
                 if listed.entries.len() == uncommitted {
                     ui.weak(if self.folder {
@@ -621,6 +630,7 @@ fn list(locator: &Locator) -> Result<Listed, String> {
                 path: rel.clone(),
                 old_path: index.is_some().then(|| rel.clone()),
                 changes,
+                missing_content: false,
             });
         }
         // A file that is not in the index can be in HEAD, as after git rm --cached.
@@ -637,6 +647,7 @@ fn list(locator: &Locator) -> Result<Listed, String> {
             path: entry.path,
             old_path: entry.old_path,
             changes: entry.changes,
+            missing_content: entry.missing_content,
         }));
     }
     let names = RefNames::new(&repo, &repo.references().unwrap_or_default());

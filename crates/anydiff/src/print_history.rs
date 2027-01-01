@@ -32,6 +32,12 @@ pub fn print_text(out: &mut impl Write, paint: Paint, entries: &[HistoryEntry]) 
         for change in &entry.changes {
             writeln!(out, "    {}", pair_line(change, paint))?;
         }
+        if let Some(commit) = entry.commit.as_ref().filter(|_| entry.missing_content) {
+            eprintln!(
+                "note: this partial clone does not have all the files. If the path was renamed in {}, its history before is missing. `git fetch --refetch --no-filter` gets the files.",
+                &commit.id.to_string()[..10]
+            );
+        }
     }
     Ok(())
 }
@@ -54,6 +60,7 @@ pub fn print_json(
                 "summary": commit.summary,
                 "path": entry.path,
                 "changes": entry.changes.iter().map(pair_json).collect::<Vec<_>>(),
+                "missing_content": entry.missing_content,
             }),
             // The staged changes: "index" is the revision of their locators, as in `path@index`.
             None => json!({

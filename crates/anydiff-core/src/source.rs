@@ -381,7 +381,7 @@ impl EntryReader<'_> {
                 if entry.kind == NodeKind::Submodule {
                     return Ok(format!("Subproject commit {id}\n").into_bytes());
                 }
-                let mut blob = repo.find_blob(id).map_err(git_err)?;
+                let mut blob = repo.find_blob(id).map_err(|e| object_err(repo, id, e))?;
                 Ok(blob.take_data())
             }
             (None, None) => unreachable!("a reader has a folder or a repository"),
@@ -541,7 +541,10 @@ fn resolve_in_commit(
         .map_err(git_err)?
         .peel_to_commit()
         .map_err(|e| bad_rev(e.to_string()))?;
-    let tree = commit.tree().map_err(git_err)?;
+    let tree_id = commit.tree_id().map_err(git_err)?.detach();
+    let tree = repo
+        .find_tree(tree_id)
+        .map_err(|e| object_err(repo, tree_id, e))?;
     if rel.is_empty() {
         return Ok(Some((commit.id, NodeKind::Dir, tree.id)));
     }
@@ -604,7 +607,11 @@ pub(crate) fn lookup_in_tree(
         if kind != EntryKind::Tree {
             return Ok(None);
         }
-        let next = entry.object().map_err(git_err)?.into_tree();
+        let id = entry.object_id();
+        let next = entry
+            .object()
+            .map_err(|e| object_err(tree.repo, id, e))?
+            .into_tree();
         tree = next;
     }
     Ok(None)
@@ -769,7 +776,7 @@ pub(crate) fn node_kind(kind: EntryKind) -> NodeKind {
 
 fn read_blob(repo: &ThreadSafeRepository, id: ObjectId) -> Result<Vec<u8>> {
     let repo = repo.to_thread_local();
-    let mut blob = repo.find_blob(id).map_err(git_err)?;
+    let mut blob = repo.find_blob(id).map_err(|e| object_err(&repo, id, e))?;
     Ok(blob.take_data())
 }
 
@@ -936,7 +943,9 @@ pub(crate) fn tree_files(
     tree_id: ObjectId,
     prefix: &str,
 ) -> Result<Vec<Entry>> {
-    let tree = repo.find_tree(tree_id).map_err(git_err)?;
+    let tree = repo
+        .find_tree(tree_id)
+        .map_err(|e| object_err(repo, tree_id, e))?;
     let records = tree.traverse().breadthfirst.files().map_err(git_err)?;
     Ok(records
         .into_iter()
@@ -980,6 +989,25 @@ fn list_index(repo: &ThreadSafeRepository, rel: &str) -> Result<Vec<Entry>> {
             }
         })
         .collect())
+}
+
+/// The error of an object that could not be read. A clone made with `--filter` does not have all
+/// the objects, and Git gets them when it needs them.
+pub(crate) fn object_err(
+    repo: &gix::Repository,
+    id: ObjectId,
+    err: impl std::fmt::Display,
+) -> Error {
+    let config = repo.config_snapshot();
+    let partial = repo.remote_names().iter().any(|name| {
+        let option = format!("remote.{}.promisor", name.to_str_lossy());
+        config.boolean(option.as_str()) == Some(true)
+    });
+    if partial && !repo.has_object(id) {
+        Error::Missing(id)
+    } else {
+        git_err(err)
+    }
 }
 
 pub(crate) fn git_err(err: impl std::fmt::Display) -> Error {

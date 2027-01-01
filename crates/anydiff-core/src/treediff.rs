@@ -5,7 +5,7 @@ use gix::bstr::ByteSlice;
 use gix::object::tree::EntryKind;
 
 use crate::Result;
-use crate::source::{Entry, git_err, node_kind, tree_files};
+use crate::source::{Entry, git_err, node_kind, object_err, tree_files};
 
 /// A folder with the same tree id on both sides.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,7 +146,7 @@ fn file_entry(item: &Item, path: String) -> Entry {
 }
 
 pub(crate) fn read_tree(repo: &gix::Repository, id: ObjectId) -> Result<Vec<Item>> {
-    let tree = repo.find_tree(id).map_err(git_err)?;
+    let tree = repo.find_tree(id).map_err(|e| object_err(repo, id, e))?;
     let decoded = tree.decode().map_err(git_err)?;
     Ok(decoded
         .entries
@@ -164,7 +164,7 @@ fn count_files(repo: &gix::Repository, id: ObjectId) -> Result<usize> {
     let mut count = 0;
     let mut stack = vec![id];
     while let Some(id) = stack.pop() {
-        let tree = repo.find_tree(id).map_err(git_err)?;
+        let tree = repo.find_tree(id).map_err(|e| object_err(repo, id, e))?;
         for entry in tree.decode().map_err(git_err)?.entries {
             if entry.mode.is_tree() {
                 stack.push(entry.oid.to_owned());

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gix::{ObjectId, ThreadSafeRepository};
 use rayon::prelude::*;
@@ -91,6 +92,8 @@ pub struct Comparison {
     pub equal_folders: Vec<EqualFolder>,
     /// True if there were too many unpaired files to search for similar content.
     pub similarity_skipped: bool,
+    /// True if a partial clone did not have the content of files that could be moved and modified.
+    pub missing_content: bool,
     /// Rules of `CompareOptions::rules` that found no file, as sentences.
     pub unused_rules: Vec<String>,
 }
@@ -287,6 +290,7 @@ fn pair_files(
     }
 
     let mut similarity_skipped = false;
+    let missing = AtomicBool::new(false);
     if options.detect_moves {
         // Same content
         let mut right_by_id: HashMap<ObjectId, Vec<usize>> = HashMap::new();
@@ -333,8 +337,8 @@ fn pair_files(
         if checks > options.max_similarity_checks {
             similarity_skipped = true;
         } else if checks > 0 {
-            let left_prints = fingerprints(left, &left_entries, &left_rest)?;
-            let right_prints = fingerprints(right, &right_entries, &right_rest)?;
+            let left_prints = fingerprints(left, &left_entries, &left_rest, &missing)?;
+            let right_prints = fingerprints(right, &right_entries, &right_rest, &missing)?;
             let (right_entries, right_rest, right_prints) =
                 (&right_entries, &right_rest, &right_prints);
             let mut candidates: Vec<(u8, bool, usize, usize)> = left_rest
@@ -409,6 +413,7 @@ fn pair_files(
         pairs: result,
         equal_folders,
         similarity_skipped,
+        missing_content: missing.into_inner(),
         unused_rules: Vec::new(),
     })
 }
@@ -877,26 +882,38 @@ fn equal_after_normalizing(
                 if left_entries[i].kind != right_entries[j].kind {
                     return Ok(false);
                 }
-                let a = left_reader.read(&left_entries[i])?;
-                let b = right_reader.read(&right_entries[j])?;
-                Ok(normalize(&a) == normalize(&b))
+                let a = left_reader.read(&left_entries[i]);
+                let b = right_reader.read(&right_entries[j]);
+                // Files with other ids count as modified if their content is not there.
+                if let (Err(Error::Missing(_)), _) | (_, Err(Error::Missing(_))) = (&a, &b) {
+                    return Ok(false);
+                }
+                Ok(normalize(&a?) == normalize(&b?))
             },
         )
         .collect()
 }
 
-/// Fingerprints of the given entries. None for files over `SIMILARITY_MAX_SIZE`.
+/// Fingerprints of the given entries. None for files over `SIMILARITY_MAX_SIZE`, and for files
+/// that a partial clone does not have, which set `missing`.
 fn fingerprints(
     source: ReaderOf<'_>,
     entries: &[Entry],
     indexes: &[usize],
+    missing: &AtomicBool,
 ) -> Result<Vec<Option<Fingerprint>>> {
     indexes
         .par_iter()
         .map_init(
             || source.reader(),
             |reader, &k| {
-                let data = reader.read(&entries[k])?;
+                let data = match reader.read(&entries[k]) {
+                    Err(Error::Missing(_)) => {
+                        missing.store(true, Ordering::Relaxed);
+                        return Ok(None);
+                    }
+                    data => data?,
+                };
                 if data.len() > SIMILARITY_MAX_SIZE {
                     return Ok(None);
                 }

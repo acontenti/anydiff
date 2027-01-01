@@ -595,3 +595,42 @@ fn changes_that_are_not_staged() {
         [(Status::OnlyRight, "other/x.txt".to_string())]
     );
 }
+
+#[test]
+fn a_partial_clone_says_what_is_missing() {
+    let repo = TestRepo::new();
+    for i in 0..3 {
+        repo.write("a.txt", &format!("{}{i}\n", lines("a", 10)));
+        repo.commit(&format!("change {i}"));
+    }
+    repo.rename("a.txt", "b.txt");
+    repo.write("b.txt", &format!("{}more\n", lines("a", 10)));
+    repo.commit("rename");
+    repo.git(&["config", "uploadpack.allowFilter", "true"]);
+    let url = format!("file://{}", repo.path().display()).replace('\\', "/");
+    let clone = |filter: &str, name: &str| {
+        let filter = format!("--filter={filter}");
+        repo.git(&["clone", "-q", "--no-local", &filter, &url, name]);
+        Source::open(&Locator::disk(repo.path().join(name).join("b.txt"))).unwrap()
+    };
+    let options = HistoryOptions::default();
+    // Without the old files the rename is not found, and the entry says so.
+    let source = clone("blob:none", "../blobless");
+    let entries = history(&source, &options).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].missing_content);
+    assert!(!history(&open(&repo, "b.txt", None), &options).unwrap()[0].missing_content);
+    // Folders of commits that are missing stop it, with the command that gets them.
+    let error = history(&clone("tree:0", "../treeless"), &options).unwrap_err();
+    assert!(matches!(error, anydiff_core::Error::Missing(_)), "{error}");
+    assert!(error.to_string().contains("--refetch --no-filter"));
+    repo.git(&[
+        "-C",
+        "../blobless",
+        "fetch",
+        "-q",
+        "--refetch",
+        "--no-filter",
+    ]);
+    assert_eq!(history(&source, &options).unwrap().len(), 4);
+}

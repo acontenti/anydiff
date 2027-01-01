@@ -46,6 +46,11 @@ pub enum Error {
     },
     #[error("Git: {0}")]
     Git(String),
+    #[error(
+        "the object {0} is not in this partial clone. \
+         `git fetch --refetch --no-filter` gets everything that is missing"
+    )]
+    Missing(ObjectId),
     #[error("{0}")]
     Unsupported(String),
     #[error("bad pattern {pattern:?}: {message}")]

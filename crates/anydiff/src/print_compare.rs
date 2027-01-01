@@ -113,6 +113,11 @@ pub fn print_summary(comparison: &Comparison) {
             "note: too many unpaired files to search for similar content. Moved files with changes are listed as D and A."
         );
     }
+    if comparison.missing_content {
+        eprintln!(
+            "note: this partial clone does not have all the files. Some moved files with changes can be listed as D and A."
+        );
+    }
     for rule in &comparison.unused_rules {
         eprintln!("note: --{rule}");
     }
@@ -150,6 +155,7 @@ pub fn print_json(
         "right": right,
         "summary": summary,
         "similarity_skipped": comparison.similarity_skipped,
+        "missing_content": comparison.missing_content,
         "rules": rules_json(rules),
         "unused_rules": comparison.unused_rules,
         "pairs": pairs,

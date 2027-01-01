@@ -1114,6 +1114,7 @@ impl FolderView {
                 c.count(Status::Equal),
             ];
             let similarity_skipped = c.similarity_skipped;
+            let missing_content = c.missing_content;
             let mut filters = self.filters;
             let chips = [
                 (
@@ -1194,6 +1195,10 @@ impl FolderView {
             if similarity_skipped {
                 ui.separator();
                 ui.weak("Too many files to search for moved files with changes");
+            }
+            if missing_content {
+                ui.separator();
+                ui.weak("Partial clone: moved files with changes can be missing");
             }
             if !self.rules.is_empty() {
                 ui.separator();
@@ -1698,6 +1703,7 @@ mod tests {
                 files: 3,
             }],
             similarity_skipped: false,
+            missing_content: false,
             unused_rules: Vec::new(),
         };
         FolderView::new("a".to_string(), "b".to_string(), comparison)
@@ -1715,6 +1721,7 @@ mod tests {
             ],
             equal_folders: Vec::new(),
             similarity_skipped: false,
+            missing_content: false,
             unused_rules: Vec::new(),
         };
         let mut other = comparison.clone();
@@ -1864,6 +1871,7 @@ mod tests {
                 files: 2,
             }],
             similarity_skipped: false,
+            missing_content: false,
             unused_rules: Vec::new(),
         };
         let mut view = FolderView::new("a".to_string(), "b".to_string(), comparison);

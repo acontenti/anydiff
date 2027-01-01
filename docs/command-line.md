@@ -77,6 +77,8 @@ Bytes that do not decode in the encoding of a file are the character U+FFFD in t
 
 A folder on disk is listed without `.git` and without the files that `.gitignore` excludes, unless Git tracks them. If all the files of the folder are excluded, as in a folder with build results, they are all listed.
 
+A submodule is one entry against a commit or the index: modified if another commit is checked out, or if its files changed. Two folders on disk compare the files in it.
+
 | Status | Meaning |
 | --- | --- |
 | `M` | Same path, different content |
@@ -125,6 +127,7 @@ A folder on disk inside a Git working tree takes the blob id of unchanged files 
   - After a merge of a branch that renamed the file, the changes to the old path on the other branch are in the list.
 - A folder lists the changed files of each commit. When the folder was renamed, it follows the old folder that most of its moved files come from.
 - A commit with the same content as one of its parents is skipped, and only that parent is followed, as in `git log`. In a shallow clone the history ends at the oldest commit of the clone.
+- A clone made with `--filter` does not have all the files. A renamed and changed file is not followed there when its old content is missing, and a note says so. `git fetch --refetch --no-filter` gets everything.
 - `-n N` stops after N commits. `--no-follow` stops at a rename. `--json` prints JSON with `root`, the working tree that all paths are relative to.
 
 ## Merge

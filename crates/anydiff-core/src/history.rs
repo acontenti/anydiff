@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
@@ -10,7 +10,7 @@ use crate::compare::{CompareOptions, Pair, PairedBy, Status, compare, compare_tr
 use crate::locator::Locator;
 use crate::similarity::normalize;
 use crate::source::{
-    Entry, NodeKind, Source, discover, git_err, lookup_in_tree, node_kind, tree_files,
+    Entry, NodeKind, Source, discover, git_err, lookup_in_tree, node_kind, object_err, tree_files,
 };
 use crate::{Error, Result};
 
@@ -90,6 +90,9 @@ pub struct HistoryEntry {
     /// with paths relative to the working tree.
     /// A file has one change. A folder has one change per changed file.
     pub changes: Vec<Pair>,
+    /// True if the path is new here, and a partial clone did not have the content of files that
+    /// it could come from. The history ends here then, maybe too early.
+    pub missing_content: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +307,7 @@ fn staged_history(
             path: path.to_string(),
             old_path: old_path.clone(),
             changes,
+            missing_content: false,
         });
     }
     if let (Some(head), Some(old)) = (head, old_path) {
@@ -438,6 +442,8 @@ struct Walker<'a> {
     commits: RefCell<HashMap<ObjectId, CommitData>>,
     /// Results of `lookup`. A parent's lookup is reused when the parent is walked.
     lookups: RefCell<HashMap<(ObjectId, String), Option<Target>>>,
+    /// The last search for an old path found nothing, and did not have all the content.
+    missing_content: Cell<bool>,
     shallow: HashSet<ObjectId>,
 }
 
@@ -466,6 +472,7 @@ impl<'a> Walker<'a> {
             options,
             commits: RefCell::default(),
             lookups: RefCell::default(),
+            missing_content: Cell::new(false),
         })
     }
 
@@ -549,6 +556,7 @@ impl<'a> Walker<'a> {
                 path: path.clone(),
                 old_path: first_change.flatten(),
                 changes,
+                missing_content: self.missing_content.take(),
             });
             for (parent, parent_path) in parents.iter().zip(parent_paths) {
                 if let Some(parent_path) = parent_path {
@@ -583,7 +591,10 @@ impl<'a> Walker<'a> {
         if let Some(result) = self.lookups.borrow().get(&key) {
             return Ok(*result);
         }
-        let found = self.local.find_tree(tree).map_err(git_err)?;
+        let found = self
+            .local
+            .find_tree(tree)
+            .map_err(|e| object_err(&self.local, tree, e))?;
         let result = lookup_in_tree(found, path)?;
         self.lookups.borrow_mut().insert(key, result);
         Ok(result)
@@ -604,13 +615,17 @@ impl<'a> Walker<'a> {
             &self.options.compare,
         )?;
         if !self.is_dir {
-            return Ok(old_file(&comparison.pairs, path));
+            let old = old_file(&comparison.pairs, path);
+            self.missing_content
+                .set(old.is_none() && comparison.missing_content);
+            return Ok(old);
         }
         let (_, folder_id) = self
             .lookup(tree, path)?
             .expect("folder exists in this commit");
         let files = tree_files(&self.local, folder_id, "")?.len();
         let Some(old_folder) = old_folder(&comparison.pairs, path, files) else {
+            self.missing_content.set(comparison.missing_content);
             return Ok(None);
         };
         let is_folder_in_parent = self
@@ -728,9 +743,16 @@ impl<'a> Walker<'a> {
 
     fn similarity(&self, old: ObjectId, new: ObjectId) -> Result<Option<u8>> {
         use crate::similarity::Fingerprint;
-        let read =
-            |id| -> Result<Vec<u8>> { Ok(self.local.find_blob(id).map_err(git_err)?.take_data()) };
-        let (a, b) = (read(old)?, read(new)?);
+        let read = |id| -> Result<Vec<u8>> {
+            let blob = self.local.find_blob(id);
+            Ok(blob
+                .map_err(|e| object_err(&self.local, id, e))?
+                .take_data())
+        };
+        let (a, b) = match (read(old), read(new)) {
+            (Err(Error::Missing(_)), _) | (_, Err(Error::Missing(_))) => return Ok(None),
+            (a, b) => (a?, b?),
+        };
         let score = Fingerprint::new(&normalize(&a)).similarity(&Fingerprint::new(&normalize(&b)));
         Ok(Some(score))
     }
