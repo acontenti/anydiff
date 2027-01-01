@@ -2450,7 +2450,8 @@ impl Session {
                 let label = if unresolved > 0 { "Save anyway" } else { "Save" };
                 save = ui.button(label).clicked();
                 discard |= ui.button("Discard").clicked();
-                cancel = ui.button("Cancel").clicked();
+                cancel =
+                    ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
             });
         });
         let proceed = (save && views.into_iter().all(FileView::save_all)) || discard;

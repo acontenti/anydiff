@@ -4100,3 +4100,19 @@ fn a_long_line_with_many_changed_words_is_drawn_fast() {
     println!("one change {one:?}, many changes {many:?}");
     assert!(many < one * 5 + Duration::from_millis(100));
 }
+
+#[test]
+fn esc_cancels_the_question_about_unsaved_edits() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a", "one\n").write("b", "one\n");
+    let mut harness = start_harness(App::start(), [1000.0, 400.0]);
+    open_and_edit(&mut harness, repo.path().join("a"), repo.path().join("b"));
+    close_window(&mut harness);
+    harness.get_by_label("Discard");
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::Escape);
+    assert!(harness.query_by_label("Discard").is_none());
+    assert_eq!(repo.read("b"), "one\n");
+    // The window asks again the next time.
+    close_window(&mut harness);
+    harness.get_by_label("Discard");
+}
