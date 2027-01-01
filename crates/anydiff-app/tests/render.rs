@@ -1154,26 +1154,49 @@ fn options_of_the_command_line_are_not_saved() {
 }
 
 #[test]
-fn find_from_the_unified_view_and_esc() {
+fn find_in_the_unified_view() {
+    use anydiff_app::{Side, ViewMode};
     use egui::{Key, Modifiers};
     let text: String = (0..200).map(|i| format!("line {i}\n")).collect();
-    let app = App::from_loaded(Loaded::Files(
-        input("a.txt", &text),
-        input("b.txt", &text.replace("line 3\n", "changed\n")),
-    ));
+    let left = text.replace("line 3\n", "gone here\n");
+    let right = text.replace("line 3\n", "here now\n");
+    let app = App::from_loaded(Loaded::Files(input("a.txt", &left), input("b.txt", &right)));
     let mut harness = start_harness(app, [900.0, 400.0]);
-    harness
-        .state_mut()
-        .set_view_mode(anydiff_app::ViewMode::Unified);
+    harness.state_mut().set_view_mode(ViewMode::Unified);
     harness.run();
+    let selected = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().file_view().unwrap();
+        assert_eq!(view.mode, ViewMode::Unified);
+        let side = [Side::Left, Side::Right].map(|side| view.selected_text(side).to_string());
+        (view.cursor().0, side)
+    };
+    // The removed line, then the added one, then the removed one again
     press(&mut harness, Modifiers::COMMAND, Key::F);
+    type_text(&mut harness, "here");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(selected(&mut harness).1[0], "here");
+    save(&mut harness, "find_unified");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(selected(&mut harness).1[1], "here");
+    press(&mut harness, Modifiers::SHIFT, Key::Enter);
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.cursor(), (3, 9));
+    // A match in hidden lines opens them, and comes on the screen.
+    press(&mut harness, Modifiers::COMMAND, Key::A);
     type_text(&mut harness, "line 150");
     press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(selected(&mut harness).0, 150);
     let view = harness.state_mut().file_view().unwrap();
-    assert_eq!(view.mode, anydiff_app::ViewMode::SideBySide);
+    let top = view.unified_top();
+    assert!((130.0..152.0).contains(&top), "{top}");
+    save(&mut harness, "find_unified_hidden");
+    // Side by side shows the same match.
+    harness.state_mut().set_view_mode(ViewMode::SideBySide);
+    harness.run();
+    let view = harness.state_mut().file_view().unwrap();
     assert_eq!(view.cursor(), (150, 8));
     let top = view.top_lines()[1];
-    assert!((130.0..150.0).contains(&top), "{top}");
+    assert!((130.0..151.0).contains(&top), "{top}");
     // Esc closes the bars.
     assert!(harness.query_by_label("Match case").is_some());
     press(&mut harness, Modifiers::NONE, Key::Escape);

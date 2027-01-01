@@ -37,6 +37,9 @@ enum RowKind {
     Fold(u32),
 }
 
+/// Background of the matches of the search.
+const MATCH_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(0xd0, 0xa0, 0x20, 0x70);
+
 /// Unchanged lines that the unified view keeps around each change when it hides the others.
 const FOLD_CONTEXT: u32 = 3;
 
@@ -524,6 +527,8 @@ pub struct FileView {
     /// What `row_starts` was worked out for: the version of each text, the columns, the tab width.
     rows_key: Vec<(u64, usize, usize)>,
     unified_offset: f32,
+    /// A row of the unified view to bring on the screen, with the match selected in it.
+    unified_reveal: Option<usize>,
     horizontal: f32,
     current: Option<usize>,
     /// A change to scroll to in the next frame.
@@ -704,6 +709,7 @@ impl FileView {
             row_counts: vec![None; count],
             rows_key: vec![(u64::MAX, 0, 0); count],
             unified_offset: 0.0,
+            unified_reveal: None,
             horizontal: 0.0,
             current: None,
             pending_jump: None,
@@ -1703,8 +1709,13 @@ impl FileView {
     /// With `collapse`, a long run of unchanged lines is one fold row, except the lines next to changes.
     fn build_rows(&mut self) {
         self.rows_built += 1;
-        self.rows.clear();
-        self.hunk_rows.clear();
+        (self.rows, self.hunk_rows) = self.rows_with(self.collapse);
+    }
+
+    /// The rows of the unified view, and the first row of each change. With `collapse`, unchanged
+    /// lines away from the changes are folded.
+    fn rows_with(&self, collapse: bool) -> (Vec<Row>, Vec<usize>) {
+        let (mut all, mut hunk_rows) = (Vec::new(), Vec::new());
         let (mut i, mut j) = (0, 0);
         let context = |i: u32, j: u32| Row {
             kind: RowKind::Context,
@@ -1714,7 +1725,7 @@ impl FileView {
         let hunks = &self.links[0].blocks.hunks;
         let left_len = self.links[0].blocks.left_len;
         // Unchanged lines from `i` and `j` up to the left line `end`, folded in their middle.
-        let (collapse, unfolded) = (self.collapse, &self.unfolded);
+        let unfolded = &self.unfolded;
         let push_context =
             |rows: &mut Vec<Row>, i: &mut u32, j: &mut u32, end: u32, first: bool, last: bool| {
                 let keep_before = if first { 0 } else { FOLD_CONTEXT };
@@ -1741,20 +1752,20 @@ impl FileView {
             };
         for (index, (left_range, right_range)) in hunks.iter().enumerate() {
             push_context(
-                &mut self.rows,
+                &mut all,
                 &mut i,
                 &mut j,
                 left_range.start,
                 index == 0,
                 false,
             );
-            self.hunk_rows.push(self.rows.len());
-            self.rows.extend(left_range.clone().map(|l| Row {
+            hunk_rows.push(all.len());
+            all.extend(left_range.clone().map(|l| Row {
                 kind: RowKind::Removed,
                 left: Some(l),
                 right: None,
             }));
-            self.rows.extend(right_range.clone().map(|r| Row {
+            all.extend(right_range.clone().map(|r| Row {
                 kind: RowKind::Added,
                 left: None,
                 right: Some(r),
@@ -1762,14 +1773,8 @@ impl FileView {
             i = left_range.end;
             j = right_range.end;
         }
-        push_context(
-            &mut self.rows,
-            &mut i,
-            &mut j,
-            left_len,
-            hunks.is_empty(),
-            true,
-        );
+        push_context(&mut all, &mut i, &mut j, left_len, hunks.is_empty(), true);
+        (all, hunk_rows)
     }
 
     /// Asks a question about saving a pane. `options` has the answers to the questions before it.
@@ -2267,10 +2272,100 @@ impl FileView {
     }
 
     /// Selects the next or previous match in the active pane, wrapping at the ends.
+    /// Selects the next match in the order of the rows of the unified view: removed lines are of
+    /// the left text, and added ones of the right text. An unchanged line counts once.
+    fn find_next_unified(&mut self, regex: &Regex, forward: bool) {
+        // Matches in folded lines count too.
+        let (rows, _) = self.rows_with(false);
+        let line_of = |row: &Row, side: usize| [row.left, row.right][side].map(|l| l as usize);
+        // The side with the text of a row: the active one for an unchanged line
+        let active = self.active;
+        let side_of = |row: &Row| match row.kind {
+            RowKind::Removed => 0,
+            RowKind::Added => 1,
+            RowKind::Context | RowKind::Fold(_) => active,
+        };
+        let mut matches = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            let side = side_of(row);
+            let editor = &self.panes[side].editor;
+            if let Some(line) = line_of(row, side).filter(|&l| l < editor.lines().len()) {
+                let found = regex.find_iter(editor.line(line));
+                matches.extend(found.map(|m| (index, m.start(), side, line, m.range())));
+            }
+        }
+        // The selected match, or the place before the first row on the screen
+        let editor = &self.panes[active].editor;
+        let selected = editor.selection.range();
+        let from = if selected.is_empty() {
+            let top = self.rows.get(self.unified_top_row());
+            let place = |row: &Row| (row.left, row.right);
+            let row = top.and_then(|top| rows.iter().position(|row| place(row) == place(top)));
+            (row.unwrap_or(0), None)
+        } else {
+            let (line, col) = editor.line_col(selected.start);
+            let row = rows
+                .iter()
+                .position(|row| side_of(row) == active && line_of(row, active) == Some(line));
+            (row.unwrap_or(0), Some(col))
+        };
+        let place = |m: &(usize, usize, usize, usize, Range<usize>)| (m.0, Some(m.1));
+        let next = if forward {
+            let next = matches.iter().find(|m| place(m) > from);
+            next.or(matches.first())
+        } else {
+            let before = matches.iter().rev().find(|m| place(m) < from);
+            before.or(matches.last())
+        };
+        let Some((index, _, side, line, range)) = next else {
+            self.message = Some("No match".to_string());
+            return;
+        };
+        let row = rows[*index];
+        self.active = *side;
+        let editor = &mut self.panes[*side].editor;
+        let start = editor.lines()[*line].start;
+        editor.selection = Selection {
+            anchor: start + range.start,
+            head: start + range.end,
+        };
+        let fold = self.rows.iter().find_map(|fold| match fold.kind {
+            RowKind::Fold(hidden) => {
+                let first = fold.left?;
+                (first..first + hidden)
+                    .contains(&row.left?)
+                    .then_some(first)
+            }
+            _ => None,
+        });
+        if let Some(first) = fold.filter(|_| row.kind == RowKind::Context) {
+            self.unfolded.insert(first);
+            self.build_rows();
+        }
+        self.unified_reveal = self.rows.iter().position(|shown| *shown == row);
+        // The same match is in view if the sides are shown next to each other after this.
+        self.reveal_cursor = true;
+        self.center_cursor = true;
+        self.message = None;
+    }
+
+    /// The first row of the unified view on the screen.
+    fn unified_top_row(&self) -> usize {
+        let top = self.unified_offset.max(0.0).ceil();
+        match &self.unified_starts {
+            Some(starts) => starts.partition_point(|&start| (start as f32) < top),
+            None => top as usize,
+        }
+    }
+
     fn find_next(&mut self, forward: bool) {
         let Some(regex) = self.find_regex() else {
             return;
         };
+        if self.mode == ViewMode::Unified && self.merge.is_none() {
+            self.find_next_unified(&regex, forward);
+            return;
+        }
         let editor = &mut self.panes[self.active].editor;
         let text = editor.text();
         let range = editor.selection.range();
@@ -2295,11 +2390,6 @@ impl FileView {
                     head: found.end,
                 };
                 self.reveal_cursor = true;
-                // The selection is shown only side by side.
-                if self.mode == ViewMode::Unified {
-                    self.mode = ViewMode::SideBySide;
-                    self.center_cursor = true;
-                }
                 self.message = None;
             }
             None => self.message = Some("No match".to_string()),
@@ -3389,7 +3479,6 @@ impl FileView {
         let selection_color = ui.visuals().selection.bg_fill;
         let cursor_line = editor.cursor_place().0;
         let current_line_color = ui.visuals().text_color().gamma_multiply(0.06);
-        let match_color = Color32::from_rgba_unmultiplied(0xd0, 0xa0, 0x20, 0x70);
 
         let offset = self.offsets[i];
         let ppp = painter.pixels_per_point();
@@ -3497,7 +3586,7 @@ impl FileView {
                     if spans.is_below(m.start()) {
                         break;
                     }
-                    spans.fill(&text_painter, m.start(), m.end(), 2.0, match_color);
+                    spans.fill(&text_painter, m.start(), m.end(), 2.0, MATCH_COLOR);
                 }
             }
             if selection.start <= range.end && selection.end > range.start && !selection.is_empty()
@@ -4175,6 +4264,20 @@ impl FileView {
         if let Some(target) = self.pending_jump.take() {
             self.unified_offset = start_of(self.hunk_rows[target]) - visible / 3.0;
         }
+        if let Some(row) = self.unified_reveal.take() {
+            let (top, bottom) = (start_of(row), start_of(row + 1));
+            if top < self.unified_offset || bottom > self.unified_offset + visible {
+                self.unified_offset = (top - visible / 3.0).floor();
+            }
+            let editor = &self.panes[self.active].editor;
+            let (line, col) = editor.line_col(editor.selection.range().start);
+            let text = editor.line(line.min(editor.lines().len().saturating_sub(1)));
+            let x = expanded_index(text, col) as f32 * digit_width;
+            let width = text_rect.width();
+            if x < self.horizontal || x > self.horizontal + width - 80.0 {
+                self.horizontal = (x - width / 2.0).max(0.0);
+            }
+        }
         self.unified_offset = clamp_offset(self.unified_offset, total as u32, visible);
         self.horizontal = self.horizontal.clamp(0.0, max_horizontal);
 
@@ -4186,6 +4289,24 @@ impl FileView {
         painter.rect_filled(gutter, 0.0, palette.gutter);
         let text_painter = ui.painter_at(text_rect);
 
+        let regex = self.find_regex();
+        let selection_color = ui.visuals().selection.bg_fill;
+        // The row and the column of the selected match
+        let selected = regex.as_ref().and_then(|_| {
+            let side = self.active;
+            let editor = &self.panes[side].editor;
+            let range = editor.selection.range();
+            let (line, col) = editor.line_col(range.start);
+            let other = [RowKind::Added, RowKind::Removed][side];
+            let on_line =
+                |row: &&Row| row.kind != other && [row.left, row.right][side] == Some(line as u32);
+            let row = self
+                .rows
+                .iter()
+                .find(on_line)
+                .filter(|_| !range.is_empty())?;
+            Some((*row, col))
+        });
         let first = row_of_screen(self.unified_offset);
         let y_of = |row: usize| rect.top() + (start_of(row) - self.unified_offset) * line_height;
         if let Some(current) = self.current.filter(|&c| c < self.hunk_rows.len()) {
@@ -4286,15 +4407,24 @@ impl FileView {
             );
             let galley = text_painter.layout_job(job);
             let origin = pos2(text_rect.left() - self.horizontal, y);
-            // The changed words have a background behind the text, as side by side.
-            if !words.is_empty() {
+            // The changed words, the matches and the selected match have a background behind the
+            // text, as side by side.
+            let spans = std::cell::LazyCell::new(|| {
                 let clip = text_painter.clip_rect();
-                LineSpans::new(&galley, text, origin, wrap, line_height, clip).fill_words(
-                    &text_painter,
-                    text,
-                    words,
-                    word_color,
-                );
+                LineSpans::new(&galley, text, origin, wrap, line_height, clip)
+            });
+            if !words.is_empty() {
+                spans.fill_words(&text_painter, text, words, word_color);
+            }
+            if let Some(regex) = &regex {
+                for m in regex.find_iter(text) {
+                    if spans.is_below(m.start()) {
+                        break;
+                    }
+                    let here = selected == Some((row, m.start()));
+                    let color = if here { selection_color } else { MATCH_COLOR };
+                    spans.fill(&text_painter, m.start(), m.end(), 2.0, color);
+                }
             }
             if self.display.whitespace {
                 crate::text::paint_whitespace(
