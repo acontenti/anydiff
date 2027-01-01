@@ -882,6 +882,27 @@ impl FileView {
         self.display
     }
 
+    /// The commands of the view that are on, for the menu bar of macOS.
+    #[cfg(target_os = "macos")]
+    pub fn checked_commands(&self) -> Vec<Command> {
+        let unified = self.mode == ViewMode::Unified;
+        let mut on = vec![if unified {
+            Command::Unified
+        } else {
+            Command::SideBySide
+        }];
+        for (is_on, command) in [
+            (self.wraps(), Command::WrapLines),
+            (self.display.whitespace, Command::ShowWhitespace),
+            (self.display.sync_scroll, Command::ScrollTogether),
+        ] {
+            if is_on {
+                on.push(command);
+            }
+        }
+        on
+    }
+
     /// Shows the text as `display` says. Scrolling together again aligns the sides at once.
     pub fn set_display(&mut self, display: Display) {
         self.align_sides |= display.sync_scroll && !self.display.sync_scroll;
@@ -3054,7 +3075,7 @@ impl FileView {
         if crate::app::dialog_is_open(ui.ctx()) {
             return;
         }
-        // True if the key was pressed with Shift
+        // The modifiers that the key was pressed with
         let pressed = |i: &egui::InputState, wanted: Key| {
             i.events.iter().find_map(|event| match event {
                 Event::Key {
@@ -3062,7 +3083,7 @@ impl FileView {
                     pressed: true,
                     modifiers,
                     ..
-                } if *key == wanted => Some(modifiers.shift),
+                } if *key == wanted => Some(*modifiers),
                 _ => None,
             })
         };
@@ -3070,14 +3091,14 @@ impl FileView {
             (
                 pressed(i, Key::F7),
                 pressed(i, Key::F3),
-                i.modifiers.command && i.key_pressed(Key::F),
+                pressed(i, Key::F).is_some_and(|m| m.command),
             )
         });
-        if let Some(back) = change {
-            self.step(!back);
+        if let Some(modifiers) = change {
+            self.step(!modifiers.shift);
         }
-        if let Some(back) = found {
-            self.find_next(!back);
+        if let Some(modifiers) = found {
+            self.find_next(!modifiers.shift);
         }
         match &mut self.find {
             Some(bar) if find => bar.focus = true,

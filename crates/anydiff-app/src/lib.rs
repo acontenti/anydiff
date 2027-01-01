@@ -14,6 +14,8 @@ pub mod history_panel;
 pub mod instance;
 pub mod layout;
 mod mac_keys;
+#[cfg(target_os = "macos")]
+mod menu;
 mod palette;
 mod pane;
 pub mod point_picker;

@@ -515,6 +515,19 @@ impl Session {
         }
     }
 
+    /// The commands that are on, for the menu bar of macOS.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn checked_commands(&mut self) -> Vec<Command> {
+        let mut on = self
+            .file_view()
+            .map(|view| view.checked_commands())
+            .unwrap_or_default();
+        if self.shows_files_panel_button() && self.files_panel {
+            on.push(Command::FilesPanel);
+        }
+        on
+    }
+
     /// The file view, if one is shown.
     pub fn file_view(&mut self) -> Option<&mut FileView> {
         match &mut self.screen {

@@ -334,6 +334,10 @@ impl App {
         if cfg!(target_os = "macos") {
             ctx.input_mut(|i| crate::mac_keys::translate(&mut i.events));
         }
+        #[cfg(target_os = "macos")]
+        let chosen = crate::menu::take_chosen(&ctx);
+        #[cfg(not(target_os = "macos"))]
+        let chosen = None;
         let zoom = self.zoom;
         self.tab_mut().follow_zoom(zoom);
         if !self.styled {
@@ -369,6 +373,9 @@ impl App {
         let overlay = self.palette.is_some() || self.sheet || self.about.is_some();
         // A question of the tab, such as the one about unsaved edits, is answered first.
         let question = !overlay && crate::app::dialog_is_open(&ctx);
+        if !overlay && !question {
+            command = command.or(chosen);
+        }
         if palette_key && !question {
             command = Some(Command::Palette);
         } else if sheet_key && !question {
@@ -539,6 +546,18 @@ impl App {
         }
     }
 
+    /// Tells the menu bar which commands can run now, and which are on.
+    #[cfg(target_os = "macos")]
+    fn update_menu(&mut self, ctx: &egui::Context) {
+        let context = self.context();
+        let blocked = crate::app::dialog_is_open(ctx);
+        let available = Command::ALL
+            .into_iter()
+            .filter(|command| !blocked && command.available(&context))
+            .collect();
+        crate::menu::update(available, self.tab_mut().checked_commands());
+    }
+
     /// Runs a command of the palette or of its keys. The commands of the tabs come back as
     /// events, which the tabs then handle.
     fn run_command(&mut self, command: Command, ctx: &egui::Context) -> Option<TabEvent> {
@@ -653,6 +672,8 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
+        #[cfg(target_os = "macos")]
+        self.update_menu(ui.ctx());
         // The exit code of a merge tool tells if the merge is done, so its window closes first.
         #[cfg(target_os = "macos")]
         crate::quit::set_at_once(
@@ -699,7 +720,10 @@ pub fn run(open: Open, listen: bool) -> Result<(), String> {
         native_options(title),
         Box::new(move |cc| {
             #[cfg(target_os = "macos")]
-            crate::quit::watch(&cc.egui_ctx);
+            {
+                crate::quit::watch(&cc.egui_ctx);
+                crate::menu::install(&cc.egui_ctx);
+            }
             let settings = Settings::load(cc.storage);
             let options = open.options.unwrap_or(settings.options);
             let ctx = &cc.egui_ctx;
@@ -750,7 +774,10 @@ pub fn run_merge(
         native_options(title),
         Box::new(move |cc| {
             #[cfg(target_os = "macos")]
-            crate::quit::watch(&cc.egui_ctx);
+            {
+                crate::quit::watch(&cc.egui_ctx);
+                crate::menu::install(&cc.egui_ctx);
+            }
             let settings = Settings::load(cc.storage);
             let options = options.unwrap_or(settings.options);
             let mut app = App::new_merge(sides, output, options, &cc.egui_ctx)
@@ -767,9 +794,15 @@ fn native_options(title: String) -> eframe::NativeOptions {
     eframe::NativeOptions {
         viewport: {
             let builder = egui::ViewportBuilder::default()
-                .with_title(title)
                 .with_inner_size([1400.0, 900.0])
                 .with_min_inner_size([640.0, 360.0]);
+            // eframe gives the first title to the menu of the application too. The window gets
+            // that of the comparison when it is loaded.
+            let builder = if cfg!(target_os = "macos") {
+                builder
+            } else {
+                builder.with_title(title)
+            };
             // The title bar of the app takes the place of that of the system. On macOS it is
             // under the buttons of the system.
             let builder = if window::SYSTEM_BUTTONS {
@@ -787,6 +820,11 @@ fn native_options(title: String) -> eframe::NativeOptions {
         },
         #[cfg(windows)]
         event_loop_builder: Some(Box::new(crate::alt_codes::watch)),
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            builder.with_default_menu(false);
+        })),
         ..Default::default()
     }
 }
