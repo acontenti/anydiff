@@ -1189,18 +1189,18 @@ impl Session {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close = ui
                             .add(egui::Button::new(icon::X).frame(false))
-                            .on_hover_text("Close the list of files (Ctrl+B)")
+                            .on_hover_text(Command::FilesPanel.hint("Close the list of files"))
                             .clicked();
                         if ui
                             .add(egui::Button::new(icon::CARET_DOWN).frame(false))
-                            .on_hover_text("Next file (Alt+Down)")
+                            .on_hover_text(Command::NextFile.hint("Next file"))
                             .clicked()
                         {
                             step = Some(true);
                         }
                         if ui
                             .add(egui::Button::new(icon::CARET_UP).frame(false))
-                            .on_hover_text("Previous file (Alt+Up)")
+                            .on_hover_text(Command::PreviousFile.hint("Previous file"))
                             .clicked()
                         {
                             step = Some(false);
@@ -2263,7 +2263,7 @@ impl Session {
                     }
                     if ui
                         .button(icon::QUESTION)
-                        .on_hover_text("Keyboard shortcuts (F1)")
+                        .on_hover_text(Command::Shortcuts.hint("Keyboard shortcuts"))
                         .clicked()
                     {
                         action = TitleAction::Command(Command::Shortcuts);
@@ -2271,7 +2271,7 @@ impl Session {
                     if !on_start
                         && ui
                             .button(icon::PLUS)
-                            .on_hover_text("New comparison in a new tab (Ctrl+T)")
+                            .on_hover_text(Command::NewTab.hint("New comparison in a new tab"))
                             .clicked()
                     {
                         action = TitleAction::Start;
@@ -2735,11 +2735,11 @@ impl StripLabel {
                 ui.scope_id().with(("anydiff close tab", self.index)),
                 egui::Sense::click(),
             )
-            .on_hover_text(if self.head {
-                "Close the folder comparison and its files (Ctrl+W)"
+            .on_hover_text(Command::CloseTab.hint(if self.head {
+                "Close the folder comparison and its files"
             } else {
-                "Close the tab (Ctrl+W)"
-            });
+                "Close the tab"
+            }));
         close.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Close {}", self.label))
         });

@@ -14,6 +14,7 @@ use regex::{Regex, RegexBuilder};
 
 use crate::binary_view::BinaryView;
 use crate::colors::Palette;
+use crate::commands::{Command, system_keys};
 use crate::editor::{Editor, Motion, Selection, TextChange, TrackedEdit};
 use crate::highlight::LineStyles;
 use crate::layout::{Blocks, HunkKind, Side, clamp_offset, follow_offset};
@@ -807,7 +808,7 @@ impl FileView {
     }
 
     /// Runs a command of the palette that belongs to the file view.
-    pub fn run(&mut self, command: crate::commands::Command, ctx: &egui::Context) {
+    pub fn run(&mut self, command: Command, ctx: &egui::Context) {
         use crate::commands::Command::*;
         let before = self.options;
         let mut display = self.display;
@@ -1923,11 +1924,11 @@ impl FileView {
                             dirty,
                             egui::Button::new(format!("{}  Save", icon::FLOPPY_DISK)),
                         )
-                        .on_hover_text(if self.merge.is_some() {
-                            "Save the result (Ctrl+S)"
+                        .on_hover_text(Command::Save.hint(if self.merge.is_some() {
+                            "Save the result"
                         } else {
-                            "Save the edited side (Ctrl+S)"
-                        })
+                            "Save the edited side"
+                        }))
                         .clicked()
                     {
                         self.save_all();
@@ -1937,7 +1938,7 @@ impl FileView {
                 let finding = self.find.is_some();
                 if ui
                     .selectable_label(finding, icon::MAGNIFYING_GLASS)
-                    .on_hover_text("Find (Ctrl+F)")
+                    .on_hover_text(Command::Find.hint("Find"))
                     .clicked()
                 {
                     self.toggle_find();
@@ -1973,7 +1974,14 @@ impl FileView {
                 if ui.button("Previous").on_hover_text("Shift+Enter").clicked() {
                     search = Some(false);
                 }
-                if ui.button("Next").on_hover_text("Enter, F3").clicked() {
+                if ui
+                    .button("Next")
+                    .on_hover_text(format!(
+                        "Enter, {}",
+                        Command::FindNext.keys().unwrap_or_default()
+                    ))
+                    .clicked()
+                {
                     search = Some(true);
                 }
                 if ui.button("Close").clicked() {
@@ -1998,14 +2006,14 @@ impl FileView {
         }
         if ui
             .button(icon::ARROW_UP)
-            .on_hover_text("Previous change (Shift+F7)")
+            .on_hover_text(Command::PreviousChange.hint("Previous change"))
             .clicked()
         {
             self.step(false);
         }
         if ui
             .button(icon::ARROW_DOWN)
-            .on_hover_text("Next change (F7)")
+            .on_hover_text(Command::NextChange.hint("Next change"))
             .clicked()
         {
             self.step(true);
@@ -3046,19 +3054,30 @@ impl FileView {
         if crate::app::dialog_is_open(ui.ctx()) {
             return;
         }
-        let (f7, f3, find, shift) = ui.input(|i| {
+        // True if the key was pressed with Shift
+        let pressed = |i: &egui::InputState, wanted: Key| {
+            i.events.iter().find_map(|event| match event {
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if *key == wanted => Some(modifiers.shift),
+                _ => None,
+            })
+        };
+        let (change, found, find) = ui.input(|i| {
             (
-                i.key_pressed(Key::F7),
-                i.key_pressed(Key::F3),
+                pressed(i, Key::F7),
+                pressed(i, Key::F3),
                 i.modifiers.command && i.key_pressed(Key::F),
-                i.modifiers.shift,
             )
         });
-        if f7 {
-            self.step(!shift);
+        if let Some(back) = change {
+            self.step(!back);
         }
-        if f3 {
-            self.find_next(!shift);
+        if let Some(back) = found {
+            self.find_next(!back);
         }
         match &mut self.find {
             Some(bar) if find => bar.focus = true,
@@ -3122,6 +3141,11 @@ impl FileView {
     }
 
     fn key(&mut self, key: Key, modifiers: Modifiers, page: usize, writable: bool) {
+        let (key, modifiers) = if cfg!(target_os = "macos") {
+            crate::mac_keys::text_key(key, modifiers)
+        } else {
+            (key, modifiers)
+        };
         let command = modifiers.command;
         let shift = modifiers.shift;
         let editor = &mut self.panes[self.active].editor;
@@ -3725,6 +3749,7 @@ impl FileView {
                 } else {
                     tip
                 };
+                let tip = system_keys(tip);
                 let from_pane = link + usize::from(from_side == Side::Right);
                 let y = rect.top()
                     + (self.row_of(from_pane, from_line) - self.offsets[from_pane])

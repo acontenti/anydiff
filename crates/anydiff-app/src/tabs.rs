@@ -331,6 +331,9 @@ impl App {
 
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        if cfg!(target_os = "macos") {
+            ctx.input_mut(|i| crate::mac_keys::translate(&mut i.events));
+        }
         let zoom = self.zoom;
         self.tab_mut().follow_zoom(zoom);
         if !self.styled {

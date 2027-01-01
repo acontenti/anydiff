@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use anydiff_core::{Comparison, Pair, Status};
 use egui::{Align2, Color32, Key, Sense, Ui, pos2, vec2};
 
+use crate::commands::Command;
 use crate::tools::{Tool, Tools};
 
 /// A node of the folder tree.
@@ -315,8 +316,7 @@ impl FolderView {
     }
 
     /// Runs a command of the palette that belongs to the folder view.
-    pub fn run(&mut self, command: crate::commands::Command) {
-        use crate::commands::Command;
+    pub fn run(&mut self, command: Command) {
         match command {
             Command::Refresh => self.refresh_request = true,
             Command::FilterFiles => self.focus_filter = true,
@@ -1167,7 +1167,7 @@ impl FolderView {
             ui.separator();
             if ui
                 .button(egui_phosphor::regular::ARROW_CLOCKWISE)
-                .on_hover_text("Compare again (F5)")
+                .on_hover_text(Command::Refresh.hint("Compare again"))
                 .clicked()
             {
                 self.refresh_request = true;
@@ -1248,11 +1248,11 @@ impl FolderView {
                     ))
                     .desired_width(width),
             )
-            .on_hover_text(
+            .on_hover_text(Command::FilterFiles.hint(
                 "Show only files whose path contains the text, \
                  or whose name or path matches a pattern with * and ?. \
-                 Several patterns are separated by spaces. (Ctrl+F)",
-            );
+                 Several patterns are separated by spaces.",
+            ));
         if std::mem::take(&mut self.focus_filter) {
             edit.request_focus();
         }

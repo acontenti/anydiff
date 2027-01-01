@@ -241,6 +241,13 @@ fn save(harness: &mut Harness<'_, App>, name: &str) {
     }
 }
 
+/// The key that goes to a line with Ctrl, or with Cmd on macOS.
+const GO_TO_LINE: egui::Key = if cfg!(target_os = "macos") {
+    egui::Key::L
+} else {
+    egui::Key::G
+};
+
 /// Each step of the harness is 0.25 s of input time, and egui takes a press longer than 0.8 s
 /// as a long press. So the button is released after one step.
 fn click(harness: &mut Harness<'_, App>, pos: egui::Pos2) {
@@ -1202,7 +1209,7 @@ fn go_to_line() {
         input("long.txt", &right),
     ));
     let mut harness = start_harness(app, [1000.0, 420.0]);
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::G);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, GO_TO_LINE);
     harness.run();
     harness
         .get_by_role(egui::accesskit::Role::TextInput)
@@ -1215,7 +1222,7 @@ fn go_to_line() {
     assert_eq!(view.cursor_line(), 199);
     save(&mut harness, "go_to_line");
     // A line past the end goes to the last line.
-    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::G);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, GO_TO_LINE);
     harness.run();
     harness
         .get_by_role(egui::accesskit::Role::TextInput)
@@ -4034,7 +4041,7 @@ fn esc_closes_the_bars_from_anywhere() {
     click(&mut harness, egui::pos2(700.0, 160.0));
     press(&mut harness, Modifiers::NONE, Key::Escape);
     assert!(harness.query_by_label("Match case").is_none());
-    press(&mut harness, Modifiers::COMMAND, Key::G);
+    press(&mut harness, Modifiers::COMMAND, GO_TO_LINE);
     type_text(&mut harness, "zz");
     press(&mut harness, Modifiers::NONE, Key::Enter);
     assert!(harness.query_by_label("Go").is_some());

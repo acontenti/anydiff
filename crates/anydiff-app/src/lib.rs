@@ -13,6 +13,7 @@ mod highlight;
 pub mod history_panel;
 pub mod instance;
 pub mod layout;
+mod mac_keys;
 mod palette;
 mod pane;
 pub mod point_picker;

@@ -205,8 +205,38 @@ impl Command {
         }
     }
 
+    /// The keys that a Mac has in the place of the others.
+    fn mac_keys(self) -> Option<&'static str> {
+        Some(match self {
+            NextTab => "Control+Tab",
+            PreviousTab => "Control+Shift+Tab",
+            Shortcuts => "Ctrl+/",
+            Refresh => "Ctrl+R",
+            NextChange => "Ctrl+Alt+Down",
+            PreviousChange => "Ctrl+Alt+Up",
+            FindNext => "Ctrl+G",
+            FindPrevious => "Ctrl+Shift+G",
+            GoToLine => "Ctrl+L",
+            Redo => "Ctrl+Shift+Z",
+            _ => return None,
+        })
+    }
+
+    /// What a button of the command does, with the keys.
+    pub fn hint(self, what: &str) -> String {
+        match self.keys() {
+            Some(keys) => format!("{what} ({keys})"),
+            None => what.to_string(),
+        }
+    }
+
     /// The keys of the command, with Ctrl written as on the system, if it has keys.
     pub fn keys(self) -> Option<String> {
+        if cfg!(target_os = "macos")
+            && let Some(keys) = self.mac_keys()
+        {
+            return Some(system_keys(keys));
+        }
         let keys = match self {
             NewTab => "Ctrl+T",
             CloseTab => "Ctrl+W",
@@ -273,7 +303,21 @@ impl Command {
 }
 
 /// Keys that work in the text but are not commands, for the sheet.
-pub const TEXT_KEYS: [(&str, &str); 10] = [
+pub const TEXT_KEYS: [(&str, &str); 10] = if cfg!(target_os = "macos") {
+    MAC_TEXT_KEYS
+} else {
+    OTHER_TEXT_KEYS
+};
+
+const MAC_TEXT_KEYS: [(&str, &str); 10] = {
+    let mut keys = OTHER_TEXT_KEYS;
+    keys[3].0 = "Ctrl+Left, Ctrl+Right";
+    keys[4].0 = "Ctrl+Up, Ctrl+Down";
+    keys[6].0 = "Alt+Left, Alt+Right";
+    keys
+};
+
+const OTHER_TEXT_KEYS: [(&str, &str); 10] = [
     ("Ctrl+C, Ctrl+X, Ctrl+V", "Copy, cut, paste"),
     ("Ctrl+A", "Select all the text of a side"),
     ("Tab, Shift+Tab", "Indent and unindent"),
@@ -292,12 +336,27 @@ pub const TEXT_KEYS: [(&str, &str); 10] = [
 /// Keys written with Ctrl as the system names it: ⌘ on macOS.
 pub fn system_keys(keys: &str) -> String {
     if cfg!(target_os = "macos") {
-        keys.replace("Ctrl+", "⌘")
-            .replace("Alt+", "⌥")
-            .replace("Shift+", "⇧")
+        mac_symbols(keys)
     } else {
         keys.to_string()
     }
+}
+
+/// The symbols of the keys in the order of the menus of macOS. Control is the Ctrl key of a Mac.
+fn mac_symbols(keys: &str) -> String {
+    [
+        ("Control+Shift+", "⌃⇧"),
+        ("Control+", "⌃"),
+        ("Ctrl+Alt+", "⌥⌘"),
+        ("Ctrl+Shift+", "⇧⌘"),
+        ("Ctrl+", "⌘"),
+        ("Alt+", "⌥"),
+        ("Shift+", "⇧"),
+    ]
+    .iter()
+    .fold(keys.to_string(), |keys, (name, symbol)| {
+        keys.replace(name, symbol)
+    })
 }
 
 #[cfg(test)]
@@ -313,9 +372,17 @@ mod tests {
     }
 
     #[test]
+    fn keys_of_a_mac() {
+        assert_eq!(mac_symbols("Ctrl+Shift+T"), "⇧⌘T");
+        assert_eq!(mac_symbols("Control+Shift+Tab"), "⌃⇧Tab");
+        assert_eq!(mac_symbols("Alt+Left, Alt+Right"), "⌥Left, ⌥Right");
+        assert_eq!(MAC_TEXT_KEYS[6].1, "A word left and right");
+    }
+
+    #[test]
     fn words_find_commands() {
         assert!(NextChange.matches("next ch"));
-        assert!(NextChange.matches("F7"));
+        assert!(NextChange.matches(&NextChange.keys().unwrap()));
         assert!(!NextChange.matches("previous"));
         assert!(TabWidth8.matches("tab 8"));
         assert!(Save.matches(""));

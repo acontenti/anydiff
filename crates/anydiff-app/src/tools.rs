@@ -1,3 +1,4 @@
+use crate::commands::Command;
 use egui::Ui;
 use egui_phosphor::regular as icon;
 
@@ -27,7 +28,7 @@ impl Tools {
     pub fn files_button(&self, ui: &mut Ui) -> Option<Tool> {
         let shown = self.files?;
         toggle(ui, shown, icon::SIDEBAR_SIMPLE)
-            .on_hover_text("List of files at the left (Ctrl+B)")
+            .on_hover_text(Command::FilesPanel.hint("List of files at the left"))
             .clicked()
             .then_some(Tool::Files)
     }

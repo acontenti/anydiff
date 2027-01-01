@@ -30,9 +30,26 @@ The About window shows the version, the copyright, the link to the repository an
 ## Preferences
 
 - Ctrl+Plus and Ctrl+Minus make the text larger and smaller, and Ctrl+0 sets the normal size.
-- F1, or the question mark of the title bar, shows the keyboard shortcuts. Ctrl+Shift+P opens the command palette: type words of the name of a command, or its keys, choose it with the arrows and run it with Enter or a click. It lists only the commands that work on the screen, also those without keys, such as the view options. On macOS, Cmd takes the place of Ctrl.
+- F1, or the question mark of the title bar, shows the keyboard shortcuts. Ctrl+Shift+P opens the command palette: type words of the name of a command, or its keys, choose it with the arrows and run it with Enter or a click. It lists only the commands that work on the screen, also those without keys, such as the view options. On macOS, Cmd takes the place of Ctrl, except for the keys below.
 - The window keeps its size, position, theme, text size, view mode, the hiding of unchanged lines and comparison options, including the pattern of ignored lines, for the next time, in `app.ron` in the same `anydiff` folder as the recent list. On Windows that file is in `anydiff\data`.
 - `--trim-whitespace`, `-w`, `--strict-eol`, `-i` and `-I` on the command line replace the saved comparison options for that window. Only the options that you change in the window are saved.
+
+## macOS
+
+The menu bar has the commands of the window with their keys. These are different from those of the other systems:
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
+| Option+Cmd+Down, Option+Cmd+Up | Next and previous change, also with F7 |
+| Cmd+G, Shift+Cmd+G | Next and previous match, also with F3 |
+| Cmd+L | Go to a line |
+| Cmd+R | Compare the folders again, also with F5 |
+| Cmd+/ | Keyboard shortcuts, also with F1 |
+| Cmd+Left, Cmd+Right | Start and end of the line |
+| Cmd+Up, Cmd+Down | Start and end of the text |
+| Option+Left, Option+Right | A word left and right |
+| Option+Backspace | Delete the word before the cursor |
 
 ## Files
 
