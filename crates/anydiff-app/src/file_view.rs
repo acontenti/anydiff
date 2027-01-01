@@ -1243,6 +1243,11 @@ impl FileView {
         on
     }
 
+    /// Turns off the wrap of a text with a very long line.
+    pub(crate) fn stop_auto_wrap(&mut self) {
+        self.auto_wrap = false;
+    }
+
     /// Shows the text as `display` says. Scrolling together again aligns the sides at once.
     pub fn set_display(&mut self, display: Display) {
         self.align_sides |= display.sync_scroll && !self.display.sync_scroll;

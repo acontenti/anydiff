@@ -544,6 +544,9 @@ impl Session {
             .iter_mut()
             .filter_map(|tab| tab.view.as_mut());
         for view in shown.into_iter().chain(parked) {
+            if new.wrap != old.wrap {
+                view.stop_auto_wrap();
+            }
             view.set_display(change(view.display()));
         }
     }
