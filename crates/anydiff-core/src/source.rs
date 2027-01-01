@@ -585,12 +585,23 @@ fn resolve_in_commit(
     Ok(found.map(|(kind, id)| (commit.id, node_kind(kind), id)))
 }
 
-/// The object that a revision names, as `rev_parse_single`. That one does not find a short id of
+/// The object that a revision names, as `rev_parse_single`. `A...B` is their merge base. That one does not find a short id of
 /// more than 20 bytes among the loose objects.
 pub(crate) fn find_revision<'a>(
     repo: &'a gix::Repository,
     spec: &str,
 ) -> std::result::Result<gix::Id<'a>, String> {
+    if let Some((one, other)) = spec.split_once("...") {
+        let commit = |name: &str| -> std::result::Result<ObjectId, String> {
+            let name = if name.is_empty() { "HEAD" } else { name };
+            let object = find_revision(repo, name)?.object();
+            let commit = object.map_err(|e| e.to_string())?.peel_to_commit();
+            Ok(commit.map_err(|e| e.to_string())?.id)
+        };
+        return repo
+            .merge_base(commit(one)?, commit(other)?)
+            .map_err(|e| e.to_string());
+    }
     repo.rev_parse_single(spec).or_else(|error| {
         with_loose_id(repo, spec)
             .and_then(|spec| repo.rev_parse_single(spec.as_str()).ok())

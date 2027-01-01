@@ -36,6 +36,8 @@ anydiff --history -n 20 lib/parser/lexer.cpp
 
 With one path, the left side is the path at `HEAD` and the right side is the path on disk, so `anydiff .` shows the changes that are not committed, staged or not. `anydiff src@main` compares `src` at `main` with the disk, and `anydiff src@index` shows the changes that are not staged. `--print` and `--json` take one path too. A file that one side does not have is empty there.
 
+`anydiff main...feature` shows what the branch `feature` changed since it left `main`, as a pull request and `git diff main...feature` do. `anydiff src@main...feature` shows it for a file or folder. `anydiff src@main..feature` compares the two branches as they are. An end that is not there is `HEAD`, as in `main...`.
+
 With `--print` and `--json` the exit code is 0 if the sides are equal, 1 if they differ and 2 on error.
 
 `anydiff A B` checks both locators before it opens the tab or starts the window process, so errors reach the caller.
@@ -53,6 +55,7 @@ A locator is `PATH` for a file or folder on disk, or `PATH@REV` for the same pat
 
 - `REV` is a branch, tag, commit hash, `HEAD~2` or `main@{1}`.
 - `index` is the staged version. During a merge, a file with a conflict is there as the current branch has it, and not at all if that branch deleted it. Use `refs/heads/index` for a branch named `index`.
+- `A...B` as `REV` is the commit where the branches `A` and `B` parted, which Git calls the merge base.
 - `PATH` can be in any repository. With `REV` it does not need to exist on disk.
 - `PATH@@REV` is for a revision with `@` in its name, such as the tag `pkg@1.0`: `src@@pkg@1.0`. The name can have an `@@` too.
 - Text that names an existing path is always a disk path, also when it contains `@`.

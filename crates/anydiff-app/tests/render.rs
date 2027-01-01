@@ -3275,6 +3275,60 @@ fn git_points_are_chosen_from_lists() {
 }
 
 #[test]
+fn what_a_branch_changed_is_chosen_in_the_git_dialog() {
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a.txt", "one\n").write("b.txt", "one\n");
+    repo.commit("first");
+    repo.branch("feature");
+    repo.write("a.txt", "two\n");
+    repo.commit("feature work");
+    repo.checkout("main");
+    repo.write("b.txt", "two\n");
+    repo.commit("main work");
+    let root = real(repo.path()).display().to_string();
+    let mut harness = start_harness(App::start(), [1100.0, 760.0]);
+    harness.state_mut().start_screen().unwrap().left = root.clone();
+    harness.run();
+    let open_picker = |harness: &mut Harness<'_, App>| {
+        let mut buttons = harness.get_all_by_label(icon::GIT_BRANCH);
+        buttons.next().unwrap().click();
+        drop(buttons);
+        wait_for_picker(harness);
+    };
+    open_picker(&mut harness);
+    harness.get_by_label_contains("feature work").click();
+    harness.run();
+    harness.get_by_label("The commit where it left").click();
+    harness.run();
+    save(&mut harness, "picker_parted");
+    harness.get_by_label("Use").click();
+    harness.run();
+    let left = format!("{root}@main...feature");
+    assert_eq!(harness.state_mut().start_screen().unwrap().left, left);
+    // The dialog opens again on the same choice.
+    open_picker(&mut harness);
+    harness.get_by_label("Use").click();
+    harness.run();
+    assert_eq!(harness.state_mut().start_screen().unwrap().left, left);
+
+    // The left side alone gives the branch as the right one.
+    harness
+        .get_by_label(&format!("{}  Compare", icon::ARROWS_LEFT_RIGHT))
+        .click();
+    harness.step();
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().visible_paths(),
+        ["a.txt"]
+    );
+    assert_eq!(
+        harness.state().recents()[0],
+        [left, format!("{root}@feature")]
+    );
+}
+
+#[test]
 fn a_tag_with_an_at_sign_and_a_branch_named_index_can_be_chosen() {
     use egui_phosphor::regular as icon;
     let repo = anydiff_testutil::TestRepo::new();

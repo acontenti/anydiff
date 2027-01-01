@@ -14,7 +14,7 @@ const RECENT_LIMIT: usize = 12;
 /// Most paths shown when browsing the paths of a point.
 const PATHS_SHOWN: usize = 300;
 /// Height of the dialog without its lists, with the margins around it.
-const REST_HEIGHT: f32 = 450.0;
+const REST_HEIGHT: f32 = 482.0;
 /// Rows of the lists at least.
 const LIST_ROWS: f32 = 4.0;
 /// Height of the title, the summary and the buttons of the dialog, with the margins around it.
@@ -71,6 +71,10 @@ pub struct PointPicker {
     error: Option<String>,
     /// None for the working tree on disk.
     pub point: Option<Rev>,
+    /// The branch that the point left: the version is the commit where they parted.
+    pub parted_from: Option<String>,
+    /// The branch offered for `parted_from`.
+    base: String,
     /// Path relative to the working tree, with `/`. Empty for the whole repository.
     pub path: String,
     search: String,
@@ -101,6 +105,8 @@ impl PointPicker {
             take_path: true,
             error: None,
             point: None,
+            parted_from: None,
+            base: String::new(),
             path: String::new(),
             search: String::new(),
             tab: Tab::Branches,
@@ -119,9 +125,26 @@ impl PointPicker {
         if !start.trim().is_empty() {
             let locator = crate::start::parse_locator(start);
             picker.point = locator.rev.clone();
+            if let Some(Rev::Commit(rev)) = &locator.rev {
+                picker.choose(rev);
+            }
             picker.open(&locator.path, true, ctx);
         }
         picker
+    }
+
+    /// Chooses a revision, or the commit where two parted for `A...B`.
+    fn choose(&mut self, rev: &str) {
+        let point = match rev.split_once("...") {
+            Some((from, to)) => {
+                let head = |name: &str| if name.is_empty() { "HEAD" } else { name }.to_string();
+                self.parted_from = Some(head(from));
+                self.base = head(from);
+                head(to)
+            }
+            None => rev.to_string(),
+        };
+        self.point = Some(Rev::Commit(point));
     }
 
     /// Starts opening the repository that contains `path` on a background thread.
@@ -185,8 +208,18 @@ impl PointPicker {
         };
         Some(Locator {
             path,
-            rev: self.point.clone(),
+            rev: self.rev(),
         })
+    }
+
+    /// The chosen version: the point, or the commit where it left another branch.
+    fn rev(&self) -> Option<Rev> {
+        match (&self.point, &self.parted_from) {
+            (Some(Rev::Commit(point)), Some(from)) if from != point => {
+                Some(Rev::Commit(format!("{from}...{point}")))
+            }
+            (point, _) => point.clone(),
+        }
     }
 
     /// Takes the results of the background threads.
@@ -214,6 +247,10 @@ impl PointPicker {
                             }
                         }
                         _ => Tab::Branches,
+                    };
+                    self.base = match &self.parted_from {
+                        Some(from) => from.clone(),
+                        None => main_branch(&opened.refs).unwrap_or_default(),
                     };
                     self.opened = Some(opened);
                     self.forget_lists();
@@ -260,7 +297,7 @@ impl PointPicker {
             && self
                 .paths
                 .as_ref()
-                .is_none_or(|(point, _)| *point != self.point)
+                .is_none_or(|(point, _)| *point != self.rev())
         {
             self.list_paths(ctx);
         }
@@ -293,7 +330,7 @@ impl PointPicker {
             return;
         };
         let (sender, receiver) = channel();
-        let point = self.point.clone();
+        let point = self.rev();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let locator = Locator {
@@ -309,7 +346,7 @@ impl PointPicker {
         });
         self.error = None;
         self.paths = None;
-        self.paths_point = self.point.clone();
+        self.paths_point = self.rev();
         self.paths_loading = Some(receiver);
     }
 
@@ -462,7 +499,12 @@ impl PointPicker {
         let version = match &self.point {
             None => "on disk".to_string(),
             Some(Rev::Index) => "staged".to_string(),
-            Some(Rev::Commit(rev)) => format!("at {}", short_rev(rev)),
+            Some(Rev::Commit(rev)) => match &self.parted_from {
+                Some(from) if from != rev => {
+                    format!("where {} left {}", short_rev(rev), short_rev(from))
+                }
+                _ => format!("at {}", short_rev(rev)),
+            },
         };
         egui::Frame::new()
             .fill(ui.visuals().faint_bg_color)
@@ -577,12 +619,13 @@ impl PointPicker {
                             short(commit),
                             commit.summary
                         );
-                        let selected = self.point == Some(Rev::Commit(text.clone()));
+                        let text = text.clone();
+                        let selected = self.rev() == Some(Rev::Commit(text.clone()));
                         let mut job = egui::text::LayoutJob::default();
                         append_text(&mut job, ui, &label, ui.visuals().text_color());
                         let response = choice_row(ui, selected, job);
                         if response.clicked() || response.double_clicked() {
-                            self.point = Some(Rev::Commit(text.clone()));
+                            self.choose(&text);
                             use_now |= response.double_clicked();
                         }
                     }
@@ -673,10 +716,50 @@ impl PointPicker {
                     }
                 });
         });
+        self.parted_row(ui);
         if use_now {
             return self.locator().map(|l| l.to_string());
         }
         None
+    }
+
+    /// The choice of the commit where the point left another branch.
+    fn parted_row(&mut self, ui: &mut Ui) {
+        let Some(opened) = &self.opened else {
+            return;
+        };
+        let commit = matches!(self.point, Some(Rev::Commit(_)));
+        let branches: Vec<String> = opened
+            .refs
+            .iter()
+            .filter(|r| r.kind != RefKind::Tag)
+            .map(rev_of)
+            .collect();
+        ui.add_enabled_ui(commit && !branches.is_empty(), |ui| {
+            ui.horizontal(|ui| {
+                let mut on = self.parted_from.is_some();
+                ui.checkbox(&mut on, "The commit where it left")
+                    .on_hover_text(
+                        "As the left side, with the same version as the right side, \
+                         it shows only what the branch changed, as in a pull request",
+                    );
+                egui::ComboBox::from_id_salt("anydiff picker parted from")
+                    .selected_text(short_rev(&self.base))
+                    .show_ui(ui, |ui| {
+                        for branch in branches {
+                            let label = branch.clone();
+                            if ui.selectable_value(&mut self.base, branch, label).clicked() {
+                                on = true;
+                            }
+                        }
+                    })
+                    .response
+                    .widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Branch that it left")
+                    });
+                self.parted_from = on.then(|| self.base.clone());
+            });
+        });
     }
 
     /// The branch or tag whose commits the list has.
@@ -788,6 +871,16 @@ impl PointPicker {
             self.path = path;
         }
     }
+}
+
+/// The branch that others leave: `main` or `master`, here or of a remote, or else the first one.
+fn main_branch(refs: &[Reference]) -> Option<String> {
+    let branches = || refs.iter().filter(|r| r.kind != RefKind::Tag);
+    ["main", "master", "origin/main", "origin/master"]
+        .into_iter()
+        .find_map(|name| branches().find(|r| r.name == name))
+        .or_else(|| branches().next())
+        .map(rev_of)
 }
 
 /// Adds a part of a row with this color.

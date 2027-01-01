@@ -30,6 +30,7 @@ Without files the tab shows a screen that chooses them.
 
 With one PATH of a Git repository, anydiff compares the last commit with the disk, as in
 `anydiff .` for the changes that are not committed. PATH@REV is compared with the disk too.
+A...B, or PATH@A...B, is what the branch B changed since it left A.
 
 With three files, anydiff merges the changes from BASE to LEFT and from BASE to RIGHT.
 The window saves the result to --output, or to BASE if it is a file on disk. With --wait the

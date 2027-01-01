@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Rev {
     /// Any revision that Git resolves to a commit: branch, tag, hash, `HEAD~2`, `main@{1}`.
+    /// `A...B` is the commit where the two parted.
     Commit(String),
     /// The staged version.
     Index,
@@ -112,15 +113,34 @@ impl Locator {
     }
 }
 
-/// The two sides of a comparison with one locator. A path on disk is compared with the last commit,
-/// and a path at a revision with the same path on disk.
+/// The two sides of a comparison with one locator.
+///
+/// - A path on disk is compared with the last commit.
+/// - `PATH@A...B` is what `B` changed since it left `A`, and `PATH@A..B` compares both, as in
+///   `git diff`. `A...B` alone is the current folder. An end that is not there is `HEAD`.
+/// - A path at any other revision is compared with the same path on disk.
 pub fn sides_of_one(text: &str) -> [Locator; 2] {
-    let locator = Locator::parse(text);
-    let disk = Locator::disk(&locator.path);
-    match locator.rev {
-        None => [Locator::at_rev(&locator.path, "HEAD"), disk],
-        Some(_) => [locator, disk],
+    let mut locator = Locator::parse(text);
+    if locator.rev.is_none() && text.contains("...") && !locator.path.exists() {
+        locator = Locator::at_rev(".", text);
     }
+    let Some(Rev::Commit(rev)) = &locator.rev else {
+        let disk = Locator::disk(&locator.path);
+        return match locator.rev {
+            None => [Locator::at_rev(&locator.path, "HEAD"), disk],
+            Some(_) => [locator, disk],
+        };
+    };
+    let at = |rev: &str| Locator::at_rev(&locator.path, if rev.is_empty() { "HEAD" } else { rev });
+    if let Some((_, to)) = rev.split_once("...") {
+        let to = at(to);
+        return [locator, to];
+    }
+    if let Some((from, to)) = rev.split_once("..") {
+        return [at(from), at(to)];
+    }
+    let disk = Locator::disk(&locator.path);
+    [locator, disk]
 }
 
 impl fmt::Display for Locator {

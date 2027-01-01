@@ -708,3 +708,65 @@ fn one_path_is_compared_with_its_last_commit() {
     let wrong = anydiff(&repo, &["--print", "a.txt@nowhere"]);
     assert_eq!(wrong.status.code(), Some(2));
 }
+
+#[test]
+fn what_a_branch_changed() {
+    let repo = TestRepo::new();
+    repo.write("sub/a.txt", "1\n").write("b.txt", "b\n");
+    repo.commit("first");
+    repo.branch("feature/x");
+    repo.write("sub/a.txt", "branch\n")
+        .write("sub/new.txt", "new\n");
+    repo.commit("on the branch");
+    repo.checkout("main");
+    repo.write("b.txt", "main\n");
+    repo.commit("on main");
+
+    let list = |args: &[&str]| {
+        let output = anydiff(&repo, &[&["--print", "--color", "never"], args].concat());
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        let mut lines: Vec<String> = stdout(&output)
+            .lines()
+            .map(|line| line.replace("     ", " "))
+            .collect();
+        lines.sort_unstable();
+        lines
+    };
+    let branch = ["A sub/new.txt", "M sub/a.txt"];
+    let git = repo.git(&["diff", "--name-status", "main...feature/x"]);
+    let mut git: Vec<String> = git.lines().map(|line| line.replace('\t', " ")).collect();
+    git.sort_unstable();
+    assert_eq!(git, branch);
+    assert_eq!(list(&["main...feature/x"]), branch);
+    assert_eq!(list(&["@main...feature/x"]), branch);
+    assert_eq!(list(&["@main...feature/x", "@feature/x"]), branch);
+    assert_eq!(list(&["sub@main...feature/x"]), ["A new.txt", "M a.txt"]);
+    // Both branches as they are
+    assert_eq!(
+        list(&["@main..feature/x"]),
+        ["A sub/new.txt", "M b.txt", "M sub/a.txt"]
+    );
+    // An end that is not there is HEAD, which is main here.
+    assert_eq!(list(&["feature/x..."]), ["M b.txt"]);
+    // The branch added the file.
+    let file = anydiff(
+        &repo,
+        &[
+            "--print",
+            "--color",
+            "never",
+            "sub/new.txt@main...feature/x",
+        ],
+    );
+    assert!(stdout(&file).ends_with("+new\n"), "{}", stderr(&file));
+
+    repo.git(&["checkout", "-q", "--orphan", "other"]);
+    repo.commit("without a parent");
+    let parted = anydiff(&repo, &["--print", "main...other"]);
+    assert_eq!(parted.status.code(), Some(2));
+    assert!(
+        stderr(&parted).contains("main...other"),
+        "{}",
+        stderr(&parted)
+    );
+}
