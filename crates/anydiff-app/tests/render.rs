@@ -1704,10 +1704,12 @@ fn open_and_show_are_offered_for_files_on_disk() {
         !harness.get_by_label(label).accesskit_node().is_disabled()
     };
     let open_left = format!("{}  Open the left file", icon::ARROW_SQUARE_OUT);
-    let show_right = format!(
-        "{}  Show the right one in the file manager",
-        icon::FOLDER_OPEN
-    );
+    let manager = if cfg!(target_os = "macos") {
+        "Finder"
+    } else {
+        "file manager"
+    };
+    let show_right = format!("{}  Show the right one in the {manager}", icon::FOLDER_OPEN);
 
     // Folders on disk: the file can be opened on both sides.
     let repo = anydiff_testutil::TestRepo::new();

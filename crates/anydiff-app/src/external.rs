@@ -2,6 +2,13 @@
 
 use std::path::Path;
 
+/// What the window calls the file manager.
+pub const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
+    "Finder"
+} else {
+    "file manager"
+};
+
 /// Opens a file with the default app of the system, or with `reveal`,
 /// shows it in the file manager, selected where the file manager can do that.
 pub fn open(path: &Path, reveal: bool) -> Result<(), String> {

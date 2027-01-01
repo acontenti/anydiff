@@ -2692,7 +2692,11 @@ impl FileView {
                         ui.close();
                     }
                     if ui
-                        .button(format!("{}  Show in the file manager", icon::FOLDER_OPEN))
+                        .button(format!(
+                            "{}  Show in the {}",
+                            icon::FOLDER_OPEN,
+                            crate::external::FILE_MANAGER
+                        ))
                         .clicked()
                     {
                         external = Some((path.clone(), true));

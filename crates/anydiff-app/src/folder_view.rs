@@ -816,8 +816,9 @@ impl FolderView {
                 .add_enabled(
                     path.is_some(),
                     egui::Button::new(format!(
-                        "{}  Show the {name} one in the file manager",
-                        icon::FOLDER_OPEN
+                        "{}  Show the {name} one in the {}",
+                        icon::FOLDER_OPEN,
+                        crate::external::FILE_MANAGER
                     )),
                 )
                 .clicked()
