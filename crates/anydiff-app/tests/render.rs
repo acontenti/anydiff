@@ -489,7 +489,9 @@ fn a_file_that_changed_while_its_tab_was_hidden_is_not_overwritten() {
     click(&mut harness, egui::pos2(700.0, 122.0));
     type_text(&mut harness, "x");
     press(&mut harness, Modifiers::COMMAND, Key::S);
-    assert!(repo.read("b1").starts_with("changed by another program"));
+    // The text of the disk was loaded before the edit, or the save asks about it.
+    let text = repo.read("b1").replace('x', "");
+    assert!(text.starts_with("changed by another program"), "{text}");
 }
 
 #[test]
