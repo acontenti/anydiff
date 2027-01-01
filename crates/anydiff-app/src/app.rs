@@ -532,6 +532,7 @@ impl Session {
             tab_width: choose(new.tab_width, old.tab_width, display.tab_width),
             wrap: choose(new.wrap, old.wrap, display.wrap),
             sync_scroll: choose(new.sync_scroll, old.sync_scroll, display.sync_scroll),
+            moved_lines: choose(new.moved_lines, old.moved_lines, display.moved_lines),
         };
         self.display = change(self.display);
         let shown = match &mut self.screen {

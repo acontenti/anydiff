@@ -74,13 +74,14 @@ impl Settings {
             self.collapse.side_by_side,
             self.zoom
         ) + &format!(
-            "restore_tabs={}\nshow_whitespace={}\ntab_width={}\nwrap_lines={}\nsync_scroll={}\n\
+            "restore_tabs={}\nshow_whitespace={}\ntab_width={}\nwrap_lines={}\nsync_scroll={}\nmoved_lines={}\n\
              files_panel={}\nfiles_panel_width={}\nhistory_details={}\nignore_case={}\nignore_lines={}\n",
             self.restore_tabs,
             self.display.whitespace,
             self.display.tab_width,
             self.display.wrap,
             self.display.sync_scroll,
+            self.display.moved_lines,
             self.files_panel,
             self.files_panel_width,
             self.history_details,
@@ -156,6 +157,11 @@ impl Settings {
                         settings.display.sync_scroll = value;
                     }
                 }
+                ("moved_lines", value) => {
+                    if let Ok(value) = value.parse() {
+                        settings.display.moved_lines = value;
+                    }
+                }
                 ("files_panel", value) => {
                     if let Ok(value) = value.parse() {
                         settings.files_panel = value;
@@ -219,6 +225,7 @@ mod tests {
                 tab_width: 8,
                 wrap: true,
                 sync_scroll: false,
+                moved_lines: false,
             },
             files_panel: false,
             files_panel_width: 333.5,

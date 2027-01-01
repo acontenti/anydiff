@@ -146,6 +146,7 @@ fn text(ui: &mut Ui, display: &mut Display) {
     ui.checkbox(&mut display.whitespace, "Show whitespace");
     ui.checkbox(&mut display.wrap, "Wrap lines");
     ui.checkbox(&mut display.sync_scroll, "Synchronize scrolling");
+    ui.checkbox(&mut display.moved_lines, "Detect moved lines");
     ui.horizontal(|ui| {
         ui.label("Tab width");
         for width in crate::text::TAB_WIDTHS {

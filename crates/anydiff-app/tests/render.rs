@@ -1771,6 +1771,45 @@ fn collapsed_lines_follow_edits() {
 }
 
 #[test]
+fn moved_lines_have_their_own_color() {
+    let helper =
+        "fn helper(value: usize) -> usize {\n    let twice = value * 2;\n    twice + 1\n}\n\n";
+    let rest: String = (1..=12)
+        .map(|i| format!("const C{i}: u32 = {i};\n"))
+        .collect();
+    let left = format!("{helper}{rest}");
+    let right = format!("{rest}\n{helper}fn added() {{}}\n");
+    let app = App::from_loaded(Loaded::Files(
+        input("a.rs@HEAD", &left),
+        input("a.rs", &right),
+    ));
+    let mut harness = start_harness(app, [1000.0, 480.0]);
+    save(&mut harness, "moved_lines");
+    // The menu of a moved line goes to its other place.
+    let at = egui::pos2(100.0, 140.0);
+    harness.hover_at(at);
+    harness.run();
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    harness.run();
+    save(&mut harness, "moved_lines_menu");
+    harness.get_by_label_contains("Go to right line 14").click();
+    harness.run();
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.cursor(), (13, 0));
+    view.mode = anydiff_app::ViewMode::Unified;
+    harness.run();
+    save(&mut harness, "moved_lines_unified");
+}
+
+#[test]
 fn folder_name_filter() {
     let (_repo, app) = folder_app();
     let mut harness = start_harness(app, [900.0, 300.0]);

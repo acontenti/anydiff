@@ -35,7 +35,7 @@ The About window shows the version, the copyright, the link to the repository an
 
 - The gear of the title bar, or Ctrl+Comma, opens the settings. They apply to every tab at once and are kept for the next time.
   - The theme and the size of the text.
-  - Visible whitespace, line wrap, synchronized scrolling and tab width. The view options of the toolbar change them for one comparison.
+  - Visible whitespace, line wrap, synchronized scrolling, moved lines and tab width. The view options of the toolbar change them for one comparison.
   - "Reopen tabs on startup" restores the tabs of the last session when anydiff starts without arguments. Tabs with pasted text and merge tool windows are not restored.
   - On Windows, "Add "Compare with anydiff" to the Explorer context menu" works for files and folders. On Windows 11 the item is under "Show more options". Select two files or folders to compare them. With one selected, it becomes the left side, and the next one becomes the right side. The menu starts the executable that added it. If you move the executable, turn the option off and on again.
 - Ctrl+Plus and Ctrl+Minus make the text larger and smaller, and Ctrl+0 sets the normal size.
@@ -66,6 +66,7 @@ The menu bar has the commands of the window with their keys. These are different
 ## Files
 
 - Changed blocks are colored and joined by bands. Changed words have a stronger color.
+- Lines that are removed at one place and added at another are purple, with the line that they moved to or from. A moved block has at least 20 letters and digits, as in `git diff --color-moved`. Right-click it and choose "Go to line" to see its other place. "Detect moved lines" in the view options turns this off.
 - Text has syntax colors for the languages that bat knows, such as Rust, C++, Python, TypeScript, TOML and Markdown. The extension of the file selects the language.
 - The two sides scroll together and keep the middle line aligned. Each side has a scroll bar on its outer edge that marks every change, and the unified view has one at the right. A click on it goes to that place when the button is released. A drag moves the text as far as the pointer, and goes on until the button is released, also away from the bar. The bars under the text, for long lines, work the same way. The mouse wheel scrolls 3 whole lines for each notch, and a touchpad one line at a time.
 - The header of each side shows the file name, the folder, the revision, and a lock for a read-only side or a pencil for an editable one.

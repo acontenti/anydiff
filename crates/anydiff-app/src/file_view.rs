@@ -5,7 +5,10 @@ use std::sync::mpsc::{Receiver, channel};
 
 use anydiff_core::content::{encode, missing_character};
 use anydiff_core::diff::diff;
-use anydiff_core::{ChunkKind, DiffOptions, Merge, MergeChunk, TextDiff, TextFormat, Whitespace};
+use anydiff_core::{
+    ChunkKind, DiffOptions, Merge, MergeChunk, MovedBlock, TextDiff, TextFormat, Whitespace,
+    moved_blocks,
+};
 use egui::epaint::text::cursor::CCursor;
 use egui::text::Galley;
 use egui::{
@@ -198,6 +201,8 @@ pub struct Display {
     pub wrap: bool,
     /// Scroll the sides together, so that the changes stay side by side.
     pub sync_scroll: bool,
+    /// Give the lines that moved a color of their own.
+    pub moved_lines: bool,
 }
 
 impl Default for Display {
@@ -207,6 +212,23 @@ impl Default for Display {
             tab_width: 4,
             wrap: false,
             sync_scroll: true,
+            moved_lines: true,
+        }
+    }
+}
+
+/// The comparison of two texts.
+struct Compared {
+    diff: TextDiff,
+    moved: Vec<MovedBlock>,
+}
+
+impl Compared {
+    fn new(left: &str, right: &str, options: &DiffOptions) -> Compared {
+        let diff = diff(left, right, options);
+        Compared {
+            moved: moved_blocks(left, right, &diff.hunks, options),
+            diff,
         }
     }
 }
@@ -609,6 +631,8 @@ pub struct FileView {
     options: DiffOptions,
     /// The comparison of two panes. Empty for a merge.
     diff: TextDiff,
+    /// The lines that `diff` removes at one place and adds at another.
+    moved: Vec<MovedBlock>,
     /// One link between each two neighbor panes.
     links: Vec<Link>,
     merge: Option<MergeState>,
@@ -678,7 +702,7 @@ pub struct FileView {
     reveal_cursor: bool,
     /// Editor versions of the two panes that `diff` was computed for.
     diff_versions: [u64; 2],
-    diff_job: Option<Receiver<([u64; 2], TextDiff)>>,
+    diff_job: Option<Receiver<([u64; 2], Compared)>>,
     find: Option<FindBar>,
     /// The text had the focus in the last frame.
     text_focused: bool,
@@ -710,6 +734,8 @@ pub struct FileView {
     pub tool_request: Option<Tool>,
     /// The change under the right click that opened the menu of the text, if any.
     menu_change: Option<usize>,
+    /// The pane and the line under that click.
+    menu_line: Option<(usize, u32)>,
     /// Pane and position of the cursor in the last frame, and when it got there.
     /// The cursor is shown without blinking for a moment after it moves.
     cursor_seen: (usize, usize, f64),
@@ -832,6 +858,7 @@ impl FileView {
                 line_endings_differ: false,
                 left_line_break: None,
             },
+            moved: Vec::new(),
             links: vec![Link::default(); count - 1],
             merge: None,
             merge_version: 0,
@@ -843,6 +870,7 @@ impl FileView {
             display: Display::default(),
             align_sides: false,
             menu_change: None,
+            menu_line: None,
             auto_wrap,
             opened: Vec::new(),
             folds: Vec::new(),
@@ -1052,6 +1080,7 @@ impl FileView {
                 });
                 ui.checkbox(&mut display.sync_scroll, "Synchronize scrolling")
                     .on_hover_text("Scroll both sides together");
+                ui.checkbox(&mut display.moved_lines, "Detect moved lines");
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Tab width");
@@ -1153,6 +1182,7 @@ impl FileView {
                 self.auto_wrap = false;
             }
             ScrollTogether => display.sync_scroll = !display.sync_scroll,
+            MovedLines => display.moved_lines = !display.moved_lines,
             TabWidth2 => display.tab_width = 2,
             TabWidth4 => display.tab_width = 4,
             TabWidth8 => display.tab_width = 8,
@@ -1765,6 +1795,46 @@ impl FileView {
         ))
     }
 
+    /// The lines that moved, as the lines of a pane and of the other one.
+    fn moved_lines(&self, pane: usize) -> impl Iterator<Item = (&Range<u32>, &Range<u32>)> {
+        let shown = self.display.moved_lines && self.merge.is_none();
+        let blocks = self.moved.iter().filter(move |_| shown);
+        blocks.map(move |block| match pane {
+            0 => (&block.left, &block.right),
+            _ => (&block.right, &block.left),
+        })
+    }
+
+    /// The moved block with a line of a pane, as the lines of the pane and of the other one.
+    fn moved_at(&self, pane: usize, line: u32) -> Option<(&Range<u32>, &Range<u32>)> {
+        self.moved_lines(pane)
+            .find(|(lines, _)| lines.contains(&line))
+    }
+
+    /// Draws the label of a moved block. `at` is its top right corner.
+    fn paint_moved_label(
+        &self,
+        ui: &Ui,
+        painter: &egui::Painter,
+        side: usize,
+        other: &Range<u32>,
+        at: egui::Pos2,
+        line_height: f32,
+    ) {
+        let palette = Palette::new(ui.visuals().dark_mode);
+        let (arrow, direction) = match side {
+            0 => (egui_phosphor::regular::ARROW_BEND_UP_RIGHT, "to"),
+            _ => (egui_phosphor::regular::ARROW_BEND_DOWN_RIGHT, "from"),
+        };
+        let text = format!("{arrow}  Moved {direction} line {}", other.start + 1);
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let galley = painter.layout_no_wrap(text, font, palette.text);
+        let size = vec2(galley.size().x + 12.0, line_height);
+        let label = Rect::from_min_size(pos2(at.x - size.x, at.y), size);
+        painter.rect_filled(label, 2.0, palette.moved_word);
+        painter.galley(label.center() - galley.size() / 2.0, galley, palette.text);
+    }
+
     /// The shown change that contains a line of a pane, with its color.
     fn block_at(&self, pane: usize, line: u32) -> Option<(usize, HunkKind)> {
         let mut found = None;
@@ -2278,7 +2348,7 @@ impl FileView {
 
     fn recompute_now(&mut self) {
         let (left, right) = (&self.panes[0], &self.panes[1]);
-        let result = diff(left.editor.text(), right.editor.text(), &self.options);
+        let result = Compared::new(left.editor.text(), right.editor.text(), &self.options);
         self.diff_job = None;
         self.apply_diff([left.editor.version(), right.editor.version()], result);
     }
@@ -2316,17 +2386,18 @@ impl FileView {
         let options = self.options;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = diff(&texts[0], &texts[1], &options);
+            let result = Compared::new(&texts[0], &texts[1], &options);
             let _ = sender.send((versions, result));
             ctx.request_repaint();
         });
         self.diff_job = Some(receiver);
     }
 
-    fn apply_diff(&mut self, versions: [u64; 2], result: TextDiff) {
+    fn apply_diff(&mut self, versions: [u64; 2], result: Compared) {
         self.move_opened_lines();
         self.diff_versions = versions;
-        self.diff = result;
+        self.diff = result.diff;
+        self.moved = result.moved;
         let [left, right] = &mut self.panes[..] else {
             unreachable!("a comparison has two panes");
         };
@@ -3981,13 +4052,14 @@ impl FileView {
         if response.secondary_clicked()
             && let Some(point) = response.interact_pointer_pos()
         {
-            self.menu_change = (0..self.panes.len())
+            self.menu_line = (0..self.panes.len())
                 .find(|&s| geometry.panes[s].contains(point))
-                .and_then(|side| {
+                .map(|side| {
                     let pos = self.hit(ui, side, geometry, font, point);
-                    let line = self.panes[side].editor.line_of(pos);
-                    self.block_at(side, line as u32).map(|(hunk, _)| hunk)
+                    (side, self.panes[side].editor.line_of(pos) as u32)
                 });
+            let change = |(side, line)| self.block_at(side, line);
+            self.menu_change = self.menu_line.and_then(change).map(|(hunk, _)| hunk);
         }
         let names: &[&str] = if self.merge.is_some() {
             &["left", "result", "right"]
@@ -3995,6 +4067,11 @@ impl FileView {
             &["left", "right"]
         };
         let mut copied = None;
+        let moved = self.menu_line.and_then(|(side, line)| {
+            let (_, other) = self.moved_at(side, line)?;
+            Some((1 - side, other.start as usize))
+        });
+        let mut go_to = None;
         response.context_menu(|ui| {
             let selected = self.panes[self.active].editor.selected_text();
             if ui
@@ -4027,11 +4104,28 @@ impl FileView {
                     }
                 }
             }
+            if let Some((side, line)) = moved {
+                ui.separator();
+                let name = names[side];
+                let label = format!(
+                    "{}  Go to {name} line {}",
+                    icon::ARROWS_LEFT_RIGHT,
+                    line + 1
+                );
+                if ui.button(label).clicked() {
+                    go_to = Some((side, line));
+                    ui.close();
+                }
+            }
             if self.merge.is_none() {
                 ui.separator();
                 self.patch_items(ui);
             }
         });
+        if let Some((side, line)) = go_to {
+            self.active = side;
+            self.go_to_line(line, 0);
+        }
         if let Some(text) = copied {
             ui.ctx().copy_text(text);
         }
@@ -4443,6 +4537,14 @@ impl FileView {
                 palette.block(kind),
             );
         }
+        for (lines, _) in self.moved_lines(side) {
+            let (top, bottom) = (y_of(lines.start), y_of(lines.end));
+            if bottom < rect.top() || top > rect.bottom() {
+                continue;
+            }
+            let area = Rect::from_x_y_ranges(rect.x_range(), snap(top)..=snap(bottom));
+            painter.rect_filled(area, 0.0, palette.moved);
+        }
         // The empty line after the last line break
         if focused && editor.after_last_line(editor.selection.head) && selection.is_empty() {
             let top = rect.top() + (self.total_rows(side) as f32 - offset) * line_height;
@@ -4493,12 +4595,16 @@ impl FileView {
                     palette.line_number,
                 );
             }
-            let [block_color, word_color] = hunk.map_or([Color32::TRANSPARENT; 2], |(_, kind)| {
-                [palette.block(kind), palette.word(kind)]
-            });
+            let moved = self.moved_at(side, line as u32);
+            let [block_color, word_color] = match (moved, hunk) {
+                (Some(_), _) => [palette.moved, palette.moved_word],
+                (None, Some((_, kind))) => [palette.block(kind), palette.word(kind)],
+                (None, None) => [Color32::TRANSPARENT; 2],
+            };
             let words = pane
                 .words
                 .get(&(line as u32))
+                .filter(|_| moved.is_none())
                 .map_or(&[][..], Vec::as_slice);
             let job = line_job(
                 text,
@@ -4566,6 +4672,10 @@ impl FileView {
                 );
             }
             text_painter.galley(origin, galley, palette.text);
+            if let Some((_, other)) = moved.filter(|(lines, _)| lines.start == line as u32) {
+                let at = pos2(text_rect.right() - TEXT_MARGIN, y);
+                self.paint_moved_label(ui, &text_painter, side, other, at, line_height);
+            }
         }
 
         // Each block has an edge above and below it, which continue the edges of the band,
@@ -5285,8 +5395,14 @@ impl FileView {
                 paint_fold(ui, &painter, band, text_rect.left(), hidden, hovered);
                 continue;
             }
+            let moved = match row.kind {
+                RowKind::Removed => row.left.and_then(|line| self.moved_at(0, line)),
+                RowKind::Added => row.right.and_then(|line| self.moved_at(1, line)),
+                _ => None,
+            };
             let (background, word_color) = match row.kind {
                 RowKind::Fold(_) => continue,
+                _ if moved.is_some() => (palette.moved, palette.moved_word),
                 RowKind::Context => (Color32::TRANSPARENT, Color32::TRANSPARENT),
                 RowKind::Removed => (palette.deleted, palette.deleted_word),
                 RowKind::Added => (palette.inserted, palette.inserted_word),
@@ -5316,7 +5432,7 @@ impl FileView {
             if line >= pane.editor.lines().len() {
                 continue;
             }
-            let words = if row.kind == RowKind::Context {
+            let words = if row.kind == RowKind::Context || moved.is_some() {
                 &[][..]
             } else {
                 pane.words
@@ -5369,6 +5485,10 @@ impl FileView {
                 );
             }
             text_painter.galley(origin, galley, palette.text);
+            if let Some((_, other)) = moved.filter(|(lines, _)| lines.start == line as u32) {
+                let at = pos2(text_rect.right() - TEXT_MARGIN, y);
+                self.paint_moved_label(ui, &text_painter, side, other, at, line_height);
+            }
         }
 
         // The overview: a mark for each change, and the part of the view on the screen

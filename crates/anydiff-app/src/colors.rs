@@ -13,6 +13,8 @@ pub struct Palette {
     pub modified_word: Color32,
     pub conflict: Color32,
     pub conflict_word: Color32,
+    pub moved: Color32,
+    pub moved_word: Color32,
     pub line_number: Color32,
     pub text: Color32,
     pub gutter: Color32,
@@ -32,6 +34,8 @@ impl Palette {
                 modified_word: Color32::from_rgb(0x4b, 0x72, 0x9a),
                 conflict: Color32::from_rgb(0x5c, 0x33, 0x33),
                 conflict_word: Color32::from_rgb(0x8a, 0x47, 0x47),
+                moved: Color32::from_rgb(0x45, 0x3a, 0x5e),
+                moved_word: Color32::from_rgb(0x64, 0x54, 0x88),
                 line_number: Color32::from_rgb(0x80, 0x80, 0x80),
                 text: Color32::from_rgb(0xd4, 0xd4, 0xd4),
                 gutter: Color32::from_rgb(0x2b, 0x2d, 0x30),
@@ -47,6 +51,8 @@ impl Palette {
                 modified_word: Color32::from_rgb(0xa9, 0xc8, 0xeb),
                 conflict: Color32::from_rgb(0xf7, 0xd7, 0xd7),
                 conflict_word: Color32::from_rgb(0xe8, 0xa8, 0xa8),
+                moved: Color32::from_rgb(0xea, 0xe0, 0xf7),
+                moved_word: Color32::from_rgb(0xd0, 0xbd, 0xec),
                 line_number: Color32::from_rgb(0x99, 0x99, 0x99),
                 text: Color32::from_rgb(0x20, 0x20, 0x20),
                 gutter: Color32::from_rgb(0xf0, 0xf0, 0xf0),
@@ -141,6 +147,9 @@ mod tests {
                         assert!(contrast(shown, background) >= MIN_CONTRAST);
                     }
                 }
+            }
+            for background in [palette.moved, palette.moved_word] {
+                assert!(contrast(palette.text, background) >= MIN_CONTRAST);
             }
         }
     }
