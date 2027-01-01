@@ -19,6 +19,9 @@ pub struct Open {
     pub options: Option<DiffOptions>,
     /// The options of a folder comparison from the command line. Without them the defaults.
     pub compare: Option<CompareOptions>,
+    /// A side that does not exist is empty, as the file of a comparison with the last commit that
+    /// the commit does not have.
+    pub missing_ok: bool,
     /// When the command of a single side started.
     pub started: Option<SystemTime>,
 }
@@ -95,6 +98,9 @@ impl Open {
         for side in &self.sides {
             fields.push(("side", crate::start::absolute(side).to_string()));
         }
+        if self.missing_ok {
+            fields.push(("missing_ok", "true".to_string()));
+        }
         if let Some(started) = self.started
             && let Ok(time) = started.duration_since(SystemTime::UNIX_EPOCH)
         {
@@ -153,6 +159,7 @@ impl Open {
             match key {
                 "side" => open.sides.push(Locator::parse(value)),
                 "output" => open.output = Some(PathBuf::from(value)),
+                "missing_ok" => open.missing_ok = value.parse().ok()?,
                 "started" => {
                     let time = Duration::from_millis(value.parse().ok()?);
                     open.started = SystemTime::UNIX_EPOCH.checked_add(time);
@@ -453,6 +460,7 @@ mod tests {
                 },
                 ..CompareOptions::default()
             }),
+            missing_ok: true,
             started: Some(SystemTime::UNIX_EPOCH + Duration::from_millis(1_234_567)),
         };
         let message = open.to_message().unwrap();
@@ -462,6 +470,7 @@ mod tests {
         assert_eq!(back.options, open.options);
         assert_eq!(back.compare, open.compare);
         assert_eq!(back.started, open.started);
+        assert!(back.missing_ok);
         assert_eq!(back.sides.len(), 3);
         assert_eq!(back.sides[0].rev, open.sides[0].rev);
 

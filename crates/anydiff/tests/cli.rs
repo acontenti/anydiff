@@ -326,9 +326,15 @@ fn argument_errors() {
     let repo = TestRepo::new();
     repo.write("a.txt", "a\n").write("b.txt", "b\n");
     repo.commit("a");
-    let one = anydiff(&repo, &["--print", "a.txt"]);
+    // One path needs a Git repository.
+    let outside = repo.path().parent().unwrap().join("outside.txt");
+    fs::write(&outside, "").unwrap();
+    let one = anydiff(&repo, &["--print", outside.to_str().unwrap()]);
     assert_eq!(one.status.code(), Some(2));
     assert!(stderr(&one).contains("give two files or folders"));
+    let nowhere = anydiff(&repo, &["--print", "nowhere.txt"]);
+    assert_eq!(nowhere.status.code(), Some(2));
+    assert!(stderr(&nowhere).contains("nowhere.txt does not exist"));
     // A merge whose base is not a file on disk needs --output.
     let no_output = anydiff(&repo, &["a.txt", "a.txt@HEAD", "b.txt"]);
     assert_eq!(no_output.status.code(), Some(2));
@@ -661,4 +667,44 @@ fn history_of_a_link_to_a_missing_file() {
     let missing = anydiff(&repo, &["--history", "missing"]);
     assert_eq!(missing.status.code(), Some(2));
     assert!(stderr(&missing).contains("missing does not exist"));
+}
+
+#[test]
+fn one_path_is_compared_with_its_last_commit() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "1\n").write("sub/gone.txt", "gone\n");
+    // Before the first commit everything is new.
+    let new = anydiff(&repo, &["--print", "--color", "never", "."]);
+    assert_eq!(new.status.code(), Some(1), "{}", stderr(&new));
+    assert_eq!(stdout(&new), "A     a.txt\nA     sub/gone.txt\n");
+
+    repo.commit("first");
+    let equal = anydiff(&repo, &["--print", "."]);
+    assert_eq!(equal.status.code(), Some(0), "{}", stderr(&equal));
+    repo.write("a.txt", "2\n").write("new.txt", "new\n");
+    repo.git(&["add", "a.txt"]);
+    fs::remove_file(repo.path().join("sub/gone.txt")).unwrap();
+    let all = anydiff(&repo, &["--print", "--color", "never", "."]);
+    let listed = stdout(&all);
+    let mut lines: Vec<&str> = listed.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        ["A     new.txt", "D     sub/gone.txt", "M     a.txt"]
+    );
+    // A file that one side does not have is empty there.
+    for (file, end) in [
+        ("a.txt", "-1\n+2\n"),
+        ("new.txt", "+new\n"),
+        ("sub/gone.txt", "-gone\n"),
+    ] {
+        let one = anydiff(&repo, &["--print", "--color", "never", file]);
+        assert_eq!(one.status.code(), Some(1), "{}", stderr(&one));
+        assert!(stdout(&one).ends_with(end), "{}", stdout(&one));
+    }
+    // A revision is compared with the disk: the staged text is that on disk.
+    let staged = anydiff(&repo, &["--print", "a.txt@index"]);
+    assert_eq!(staged.status.code(), Some(0), "{}", stdout(&staged));
+    let wrong = anydiff(&repo, &["--print", "a.txt@nowhere"]);
+    assert_eq!(wrong.status.code(), Some(2));
 }

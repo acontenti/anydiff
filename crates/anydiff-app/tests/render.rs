@@ -1037,6 +1037,51 @@ fn single_sides_meet_on_the_start_screen() {
     assert_eq!(harness.state().tabs().0.len(), 3);
 }
 
+#[test]
+fn the_start_screen_shows_uncommitted_changes() {
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a.txt", "1\n");
+    repo.commit("first");
+    repo.write("a.txt", "2\n").write("new.txt", "new\n");
+    let root = real(repo.path()).display().to_string();
+    let mut harness = start_harness(App::start(), [1000.0, 620.0]);
+    // A left side alone, for a file that the commit does not have
+    let new = format!("{root}{}new.txt", std::path::MAIN_SEPARATOR);
+    harness.state_mut().start_screen().unwrap().left = new.clone();
+    harness.run();
+    let compare = format!("{}  Compare", icon::ARROWS_LEFT_RIGHT);
+    harness.get_by_label(&compare).click();
+    harness.step();
+    wait_until_loaded(&mut harness);
+    assert_eq!(labels(&mut harness), format!("{new}@HEAD  vs  {new}"));
+
+    // Its repository is on the next start screen, with its changes one click away.
+    harness.get_by_label(icon::PLUS).click();
+    harness.run();
+    save(&mut harness, "uncommitted");
+    harness
+        .get_by_label(&format!("{}  {root}", icon::GIT_BRANCH))
+        .click();
+    harness.step();
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        harness.state_mut().folder_view().unwrap().visible_paths(),
+        ["a.txt", "new.txt"]
+    );
+
+    // A path outside Git says what is missing.
+    let outside = repo.path().parent().unwrap().join("outside.txt");
+    std::fs::write(&outside, "").unwrap();
+    let mut harness = start_harness(App::start(), [1000.0, 620.0]);
+    harness.state_mut().start_screen().unwrap().left = outside.display().to_string();
+    harness.run();
+    harness.get_by_label(&compare).click();
+    harness.run();
+    let error = harness.state_mut().start_screen().unwrap().error.clone();
+    assert!(error.unwrap().starts_with("Give the right side too"));
+}
+
 #[derive(Debug)]
 struct Dropped(std::path::PathBuf);
 

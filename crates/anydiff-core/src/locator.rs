@@ -112,6 +112,17 @@ impl Locator {
     }
 }
 
+/// The two sides of a comparison with one locator. A path on disk is compared with the last commit,
+/// and a path at a revision with the same path on disk.
+pub fn sides_of_one(text: &str) -> [Locator; 2] {
+    let locator = Locator::parse(text);
+    let disk = Locator::disk(&locator.path);
+    match locator.rev {
+        None => [Locator::at_rev(&locator.path, "HEAD"), disk],
+        Some(_) => [locator, disk],
+    }
+}
+
 impl fmt::Display for Locator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.path.display())?;

@@ -7,7 +7,7 @@ use gix::object::tree::EntryKind;
 use gix::{ObjectId, ThreadSafeRepository};
 
 use crate::content::{self, Content};
-use crate::locator::{Locator, Rev};
+use crate::locator::{Locator, Rev, sides_of_one};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,6 +78,39 @@ impl Source {
             locator: locator.clone(),
             kind: NodeKind::Dir,
             origin: Origin::Empty,
+        }
+    }
+
+    /// Opens the two sides of a comparison with one locator, as [`sides_of_one`] gives them.
+    /// A side that does not have the file or folder, or any commit yet, is empty.
+    pub fn open_one(text: &str) -> Result<[Source; 2]> {
+        let [left, right] = sides_of_one(text);
+        let missing = |locator: &Locator, error: &Error| match error {
+            Error::NotFound(_) => true,
+            Error::BadRevision { rev, .. } if rev == "HEAD" => {
+                discover(&locator.path).is_ok_and(|(repo, _)| repo.head_id().is_err())
+            }
+            _ => false,
+        };
+        let empty = |locator: &Locator, kind: NodeKind| Source {
+            kind: match kind {
+                NodeKind::Dir => NodeKind::Dir,
+                _ => NodeKind::File,
+            },
+            ..Source::empty_folder(locator)
+        };
+        match (Source::open(&left), Source::open(&right)) {
+            (Ok(left), Ok(right)) => Ok([left, right]),
+            (Err(error), Ok(source)) if missing(&left, &error) => {
+                Ok([empty(&left, source.kind), source])
+            }
+            (Ok(source), Err(error)) if missing(&right, &error) => {
+                let right = empty(&right, source.kind);
+                Ok([source, right])
+            }
+            // The path is nowhere.
+            (Err(error), Err(nowhere)) if missing(&left, &error) => Err(nowhere),
+            (Err(error), _) | (_, Err(error)) => Err(error),
         }
     }
 

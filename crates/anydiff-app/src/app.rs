@@ -8,7 +8,9 @@ use std::time::{Duration, SystemTime};
 
 use anydiff_core::compare::compare;
 use anydiff_core::content::decode;
-use anydiff_core::{CompareOptions, DiffOptions, Entry, Locator, NodeKind, Pair, Rev, Source};
+use anydiff_core::{
+    CompareOptions, DiffOptions, Entry, Locator, NodeKind, Pair, Rev, Source, sides_of_one,
+};
 use egui::{Key, Ui};
 
 use crate::commands::{Command, Context};
@@ -816,7 +818,13 @@ impl Session {
             }
             if request.remember && request.texts.iter().all(Option::is_none) {
                 let output = request.output.as_deref();
-                self.recents.borrow_mut().add(&request.sides, output);
+                let mut recents = self.recents.borrow_mut();
+                recents.add(&request.sides, output);
+                for side in request.sides.iter().rev() {
+                    if let Ok((repo, _)) = anydiff_core::Repository::discover(&side.path) {
+                        recents.repos.add(repo.root());
+                    }
+                }
             }
             self.sides = request.sides;
             self.window_title = window_title(&self.sides);
@@ -1891,7 +1899,7 @@ impl Session {
                 sides: open.sides,
                 output: open.output,
                 over_folders: false,
-                missing_ok: false,
+                missing_ok: open.missing_ok,
                 remember: true,
                 texts: Texts::default(),
                 refresh: false,
@@ -2132,6 +2140,34 @@ impl Session {
         if let Screen::Start(start) = &mut self.screen {
             start.error = None;
         }
+        // A single path is compared with its last commit. The recent list has both sides of such
+        // a comparison, and there too the commit can be without the file.
+        let mut missing_ok = false;
+        let sides = match sides.as_slice() {
+            [side] => match Source::open_one(&side.to_string()) {
+                Ok(_) => {
+                    missing_ok = true;
+                    sides_of_one(&side.to_string()).to_vec()
+                }
+                Err(error) => {
+                    if let Screen::Start(start) = &mut self.screen {
+                        start.error = Some(match error {
+                            anydiff_core::Error::NoRepository(path) => format!(
+                                "Give the right side too: {} is not in a Git repository",
+                                path.display()
+                            ),
+                            error => error.to_string(),
+                        });
+                    }
+                    return;
+                }
+            },
+            [left, right] if sides_of_one(&left.to_string()) == [left.clone(), right.clone()] => {
+                missing_ok = Source::open_one(&left.to_string()).is_ok();
+                sides
+            }
+            _ => sides,
+        };
         self.open(
             Request {
                 compare: CompareOptions::default(),
@@ -2139,7 +2175,7 @@ impl Session {
                 from_list: output.is_some(),
                 output,
                 over_folders: false,
-                missing_ok: false,
+                missing_ok,
                 remember: true,
                 texts: Texts::default(),
                 refresh: false,

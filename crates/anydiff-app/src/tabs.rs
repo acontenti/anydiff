@@ -809,8 +809,8 @@ pub fn run(open: Open, listen: bool, starting: Option<Starting>) -> Result<(), S
             let settings = Settings::load(cc.storage);
             let options = open.options.unwrap_or(settings.options);
             let ctx = &cc.egui_ctx;
-            let app = match (open.sides.as_slice(), open.output) {
-                ([left, right], _) => {
+            let app = match (open.sides.as_slice(), open.output.clone()) {
+                ([left, right], _) if !open.missing_ok => {
                     let compare = open.compare.clone().unwrap_or_default();
                     App::new(left.clone(), right.clone(), options, compare, ctx)
                 }
@@ -834,6 +834,8 @@ pub fn run(open: Open, listen: bool, starting: Option<Starting>) -> Result<(), S
             }
             if let [side] = open.sides.as_slice() {
                 app.tab_mut().take_side(side, open.started, ctx);
+            } else if open.missing_ok {
+                app.open_tab(open, ctx);
             }
             if listen {
                 app = app.with_listener(ctx);

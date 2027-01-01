@@ -6,6 +6,7 @@ This page lists the commands, locators and options of `anydiff`. The [window](wi
 
 ```
 anydiff
+anydiff [OPTIONS] PATH
 anydiff [OPTIONS] LEFT RIGHT
 anydiff [OPTIONS] LEFT BASE RIGHT [--output FILE]
 anydiff --history [OPTIONS] PATH
@@ -14,6 +15,7 @@ anydiff --history [OPTIONS] PATH
 | Command | Result |
 | --- | --- |
 | `anydiff` | Opens a tab that chooses what to compare |
+| `anydiff A` | Opens a tab that compares a file or folder with its last commit |
 | `anydiff A B` | Opens a tab that compares two files or two folders, and returns at once |
 | `anydiff --new-window A B` | Opens the comparison in a new window |
 | `anydiff --wait A B` | Opens a new window and returns when it is closed |
@@ -31,6 +33,8 @@ anydiff src/main.rs@HEAD~3 src/main.rs
 anydiff --print src@main C:\work\other-repo\src@feature/x
 anydiff --history -n 20 lib/parser/lexer.cpp
 ```
+
+With one path, the left side is the path at `HEAD` and the right side is the path on disk, so `anydiff .` shows the changes that are not committed, staged or not. `anydiff src@main` compares `src` at `main` with the disk, and `anydiff src@index` shows the changes that are not staged. `--print` and `--json` take one path too. A file that one side does not have is empty there.
 
 With `--print` and `--json` the exit code is 0 if the sides are equal, 1 if they differ and 2 on error.
 

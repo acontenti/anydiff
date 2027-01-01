@@ -18,6 +18,7 @@ use serde_json::json;
 
 const USAGE: &str = "\
 anydiff [OPTIONS]
+       anydiff [OPTIONS] PATH
        anydiff [OPTIONS] LEFT RIGHT
        anydiff [OPTIONS] LEFT BASE RIGHT [--output FILE]
        anydiff --history [OPTIONS] PATH";
@@ -26,6 +27,9 @@ const AFTER_HELP: &str = "\
 Without --print, --json or --history, anydiff opens the comparison in a new tab of the anydiff
 window that had the focus last, or in a new window if there is none, and returns at once.
 Without files the tab shows a screen that chooses them.
+
+With one PATH of a Git repository, anydiff compares the last commit with the disk, as in
+`anydiff .` for the changes that are not committed. PATH@REV is compared with the disk too.
 
 With three files, anydiff merges the changes from BASE to LEFT and from BASE to RIGHT.
 The window saves the result to --output, or to BASE if it is a file on disk. With --wait the
@@ -49,7 +53,7 @@ Exit codes with --print and --json: 0 if equal, 1 if different, 2 on error.";
 #[derive(Parser)]
 #[command(name = "anydiff", version, about, override_usage = USAGE, after_help = AFTER_HELP)]
 struct Cli {
-    /// Left file or folder, or the file or folder for --history
+    /// Left file or folder. Alone it is compared with the last commit, or is that of --history
     #[arg(value_name = "LEFT")]
     left: Option<String>,
     /// Right file or folder, or the base of a merge when a third file follows
@@ -308,10 +312,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if cli.output.is_some() {
         bail!("--output is for a merge of three files");
     }
-    let Some(right) = cli.second.as_deref() else {
-        bail!("give two files or folders to compare, or one with --history");
+    let [left, right] = match cli.second.as_deref() {
+        Some(right) => [open(left)?, open(right)?],
+        None => Source::open_one(left).map_err(|error| match error {
+            anydiff_core::Error::NoRepository(path) => anyhow::anyhow!(
+                "give two files or folders to compare: {} is not inside a Git repository",
+                path.display()
+            ),
+            error => error.into(),
+        })?,
     };
-    let (left, right) = (open(left)?, open(right)?);
     let is_dir = |s: &Source| s.kind() == NodeKind::Dir;
     if is_dir(&left) != is_dir(&right) {
         bail!(
@@ -331,6 +341,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 sides: vec![left.locator().clone(), right.locator().clone()],
                 options: cli.window_options(),
                 compare: cli.window_compare_options(),
+                missing_ok: cli.second.is_none(),
                 ..Open::default()
             },
         )?;

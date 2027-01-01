@@ -8,14 +8,14 @@ The About window shows the version, the copyright, the link to the repository an
 
 ## Choosing what to compare
 
-- Without files the window starts with fields for the left and right side. Each field takes a path or `PATH@REV`, or a file or folder chosen with the buttons next to it. With "Three-way merge" a Base field appears, and the result is saved to the base file.
+- Without files the window starts with fields for the left and right side. Each field takes a path or `PATH@REV`, or a file or folder chosen with the buttons next to it. A left side alone is compared with its last commit. With "Three-way merge" a Base field appears, and the result is saved to the base file.
 - The Git button next to a field opens a dialog that chooses a repository, a point in it and a path. The same button is next to the name of each side of an open comparison, and a click on the revision of a file side opens it too.
   - The repository comes from the list of recent repositories, or from any folder inside it.
   - The point is the working tree on disk, the staged files, a branch, a remote branch, a tag or a commit. The commits are those of the branch chosen last, newest first. The field above the list filters it, and a revision such as `HEAD~3` typed there is offered too. A double click uses a point at once.
   - The path is the whole repository unless a folder or file is chosen with Browse.
   - On an empty field the dialog starts from the other side, with its repository and path.
 - The start screen lists the last 12 comparisons. Click one to open it again. A merge is saved to the same file as before, and asks first if that file exists and is not the base. A merge listed by version 0.1 has no such file, so a click only fills the fields. The list is kept in `recent.txt` in the `anydiff` folder of the data folder of the user: `%APPDATA%` on Windows, `~/Library/Application Support` on macOS and `~/.local/share` on Linux.
-- The last 12 repositories chosen in the Git dialog are kept in `repositories.txt` in the same folder.
+- Under "Uncommitted changes" the start screen has the last repositories. Click one to compare its last commit with the files on disk. The last 12 repositories, those of the comparisons and those chosen in the Git dialog, are kept in `repositories.txt` in the same folder.
 - The `+` button of the title bar, or Ctrl+T, opens a new tab with the start screen, filled with the sides of the comparison shown.
 - The button with two arrows, at the left of the toolbar, swaps the left and right sides.
 - The title bar shows the tabs, also when there is only one. Click a tab, or press Ctrl+Tab and Ctrl+Shift+Tab, to show it. Ctrl+W, the cross inside a tab or a middle click closes it. Closing the last tab leaves an empty start screen. A dot marks a tab with unsaved edits, and closing it, or the window, asks about them first. Ctrl+Shift+T opens again the tabs closed last, the last one first, with the files of the folders that were open. A window that a merge tool waits for has only its merge.

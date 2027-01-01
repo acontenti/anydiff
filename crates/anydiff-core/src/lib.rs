@@ -16,7 +16,7 @@ pub use content::{Content, LineEnding, TextFormat};
 pub use diff::{DiffOptions, Hunk, LinePattern, Span, TextDiff, Whitespace};
 pub use gix::ObjectId;
 pub use history::{CommitDetails, CommitInfo, HistoryEntry, HistoryOptions};
-pub use locator::{Locator, Rev};
+pub use locator::{Locator, Rev, sides_of_one};
 pub use merge::{ChunkKind, Merge, MergeChunk};
 pub use repository::{RefKind, Reference, Repository};
 pub use rules::PathRules;

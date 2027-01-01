@@ -9,6 +9,8 @@ use crate::point_picker::{PickerAction, PointPicker, RecentRepos};
 
 /// Most comparisons kept in the recent list.
 const RECENT_LIMIT: usize = 12;
+/// Most repositories on the start screen.
+const REPOSITORIES_SHOWN: usize = 5;
 
 /// The fields of the start screen.
 #[derive(Default)]
@@ -44,6 +46,16 @@ impl StartScreen {
                 right: get(1),
                 ..StartScreen::default()
             },
+        }
+    }
+
+    /// The sides to open: the two fields, or the left one alone if the right one is empty.
+    fn given(&self) -> Option<Vec<String>> {
+        let empty = |text: &String| text.trim().is_empty();
+        match self.sides() {
+            sides if !sides.iter().any(empty) => Some(sides),
+            _ if !self.merge && !empty(&self.left) => Some(vec![self.left.clone()]),
+            _ => None,
         }
     }
 
@@ -115,7 +127,8 @@ impl StartScreen {
                     ui.heading(RichText::new("Compare files and folders").strong());
                     ui.weak(
                         "Give a path on disk, or PATH@REV for a Git revision, such as \
-                         src/main.rs@HEAD~1 or docs@index. You can also drop files here.",
+                         src/main.rs@HEAD~1 or docs@index. A left side alone is compared \
+                         with its last commit. You can also drop files here.",
                     );
                     ui.add_space(16.0);
                     let mut submit = false;
@@ -167,17 +180,17 @@ impl StartScreen {
                             ui.weak("The result is saved to the Base file.");
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let ready = self.sides().iter().all(|s| !s.trim().is_empty());
+                            let given = self.given();
                             let label = if self.merge { "Merge" } else { "Compare" };
                             let button = ui.add_enabled(
-                                ready,
+                                given.is_some(),
                                 egui::Button::new(
                                     RichText::new(format!("{}  {label}", icon::ARROWS_LEFT_RIGHT))
                                         .strong(),
                                 ),
                             );
-                            if button.clicked() || (submit && ready) {
-                                open = Some(self.sides());
+                            if button.clicked() || submit {
+                                open = given;
                             }
                             if let Some(error) = &self.error {
                                 ui.add(
@@ -233,6 +246,25 @@ impl StartScreen {
                         }
                         if let Some(index) = remove {
                             recents.remove(index);
+                        }
+                    }
+                    let repos = &recents.repos.list;
+                    if !repos.is_empty() {
+                        ui.add_space(20.0);
+                        ui.strong("Uncommitted changes");
+                        ui.add_space(4.0);
+                        for root in repos.iter().take(REPOSITORIES_SHOWN) {
+                            let text = root.display().to_string();
+                            let row = ui
+                                .add(
+                                    egui::Button::new(format!("{}  {text}", icon::GIT_BRANCH))
+                                        .frame(false)
+                                        .truncate(),
+                                )
+                                .on_hover_text("Compare the last commit with the files on disk");
+                            if row.clicked() {
+                                open = Some(vec![text]);
+                            }
                         }
                     }
                     ui.add_space(32.0);
