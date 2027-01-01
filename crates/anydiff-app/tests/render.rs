@@ -2811,9 +2811,20 @@ fn git_points_are_chosen_from_lists() {
         .click();
     wait_for_picker(&mut harness);
     save(&mut harness, "picker_branches");
+    // HEAD is one of the versions that are always there.
+    harness
+        .get_by_label_contains("the last commit of main")
+        .click();
+    harness.run();
+    assert_eq!(
+        harness.state_mut().point_picker().unwrap().locator(),
+        Some(anydiff_core::Locator::at_rev(&root, "HEAD"))
+    );
+    save(&mut harness, "picker_head");
     harness.get_by_label_contains("feature work").click();
     harness.run();
-    harness.get_by_label("Commits of feature").click();
+    // The list of commits starts at the branch chosen last.
+    harness.get_by_label("Commits").click();
     wait_for_picker(&mut harness);
     harness.get_by_label_contains("  second  ").click();
     harness.run();
@@ -2838,7 +2849,7 @@ fn git_points_are_chosen_from_lists() {
         .unwrap()
         .click();
     wait_for_picker(&mut harness);
-    harness.get_by_label_contains("Disk").click();
+    harness.get_by_label_contains("On disk").click();
     harness.run();
     harness.get_by_label("Use").click();
     harness.run();
@@ -4204,4 +4215,32 @@ fn history_panel_of_a_file_that_git_does_not_track() {
     harness.get_by_label_contains("Changes not staged").click();
     wait_until_loaded(&mut harness);
     assert!(harness.state().message().is_none());
+}
+
+#[test]
+fn the_choice_of_a_version_fits_in_a_small_window() {
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    for i in 0..20 {
+        repo.write("a.txt", &format!("{i}\n"));
+        repo.commit(&format!("commit {i}"));
+    }
+    let mut harness = start_harness(App::start(), [820.0, 480.0]);
+    harness.ctx.set_theme(egui::Theme::Light);
+    harness.state_mut().start_screen().unwrap().left = repo.path().display().to_string();
+    harness.run();
+    harness
+        .get_all_by_label(icon::GIT_BRANCH)
+        .next()
+        .unwrap()
+        .click();
+    wait_for_picker(&mut harness);
+    harness.get_by_label("Commits").click();
+    wait_for_picker(&mut harness);
+    save(&mut harness, "picker_small");
+    let button = harness.get_by_label("Use").rect();
+    assert!(button.bottom() < 480.0, "{button:?}");
+    harness.get_by_label("Use").click();
+    harness.run();
+    assert!(harness.state_mut().point_picker().is_none());
 }

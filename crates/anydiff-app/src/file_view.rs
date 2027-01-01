@@ -4558,7 +4558,7 @@ fn snap_line(y: f32, width: f32, pixels_per_point: f32) -> f32 {
 }
 
 /// Draws buttons that belong together as one group.
-fn segmented(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn segmented(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(ui.visuals().extreme_bg_color)
         .corner_radius(6)

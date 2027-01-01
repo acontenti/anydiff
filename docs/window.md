@@ -30,6 +30,7 @@ The About window shows the version, the copyright, the link to the repository an
   - Click a commit to compare the file or folder before and after it, following renames. The first commit is compared with no file, or with an empty folder. These comparisons are not added to the recent list.
   - The lower part has the details of the selected commit: the whole message, the id, the author, the committer if it is someone else or another time, the parents and all the files that it changed. Click a file to compare it, or a parent in the list to go to it. The `Details` header closes and opens this part.
   - The round arrow reads the history again. A short history is also read again when the window gets the focus.
+- The branch button next to a path chooses a version of a Git repository. `On disk`, `Staged` and `HEAD` are always there. Branches, tags and commits are in the list under them, where the field filters the list or takes a revision such as `HEAD~3`. The line above the buttons says what is chosen.
 
 ## Preferences
 

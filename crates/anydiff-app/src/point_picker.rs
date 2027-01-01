@@ -5,12 +5,20 @@ use std::sync::mpsc::{Receiver, channel};
 use anydiff_core::{CommitInfo, Locator, NodeKind, RefKind, Reference, Repository, Rev, Source};
 use egui::{RichText, Ui};
 
+use crate::ref_names::{RefNames, append_head, glyph};
+
 /// Commits listed at a time in the Commits tab.
 const COMMITS_PAGE: usize = 200;
 /// Most repositories kept in the recent list.
 const RECENT_LIMIT: usize = 12;
 /// Most paths shown when browsing the paths of a point.
 const PATHS_SHOWN: usize = 300;
+/// Height of the dialog without its lists, with the margins around it.
+const REST_HEIGHT: f32 = 450.0;
+/// Rows of the lists at least.
+const LIST_ROWS: f32 = 4.0;
+/// Height of the title, the summary and the buttons of the dialog, with the margins around it.
+const OUTSIDE_HEIGHT: f32 = 170.0;
 /// Width of the column of labels on the left of the dialog.
 const LABEL_WIDTH: f32 = 80.0;
 
@@ -44,8 +52,13 @@ fn rev_of(reference: &Reference) -> String {
 
 struct Opened {
     repo: Arc<Repository>,
+    /// The branch of `HEAD` is the first.
     refs: Vec<Reference>,
-    head: Option<String>,
+    /// The branch of `HEAD`.
+    branch: Option<String>,
+    /// The commit of `HEAD`. None before the first commit.
+    head: Option<CommitInfo>,
+    names: RefNames,
 }
 
 /// A dialog that chooses a repository, a point in it and a path in that point.
@@ -119,10 +132,17 @@ impl PointPicker {
         std::thread::spawn(move || {
             let result = (|| {
                 let (repo, rel) = Repository::discover(&path).map_err(|e| e.to_string())?;
-                let refs = repo.references().map_err(|e| e.to_string())?;
-                let head = repo.head_branch();
-                let repo = Arc::new(repo);
-                Ok((Opened { repo, refs, head }, rel))
+                let mut refs = repo.references().map_err(|e| e.to_string())?;
+                let branch = repo.head_branch();
+                refs.sort_by_key(|r| r.kind != RefKind::Branch || Some(&r.name) != branch.as_ref());
+                let opened = Opened {
+                    names: RefNames::new(&repo, &refs),
+                    head: repo.commit("HEAD").ok(),
+                    repo: Arc::new(repo),
+                    refs,
+                    branch,
+                };
+                Ok((opened, rel))
             })();
             let _ = sender.send(result);
             ctx.request_repaint();
@@ -182,11 +202,11 @@ impl PointPicker {
                     }
                     self.commits_of = match &self.point {
                         Some(Rev::Commit(rev)) => rev.clone(),
-                        _ => opened.head.clone().unwrap_or_else(|| "HEAD".to_string()),
+                        _ => "HEAD".to_string(),
                     };
                     // The tab that lists the point of the side
                     self.tab = match &self.point {
-                        Some(Rev::Commit(rev)) => {
+                        Some(Rev::Commit(rev)) if rev != "HEAD" => {
                             match opened.refs.iter().find(|r| r.name == *rev) {
                                 Some(r) if r.kind == RefKind::Tag => Tab::Tags,
                                 Some(_) => Tab::Branches,
@@ -301,37 +321,29 @@ impl PointPicker {
             ui.set_width(760.0);
             ui.strong(&self.title);
             ui.add_space(8.0);
-            // Rows with a column of labels. A Grid would keep each row at the height of the
-            // frame before, so the lists that scroll would never grow.
-            let row = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui)| {
-                ui.horizontal_top(|ui| {
-                    ui.add_sized(
-                        [LABEL_WIDTH, ui.spacing().interact_size.y],
-                        egui::Label::new(label),
-                    );
-                    ui.vertical(|ui| add(ui));
+            let window = ui.ctx().content_rect().height();
+            let small = window < REST_HEIGHT + LIST_ROWS * ui.spacing().interact_size.y;
+            if small {
+                // The buttons stay under the part that scrolls. Its height is that of the window,
+                // as one that follows its content would move the dialog for a few frames.
+                let room = (window - OUTSIDE_HEIGHT).max(80.0);
+                fixed_height(ui, room, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("anydiff picker dialog")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.fields(ui, repos, &mut action));
                 });
-                ui.add_space(8.0);
-            };
-            row(ui, "Repository", &mut |ui| self.repository_row(ui, repos));
-            row(ui, "Point", &mut |ui| {
-                if self.opened.is_some() {
-                    if let Some(rev) = self.point_list(ui) {
-                        action = PickerAction::Use(rev);
-                    }
-                } else {
-                    ui.weak("Choose a repository first.");
-                }
-            });
-            row(ui, "Path", &mut |ui| self.path_row(ui));
+            } else {
+                self.fields(ui, repos, &mut action);
+            }
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            ui.add_space(6.0);
             let locator = self.locator();
             if let Some(locator) = &locator {
-                ui.weak(RichText::new(locator.to_string()).small());
+                self.summary(ui, locator);
             }
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let use_it = ui
                     .add_enabled(locator.is_some(), egui::Button::new("Use"))
@@ -362,6 +374,33 @@ impl PointPicker {
             };
         }
         action
+    }
+
+    /// Draws the repository, the versions and the path, with a column of labels.
+    fn fields(&mut self, ui: &mut Ui, repos: &mut RecentRepos, action: &mut PickerAction) {
+        // A Grid would keep each row at the height of the frame before, so the lists that scroll
+        // would never grow.
+        let row = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui)| {
+            ui.horizontal_top(|ui| {
+                ui.add_sized(
+                    [LABEL_WIDTH, ui.spacing().interact_size.y],
+                    egui::Label::new(label),
+                );
+                ui.vertical(|ui| add(ui));
+            });
+            ui.add_space(8.0);
+        };
+        row(ui, "Repository", &mut |ui| self.repository_row(ui, repos));
+        row(ui, "Version", &mut |ui| {
+            if self.opened.is_some() {
+                if let Some(rev) = self.point_list(ui) {
+                    *action = PickerAction::Use(rev);
+                }
+            } else {
+                ui.weak("Choose a repository first.");
+            }
+        });
+        row(ui, "Path", &mut |ui| self.path_row(ui));
     }
 
     fn repository_row(&mut self, ui: &mut Ui, repos: &mut RecentRepos) {
@@ -414,35 +453,108 @@ impl PointPicker {
         });
     }
 
-    /// Draws the points to choose. Returns the locator to use at once after a double click.
+    /// What is chosen, in words, with its locator under it.
+    fn summary(&self, ui: &mut Ui, locator: &Locator) {
+        let path = match self.path.trim_matches('/') {
+            "" => "The whole repository",
+            path => path,
+        };
+        let version = match &self.point {
+            None => "on disk".to_string(),
+            Some(Rev::Index) => "staged".to_string(),
+            Some(Rev::Commit(rev)) => format!("at {}", short_rev(rev)),
+        };
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .corner_radius(4.0)
+            .inner_margin(6.0)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(path);
+                    ui.label(version);
+                });
+                let rev = match &locator.rev {
+                    Some(Rev::Commit(rev)) => Some(Rev::Commit(short_rev(rev).to_string())),
+                    rev => rev.clone(),
+                };
+                let short = Locator {
+                    path: locator.path.clone(),
+                    rev,
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(short.to_string()).small().weak()).truncate(),
+                )
+                .on_hover_text(locator.to_string());
+            });
+    }
+
+    /// The versions that every repository has: the files on disk, the staged ones and `HEAD`.
+    /// Returns true after a double click on one.
+    fn fixed_points(&mut self, ui: &mut Ui) -> bool {
+        let head = self.opened.as_ref().and_then(|o| o.head.clone());
+        let branch = self.opened.as_ref().and_then(|o| o.branch.clone());
+        let mut points = vec![
+            (None, "On disk", "the files as they are now".to_string()),
+            (
+                Some(Rev::Index),
+                "Staged",
+                "what git add has prepared for the next commit".to_string(),
+            ),
+        ];
+        if let Some(head) = &head {
+            let of = branch.map_or_else(
+                || "the last commit".to_string(),
+                |b| format!("the last commit of {b}"),
+            );
+            points.push((
+                Some(Rev::Commit("HEAD".to_string())),
+                "HEAD",
+                format!("{of}:  {}  {}", short(head), head.summary),
+            ));
+        }
+        let mut use_now = false;
+        for (point, name, what) in points {
+            let selected = self.point == point;
+            let mut job = egui::text::LayoutJob::default();
+            if name == "HEAD" {
+                append_head(&mut job, ui);
+            } else {
+                append_text(
+                    &mut job,
+                    ui,
+                    &format!("{name}    "),
+                    ui.visuals().strong_text_color(),
+                );
+            }
+            append_text(&mut job, ui, &what, ui.visuals().text_color());
+            let response = choice_row(ui, selected, job);
+            if response.clicked() || response.double_clicked() {
+                if name == "HEAD" {
+                    self.commits_of = name.to_string();
+                }
+                self.point = point;
+                use_now |= response.double_clicked();
+            }
+        }
+        use_now
+    }
+
+    /// Draws the versions to choose. Returns the locator to use at once after a double click.
     fn point_list(&mut self, ui: &mut Ui) -> Option<String> {
         use egui_phosphor::regular as icon;
-        let mut use_now = false;
+        let mut use_now = self.fixed_points(ui);
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let disk = self.point.is_none();
-            if ui
-                .selectable_label(disk, format!("{}  Disk", icon::HARD_DRIVE))
-                .on_hover_text("The working tree on disk, with the changes not committed")
-                .clicked()
-            {
-                self.point = None;
+            ui.weak("Or one of the");
+            crate::file_view::segmented(ui, |ui| {
+                ui.selectable_value(&mut self.tab, Tab::Branches, "Branches");
+                ui.selectable_value(&mut self.tab, Tab::Tags, "Tags");
+                ui.selectable_value(&mut self.tab, Tab::Commits, "Commits");
+            });
+            if self.tab == Tab::Commits {
+                self.commits_of_box(ui);
             }
-            let staged = self.point == Some(Rev::Index);
-            if ui
-                .selectable_label(staged, format!("{}  Staged", icon::STACK))
-                .on_hover_text("The index: the changes added with git add")
-                .clicked()
-            {
-                self.point = Some(Rev::Index);
-            }
-            ui.separator();
-            ui.selectable_value(&mut self.tab, Tab::Branches, "Branches");
-            ui.selectable_value(&mut self.tab, Tab::Tags, "Tags");
-            ui.selectable_value(
-                &mut self.tab,
-                Tab::Commits,
-                format!("Commits of {}", short_rev(&self.commits_of)),
-            );
         });
         ui.add(
             egui::TextEdit::singleline(&mut self.search)
@@ -466,7 +578,9 @@ impl PointPicker {
                             commit.summary
                         );
                         let selected = self.point == Some(Rev::Commit(text.clone()));
-                        let response = text_row(ui, selected, &label);
+                        let mut job = egui::text::LayoutJob::default();
+                        append_text(&mut job, ui, &label, ui.visuals().text_color());
+                        let response = choice_row(ui, selected, job);
                         if response.clicked() || response.double_clicked() {
                             self.point = Some(Rev::Commit(text.clone()));
                             use_now |= response.double_clicked();
@@ -479,35 +593,44 @@ impl PointPicker {
                             } else {
                                 &[RefKind::Branch, RefKind::Remote]
                             };
-                            let refs: Vec<Reference> = self
-                                .opened
-                                .as_ref()
-                                .map(|o| o.refs.clone())
-                                .unwrap_or_default();
+                            let refs: &[Reference] =
+                                self.opened.as_ref().map_or(&[], |o| o.refs.as_slice());
+                            let branch = self.opened.as_ref().and_then(|o| o.branch.as_ref());
+                            let mut chosen = None;
                             let mut shown = 0;
+                            let mut remote = false;
                             for reference in refs.iter().filter(|r| kinds.contains(&r.kind)) {
                                 if !matches_ref(reference, &filter) {
                                     continue;
                                 }
                                 shown += 1;
-                                let glyph = match reference.kind {
-                                    RefKind::Branch => icon::GIT_BRANCH,
-                                    RefKind::Remote => icon::CLOUD,
-                                    RefKind::Tag => icon::TAG,
-                                };
+                                if reference.kind == RefKind::Remote && !remote {
+                                    remote = true;
+                                    ui.weak(RichText::new("Of the remotes").small());
+                                }
+                                let is_head = reference.kind == RefKind::Branch
+                                    && Some(&reference.name) == branch;
                                 let rev = Rev::Commit(rev_of(reference));
                                 let selected = self.point.as_ref() == Some(&rev);
                                 let response = point_row(
                                     ui,
                                     selected,
-                                    &format!("{glyph}  {}", reference.name),
+                                    &format!("{}  {}", glyph(reference.kind), reference.name),
                                     &reference.commit,
+                                    |job, ui| {
+                                        if is_head {
+                                            append_head(job, ui);
+                                        }
+                                    },
                                 );
                                 if response.clicked() || response.double_clicked() {
-                                    self.point = Some(rev);
-                                    self.commits_of = rev_of(reference);
+                                    chosen = Some(rev_of(reference));
                                     use_now |= response.double_clicked();
                                 }
+                            }
+                            if let Some(rev) = chosen {
+                                self.point = Some(Rev::Commit(rev.clone()));
+                                self.commits_of = rev;
                             }
                             if shown == 0 {
                                 ui.weak(if self.tab == Tab::Tags {
@@ -518,8 +641,9 @@ impl PointPicker {
                             }
                         }
                         Tab::Commits => {
-                            let commits = self.commits.clone();
-                            for commit in commits.iter().filter(|c| matches_commit(c, &filter)) {
+                            let names = self.opened.as_ref().map(|o| &o.names);
+                            for commit in self.commits.iter().filter(|c| matches_commit(c, &filter))
+                            {
                                 let id = commit.id.to_string();
                                 let selected = self.point == Some(Rev::Commit(id.clone()));
                                 let response = point_row(
@@ -527,6 +651,11 @@ impl PointPicker {
                                     selected,
                                     &format!("{}  {}", icon::GIT_COMMIT, &id[..8]),
                                     commit,
+                                    |job, ui| {
+                                        if let Some(names) = names {
+                                            names.append_to(job, ui, commit.id);
+                                        }
+                                    },
                                 );
                                 if response.clicked() || response.double_clicked() {
                                     self.point = Some(Rev::Commit(id));
@@ -550,18 +679,38 @@ impl PointPicker {
         None
     }
 
+    /// The branch or tag whose commits the list has.
+    fn commits_of_box(&mut self, ui: &mut Ui) {
+        ui.weak("of");
+        let mut chosen = None;
+        egui::ComboBox::from_id_salt("anydiff picker commits of")
+            .selected_text(short_rev(&self.commits_of))
+            .show_ui(ui, |ui| {
+                let refs = self.opened.iter().flat_map(|o| &o.refs);
+                let revs = std::iter::once("HEAD".to_string()).chain(refs.map(rev_of));
+                for rev in revs {
+                    if ui.selectable_label(rev == self.commits_of, &rev).clicked() {
+                        chosen = Some(rev);
+                    }
+                }
+            })
+            .response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Commits of"));
+        if let Some(rev) = chosen {
+            self.commits_of = rev;
+        }
+    }
+
     /// Heights of the list of points and of the list of paths. They depend only on the height
     /// of the window, so that the dialog keeps its place and fits in the window.
     fn list_heights(&self, ui: &Ui) -> (f32, f32) {
-        // Height of the rest of the dialog, with its margins
-        const OTHER: f32 = 320.0;
         let row = ui.spacing().interact_size.y;
-        let room = (ui.ctx().content_rect().height() - OTHER).max(6.0 * row);
+        let room = (ui.ctx().content_rect().height() - REST_HEIGHT).max(LIST_ROWS * row);
         if self.browsing {
-            let points = (room / 2.0).clamp(3.0 * row, 8.0 * row);
-            (points, (room - points).clamp(3.0 * row, 8.0 * row))
+            let points = (room / 2.0).clamp(2.0 * row, 8.0 * row);
+            (points, (room - points).clamp(2.0 * row, 8.0 * row))
         } else {
-            (room.clamp(4.0 * row, 12.0 * row), 0.0)
+            (room.clamp(4.0 * row, 14.0 * row), 0.0)
         }
     }
 
@@ -641,24 +790,53 @@ impl PointPicker {
     }
 }
 
-/// One row of a point: its name, the date, the message and the author of its commit.
-fn point_row(ui: &mut Ui, selected: bool, name: &str, commit: &CommitInfo) -> egui::Response {
-    use egui::text::{LayoutJob, TextFormat};
-    let date = commit.date_time();
+/// Adds a part of a row with this color.
+fn append_text(job: &mut egui::text::LayoutJob, ui: &Ui, text: &str, color: egui::Color32) {
     let font = egui::TextStyle::Button.resolve(ui.style());
+    job.append(text, 0.0, egui::text::TextFormat::simple(font, color));
+}
+
+/// A row that chooses a version: the circle tells whether it is the chosen one.
+fn choice_row(ui: &mut Ui, selected: bool, text: egui::text::LayoutJob) -> egui::Response {
+    use egui_phosphor::regular as icon;
+    let circle = if selected {
+        icon::RADIO_BUTTON
+    } else {
+        icon::CIRCLE
+    };
+    let mut job = egui::text::LayoutJob::default();
+    append_text(
+        &mut job,
+        ui,
+        &format!("{circle}  "),
+        ui.visuals().text_color(),
+    );
+    for section in &text.sections {
+        let part = &text.text[section.byte_range.start.0..section.byte_range.end.0];
+        job.append(part, section.leading_space, section.format.clone());
+    }
+    list_row(ui, selected, job)
+}
+
+/// One row of a point: its name, its marks, the date, the message and the author of its commit.
+fn point_row(
+    ui: &mut Ui,
+    selected: bool,
+    name: &str,
+    commit: &CommitInfo,
+    marks: impl FnOnce(&mut egui::text::LayoutJob, &Ui),
+) -> egui::Response {
+    let date = commit.date_time();
     let strong = ui.visuals().strong_text_color();
     let normal = ui.visuals().text_color();
     let weak = ui.visuals().weak_text_color();
-    let mut job = LayoutJob::default();
-    for (text, color) in [
-        (format!("{name}    "), strong),
-        (format!("{}    ", &date[..10]), weak),
-        (format!("{}    ", commit.summary), normal),
-        (commit.author_name.clone(), weak),
-    ] {
-        job.append(&text, 0.0, TextFormat::simple(font.clone(), color));
-    }
-    list_row(ui, selected, job).on_hover_text(format!(
+    let mut job = egui::text::LayoutJob::default();
+    append_text(&mut job, ui, &format!("{name}    "), strong);
+    marks(&mut job, ui);
+    append_text(&mut job, ui, &format!("{}    ", &date[..10]), weak);
+    append_text(&mut job, ui, &format!("{}    ", commit.summary), normal);
+    append_text(&mut job, ui, &commit.author_name, weak);
+    choice_row(ui, selected, job).on_hover_text(format!(
         "{}\n{}  {}\n{}",
         commit.id, date, commit.author_name, commit.summary
     ))
@@ -700,6 +878,12 @@ fn list_row(ui: &mut Ui, selected: bool, mut job: egui::text::LayoutJob) -> egui
         let painter = ui.painter();
         if selected {
             painter.rect_filled(rect, 4.0, visuals.selection.bg_fill);
+            // The marks keep the color that goes with their background.
+            for section in &mut job.sections {
+                if section.format.background == egui::Color32::TRANSPARENT {
+                    section.format.color = visuals.selection.stroke.color;
+                }
+            }
         } else if response.hovered() {
             painter.rect_filled(rect, 4.0, visuals.widgets.hovered.weak_bg_fill);
         }

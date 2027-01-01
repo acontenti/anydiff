@@ -2142,7 +2142,7 @@ impl Session {
             })
         });
         if std::mem::take(&mut change.open_picker) {
-            let title = format!("Choose a Git point for the {name} side");
+            let title = format!("Version of the {name} side");
             let text = if change.paste {
                 ""
             } else {

@@ -152,7 +152,7 @@ impl StartScreen {
                             _ => &self.left,
                         };
                         let picker = PointPicker::new(
-                            format!("Choose a Git point for the {name} side"),
+                            format!("Version of the {name} side"),
                             self.field(index),
                             other,
                             ui.ctx(),
