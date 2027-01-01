@@ -5,6 +5,8 @@ use std::path::Path;
 /// What the window calls the file manager.
 pub const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
     "Finder"
+} else if cfg!(windows) {
+    "Explorer"
 } else {
     "file manager"
 };

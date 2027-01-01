@@ -164,7 +164,7 @@ impl BinaryView {
                 tool = tools_at_left(ui, tools);
                 ui.spinner();
                 ui.label("Decoding the images…");
-                if ui.button("Show the bytes").clicked() {
+                if ui.button("Show hex").clicked() {
                     self.mode = BinaryMode::Hex;
                     self.mode_chosen = true;
                 }
@@ -185,7 +185,7 @@ impl BinaryView {
                 ui.selectable_value(&mut self.mode, BinaryMode::Images, "Images");
                 if self.differing_pixels().is_some() {
                     ui.selectable_value(&mut self.mode, BinaryMode::Difference, "Difference")
-                        .on_hover_text("The pixels that differ in red, over the left image");
+                        .on_hover_text("Different pixels in red");
                 }
                 ui.selectable_value(&mut self.mode, BinaryMode::Hex, "Hex");
                 self.mode_chosen |= self.mode != before;

@@ -28,9 +28,9 @@ Without --print, --json or --history, anydiff opens the comparison in a new tab 
 window that had the focus last, or in a new window if there is none, and returns at once.
 Without files the tab shows a screen that chooses them.
 
-With one PATH of a Git repository, anydiff compares the last commit with the disk, as in
-`anydiff .` for the changes that are not committed. PATH@REV is compared with the disk too.
-A...B, or PATH@A...B, is what the branch B changed since it left A.
+With one PATH, anydiff compares HEAD with the working tree: `anydiff .` shows the uncommitted
+changes. PATH@REV compares a revision with the working tree. A...B, or PATH@A...B, shows the
+changes of B since its merge base with A.
 
 With three files, anydiff merges the changes from BASE to LEFT and from BASE to RIGHT.
 The window saves the result to --output, or to BASE if it is a file on disk. With --wait the
@@ -54,7 +54,7 @@ Exit codes with --print and --json: 0 if equal, 1 if different, 2 on error.";
 #[derive(Parser)]
 #[command(name = "anydiff", version, about, override_usage = USAGE, after_help = AFTER_HELP)]
 struct Cli {
-    /// Left file or folder. Alone it is compared with the last commit, or is that of --history
+    /// Left file or folder, or the only path to compare or to show the history of
     #[arg(value_name = "LEFT")]
     left: Option<String>,
     /// Right file or folder, or the base of a merge when a third file follows
@@ -83,34 +83,34 @@ struct Cli {
     #[cfg(windows)]
     #[arg(long, hide = true, value_name = "PATH", conflicts_with = "left")]
     from_explorer: Option<std::path::PathBuf>,
-    /// Add "Compare with anydiff" to the menu of Explorer for files and folders, or remove it
+    /// Add or remove "Compare with anydiff" in the Explorer context menu
     #[cfg(windows)]
     #[arg(long, value_enum, value_name = "ACTION", exclusive = true)]
     explorer_menu: Option<MenuAction>,
-    /// Make anydiff the tool of git difftool and git mergetool, in the global configuration of Git
+    /// Set anydiff as the git difftool and mergetool in the global Git configuration
     #[arg(long, exclusive = true)]
     setup_git: bool,
     /// Print the commits that changed LEFT, newest first, following renames
     #[arg(long)]
     history: bool,
 
-    /// Ignore whitespace at the start and end of lines
+    /// Ignore leading and trailing whitespace
     #[arg(
         long,
         conflicts_with = "ignore_whitespace",
         help_heading = "Comparison"
     )]
     trim_whitespace: bool,
-    /// Ignore all whitespace inside lines
+    /// Ignore all whitespace
     #[arg(short = 'w', long, help_heading = "Comparison")]
     ignore_whitespace: bool,
     /// Treat CRLF, CR and LF as different
     #[arg(long, help_heading = "Comparison")]
     strict_eol: bool,
-    /// Compare upper and lower case letters as equal
+    /// Ignore case
     #[arg(short = 'i', long, help_heading = "Comparison")]
     ignore_case: bool,
-    /// Leave out changes whose lines all match the regular expression RE
+    /// Ignore changes where all lines match the regular expression RE
     #[arg(short = 'I', long, value_name = "RE", value_parser = line_pattern, help_heading = "Comparison")]
     ignore_matching_lines: Option<LinePattern>,
     /// Number of unchanged lines around each change in a printed diff
@@ -129,7 +129,7 @@ struct Cli {
     /// Compare only the files that match GLOB. Can be given more than once
     #[arg(long, value_name = "GLOB", help_heading = "Folders")]
     include: Vec<String>,
-    /// Leave out the files that match GLOB. Can be given more than once
+    /// Exclude the files that match GLOB. Can be given more than once
     #[arg(long, value_name = "GLOB", help_heading = "Folders")]
     exclude: Vec<String>,
     /// Pair the files under the left folder LEFT by path with those under the right folder RIGHT.

@@ -12,8 +12,6 @@ pub struct Tools {
     pub files: Option<bool>,
     /// Whether the history is shown, if the comparison has one.
     pub history: Option<bool>,
-    /// True if the history is that of the folders.
-    pub folder_history: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +26,7 @@ impl Tools {
     pub fn files_button(&self, ui: &mut Ui) -> Option<Tool> {
         let shown = self.files?;
         toggle(ui, shown, icon::SIDEBAR_SIMPLE)
-            .on_hover_text(Command::FilesPanel.hint("List of files at the left"))
+            .on_hover_text(Command::FilesPanel.hint("File list"))
             .clicked()
             .then_some(Tool::Files)
     }
@@ -36,13 +34,8 @@ impl Tools {
     /// Draws the button of the history, if the comparison has one.
     pub fn history_button(&self, ui: &mut Ui) -> Option<Tool> {
         let shown = self.history?;
-        let tip = if self.folder_history {
-            "History of the right folder"
-        } else {
-            "History of the right file"
-        };
         toggle(ui, shown, icon::CLOCK_COUNTER_CLOCKWISE)
-            .on_hover_text(tip)
+            .on_hover_text("History")
             .clicked()
             .then_some(Tool::History)
     }
@@ -53,7 +46,7 @@ impl Tools {
             return None;
         }
         ui.button(icon::ARROWS_LEFT_RIGHT)
-            .on_hover_text("Swap the left and right sides")
+            .on_hover_text("Swap sides")
             .clicked()
             .then_some(Tool::Swap)
     }

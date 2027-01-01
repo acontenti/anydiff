@@ -126,9 +126,7 @@ impl StartScreen {
                     ui.add_space(20.0);
                     ui.heading(RichText::new("Compare files and folders").strong());
                     ui.weak(
-                        "Give a path on disk, or PATH@REV for a Git revision, such as \
-                         src/main.rs@HEAD~1 or docs@index. A left side alone is compared \
-                         with its last commit. You can also drop files here.",
+                        "Enter a path, or PATH@REV for a Git revision (src/main.rs@HEAD~1, docs@index). Leave the right side empty to see uncommitted changes. You can also drop files here.",
                     );
                     ui.add_space(16.0);
                     let mut submit = false;
@@ -162,7 +160,7 @@ impl StartScreen {
                             _ => &self.left,
                         };
                         let picker = PointPicker::new(
-                            format!("Version of the {name} side"),
+                            format!("Git revision: {name} side"),
                             self.field(index),
                             other,
                             ui.ctx(),
@@ -173,8 +171,7 @@ impl StartScreen {
                     ui.horizontal(|ui| {
                         ui.checkbox(&mut self.merge, "Three-way merge")
                             .on_hover_text(
-                                "Merge the changes from Base to Left and from Base to Right. \
-                                 The result is saved to the Base file.",
+                                "Merge the changes of Left and Right from a common Base",
                             );
                         if self.merge && self.error.is_none() {
                             ui.weak("The result is saved to the Base file.");
@@ -211,14 +208,14 @@ impl StartScreen {
                             ui.horizontal(|ui| {
                                 let removed = ui
                                     .add(egui::Button::new(icon::X).frame(false))
-                                    .on_hover_text("Remove from the list")
+                                    .on_hover_text("Remove")
                                     .clicked();
                                 if removed {
                                     remove = Some(index);
                                 }
                                 let text = describe(sides);
                                 let hint = match sides.len() {
-                                    3 => format!("{}\nClick to fill the fields", sides.join("\n")),
+                                    3 => format!("{}\nClick to fill in the fields", sides.join("\n")),
                                     _ => sides.join("\n"),
                                 };
                                 let row = ui
@@ -261,7 +258,7 @@ impl StartScreen {
                                         .frame(false)
                                         .truncate(),
                                 )
-                                .on_hover_text("Compare the last commit with the files on disk");
+                                .on_hover_text("Compare HEAD with the working tree");
                             if row.clicked() {
                                 open = Some(vec![text]);
                             }
@@ -329,7 +326,7 @@ pub fn locator_field(ui: &mut Ui, id: &str, text: &mut String) -> (bool, bool) {
     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     if ui
         .button(icon::FILE)
-        .on_hover_text("Choose a file")
+        .on_hover_text("Select a file")
         .clicked()
         && let Some(path) = browse(text, false)
     {
@@ -337,7 +334,7 @@ pub fn locator_field(ui: &mut Ui, id: &str, text: &mut String) -> (bool, bool) {
     }
     if ui
         .button(icon::FOLDER)
-        .on_hover_text("Choose a folder")
+        .on_hover_text("Select a folder")
         .clicked()
         && let Some(path) = browse(text, true)
     {
@@ -345,7 +342,7 @@ pub fn locator_field(ui: &mut Ui, id: &str, text: &mut String) -> (bool, bool) {
     }
     let pick = ui
         .button(icon::GIT_BRANCH)
-        .on_hover_text("Choose a repository and a point in it")
+        .on_hover_text("Select a Git revision")
         .clicked();
     (enter, pick)
 }

@@ -134,7 +134,7 @@ pub fn icon(preference: ThemePreference) -> &'static str {
 
 pub fn name(preference: ThemePreference) -> &'static str {
     match preference {
-        ThemePreference::System => "Theme: same as the system",
+        ThemePreference::System => "Theme: system",
         ThemePreference::Light => "Theme: light",
         ThemePreference::Dark => "Theme: dark",
     }

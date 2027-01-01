@@ -8,15 +8,15 @@ The About window shows the version, the copyright, the link to the repository an
 
 ## Choosing what to compare
 
-- Without files the window starts with fields for the left and right side. Each field takes a path or `PATH@REV`, or a file or folder chosen with the buttons next to it. A left side alone is compared with its last commit. With "Three-way merge" a Base field appears, and the result is saved to the base file.
+- Without files the window starts with fields for the left and right side. Each field takes a path or `PATH@REV`, or a file or folder chosen with the buttons next to it. With an empty right side, anydiff shows the uncommitted changes of the left path. With "Three-way merge" a Base field appears, and the result is saved to the base file.
 - The Git button next to a field opens a dialog that chooses a repository, a point in it and a path. The same button is next to the name of each side of an open comparison, and a click on the revision of a file side opens it too.
   - The repository comes from the list of recent repositories, or from any folder inside it.
-  - The point is the working tree on disk, the staged files, a branch, a remote branch, a tag or a commit. The commits are those of the branch chosen last, newest first. The field above the list filters it, and a revision such as `HEAD~3` typed there is offered too. A double click uses a point at once.
-  - "The commit where it left" a branch is the point where the chosen version and that branch parted. As the left side, with the same version as the right side, it shows only what the branch changed. A left side such as `src@main...feature` alone on the start screen gives both sides at once.
-  - The path is the whole repository unless a folder or file is chosen with Browse.
+  - The revision is the working tree, the index, a branch, a tag or a commit. The list of commits starts at the branch chosen last, newest first. The field above the list filters it and accepts a revision such as `HEAD~3`. A double click uses a revision at once.
+  - "Merge base with" selects the common ancestor of the revision and a branch. To see only the changes of a branch, enter `src@main...feature` on the left side and leave the right side empty.
+  - The path is the repository root by default. Browse lists the files of the revision.
   - On an empty field the dialog starts from the other side, with its repository and path.
 - The start screen lists the last 12 comparisons. Click one to open it again. A merge is saved to the same file as before, and asks first if that file exists and is not the base. A merge listed by version 0.1 has no such file, so a click only fills the fields. The list is kept in `recent.txt` in the `anydiff` folder of the data folder of the user: `%APPDATA%` on Windows, `~/Library/Application Support` on macOS and `~/.local/share` on Linux.
-- Under "Uncommitted changes" the start screen has the last repositories. Click one to compare its last commit with the files on disk. The last 12 repositories, those of the comparisons and those chosen in the Git dialog, are kept in `repositories.txt` in the same folder.
+- "Uncommitted changes" lists the recent repositories. Click one to compare `HEAD` with the working tree. The last 12 repositories are kept in `repositories.txt` in the same folder.
 - The `+` button of the title bar, or Ctrl+T, opens a new tab with the start screen, filled with the sides of the comparison shown.
 - The button with two arrows, at the left of the toolbar, swaps the left and right sides.
 - The title bar shows the tabs, also when there is only one. Click a tab, or press Ctrl+Tab and Ctrl+Shift+Tab, to show it. Ctrl+W, the cross inside a tab or a middle click closes it. Closing the last tab leaves an empty start screen. A dot marks a tab with unsaved edits, and closing it, or the window, asks about them first. Ctrl+Shift+T opens again the tabs closed last, the last one first, with the files of the folders that were open. A window that a merge tool waits for has only its merge.
@@ -30,15 +30,14 @@ The About window shows the version, the copyright, the link to the repository an
   - Click a commit to compare the file or folder before and after it, following renames. The first commit is compared with no file, or with an empty folder. These comparisons are not added to the recent list.
   - The lower part has the details of the selected commit: the whole message, the id, the author, the committer if it is someone else or another time, the parents and all the files that it changed. Click a file to compare it, or a parent in the list to go to it. The `Details` header closes and opens this part.
   - The round arrow reads the history again. A short history is also read again when the window gets the focus.
-- The branch button next to a path chooses a version of a Git repository. `On disk`, `Staged` and `HEAD` are always there. Branches, tags and commits are in the list under them, where the field filters the list or takes a revision such as `HEAD~3`. The line above the buttons says what is chosen.
 
 ## Preferences
 
 - The gear of the title bar, or Ctrl+Comma, opens the settings. They apply to every tab at once and are kept for the next time.
   - The theme and the size of the text.
-  - Spaces and tabs as marks, the wrap of long lines, the sides that scroll together and the width of a tab. The sliders button of the toolbar changes the same for one comparison.
-  - "Open the tabs of the last session at start" opens again the tabs of the window closed last when anydiff starts without files, with the file of the folders that was open. Tabs of pasted text and windows of a merge tool are not kept.
-  - On Windows, `Show "Compare with anydiff" in the menu of Explorer` adds anydiff to the menu of a right click on a file or folder. Windows 11 shows it under "Show more options". With two files or folders selected it compares them. With one, the start screen has it as the left side, and the next one chosen from the menu is the right side. The option is for the user, and it starts the executable that added it: after the executable moves, turn it on again.
+  - Visible whitespace, line wrap, synchronized scrolling and tab width. The view options of the toolbar change them for one comparison.
+  - "Reopen tabs on startup" restores the tabs of the last session when anydiff starts without arguments. Tabs with pasted text and merge tool windows are not restored.
+  - On Windows, "Add "Compare with anydiff" to the Explorer context menu" works for files and folders. On Windows 11 the item is under "Show more options". Select two files or folders to compare them. With one selected, it becomes the left side, and the next one becomes the right side. The menu starts the executable that added it. If you move the executable, turn the option off and on again.
 - Ctrl+Plus and Ctrl+Minus make the text larger and smaller, and Ctrl+0 sets the normal size.
 - F1, or the question mark of the title bar, shows the keyboard shortcuts. Ctrl+Shift+P opens the command palette: type words of the name of a command, or its keys, choose it with the arrows and run it with Enter or a click. It lists only the commands that work on the screen, also those without keys, such as the view options. On macOS, Cmd takes the place of Ctrl, except for the keys below.
 - The window keeps its size, position, theme, text size, view mode, the hiding of unchanged lines and comparison options, including the pattern of ignored lines, for the next time, in `app.ron` in the same `anydiff` folder as the recent list. On Windows that file is in `anydiff\data`.
@@ -52,8 +51,8 @@ The menu bar has the commands of the window with their keys. These are different
 | --- | --- |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
 | Option+Cmd+Down, Option+Cmd+Up | Next and previous change, also with F7 |
-| Control+Cmd+Right, Control+Cmd+Left | Take the left or right lines of the change. With Shift, add them |
-| Control+Cmd+Delete | Leave out the change of a merge |
+| Control+Cmd+Right, Control+Cmd+Left | Accept the left or right change. With Shift, append it |
+| Control+Cmd+Delete | Ignore the change (merge) |
 | Cmd+G, Shift+Cmd+G | Next and previous match, also with F3 |
 | Cmd+L | Go to a line |
 | Cmd+R | Compare the folders again, also with F5 |
@@ -80,7 +79,7 @@ The menu bar has the commands of the window with their keys. These are different
 - The window shows the left side, the result and the right side. The left and right sides are read-only.
 - The result starts as the base: no change is applied until you choose it. A conflict is red.
 - Each change waits for a choice on each side that changed it. The `>>` and `<<` arrows take the lines of that side into the result, and the cross next to them leaves them out. Ctrl+click on an arrow adds the lines after those of the result.
-- F7 and the keys decide a merge without the mouse. Alt+Right takes the left lines of the change, as its `>>` arrow does, and Alt+Left takes the right ones. Alt+Delete leaves the change out. Each goes to the next change that waits, and a conflict stays until both sides have a choice.
+- Alt+Right accepts the left change, Alt+Left accepts the right change and Alt+Delete ignores the change. Each goes to the next unresolved change. A conflict needs a choice for both sides.
 - A conflict has a choice on both sides: take or leave out the left lines, then the right lines. When both are taken, the second ones go after the first.
 - A change disappears once every side is chosen. A round arrow takes the place of its cross: hovering it outlines the lines of the change, and a click undoes its choices and puts the lines of the base back.
 - The `Apply non-conflicting` button, with the lightning icon, takes at once every change that is not a conflict: the changes of one side only, and those that both sides made the same way.
@@ -98,7 +97,7 @@ The menu bar has the commands of the window with their keys. These are different
 - Enter inserts the line break that the file uses most, and the indentation of the line.
 - Tab indents with a tab or with spaces, as most lines of the file do. Without indented lines it uses spaces, up to the next tab stop. With more than one line selected it indents all of them, and Shift+Tab takes one step of indentation back.
 - On Windows, Alt and a number typed on the numeric keypad insert the character with that code, such as Alt+96 for a backtick.
-- The `>>` and `<<` buttons between the sides replace a block of the side that can be edited with the block of the other side. Ctrl+click inserts the block after it instead. Alt+Right and Alt+Left do the same for the change that F7 went to, or that has the cursor, and go to the next one. With Shift they insert the block after the other one.
+- The `>>` and `<<` buttons between the sides replace a block of the side that can be edited with the block of the other side. Ctrl+click inserts the block after it instead. Alt+Right and Alt+Left do the same for the current change and go to the next one. With Shift they append the block.
 - The comparison is updated while you type. Texts larger than 256 KB are compared on a background thread.
 - Ctrl+F opens the find bar. Enter, Shift+Enter, F3 and Shift+F3 go to the next and previous match, and Esc closes the bar. The unified view searches the lines that it shows, also the removed ones, and opens the hidden lines that have a match.
 - The sliders button of the toolbar shows a dot for each space and an arrow for each tab, wraps long lines at the width of the panes, sets the width of a tab to 2, 4 or 8 columns, and lets each side scroll on its own. Lines wrap side by side, in a merge and in the unified view, at the same column on every side, so that equal lines stay the same height. Up, Down, Page Up and Page Down then move by rows of the screen. A comparison with a line longer than 1000 columns wraps by itself; turning wrap off in the menu keeps it off for that comparison. Turned back on, scrolling together aligns the sides again. F7 brings a change into view on every side also when they scroll apart. The choices are kept between runs.

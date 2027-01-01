@@ -1079,7 +1079,7 @@ fn the_start_screen_shows_uncommitted_changes() {
     harness.get_by_label(&compare).click();
     harness.run();
     let error = harness.state_mut().start_screen().unwrap().error.clone();
-    assert!(error.unwrap().starts_with("Give the right side too"));
+    assert!(error.unwrap().starts_with("Enter a right side"));
 }
 
 #[derive(Debug)]
@@ -1141,7 +1141,7 @@ fn dropped_files_fill_the_start_screen_and_replace_a_side() {
 
     // One file asks which side it replaces.
     drop_files(&mut harness, &[path("c.txt")]);
-    harness.get_by_label("Replace the left side").click();
+    harness.get_by_label("Replace left side").click();
     wait_until_loaded(&mut harness);
     assert_eq!(
         labels(&mut harness),
@@ -1677,7 +1677,7 @@ fn a_question_about_a_file_is_about_no_other_file() {
     // The keys do nothing to the folders under the question.
     row_menu(&mut harness, "n.txt");
     harness
-        .get_by_label(&format!("{}  Copy to the right", icon::ARROW_RIGHT))
+        .get_by_label(&format!("{}  Copy to right", icon::ARROW_RIGHT))
         .click();
     harness.run();
     repo.write("a/a.txt", "new\n");
@@ -1774,12 +1774,9 @@ fn a_missing_file_goes_to_the_mapped_folder() {
     for (row, label) in [
         (
             "Plugins/Sim/x.cs",
-            format!("{}  Copy to the right", icon::ARROW_RIGHT),
+            format!("{}  Copy to right", icon::ARROW_RIGHT),
         ),
-        (
-            "Sim/z.cs",
-            format!("{}  Copy to the left", icon::ARROW_LEFT),
-        ),
+        ("Sim/z.cs", format!("{}  Copy to left", icon::ARROW_LEFT)),
     ] {
         row_menu(&mut harness, row);
         harness.get_by_label(&label).click();
@@ -1814,7 +1811,7 @@ fn copy_files_of_folders_and_ask_before_the_trash() {
     row_menu(&mut harness, "src/");
     save(&mut harness, "folder_menu");
     harness
-        .get_by_label(&format!("{}  Copy to the right", icon::ARROW_RIGHT))
+        .get_by_label(&format!("{}  Copy to right", icon::ARROW_RIGHT))
         .click();
     harness.run();
     save(&mut harness, "folder_copy_dialog");
@@ -1833,7 +1830,7 @@ fn copy_files_of_folders_and_ask_before_the_trash() {
     // Copy one file from the right to the left.
     row_menu(&mut harness, "one.rs");
     harness
-        .get_by_label(&format!("{}  Copy to the left", icon::ARROW_LEFT))
+        .get_by_label(&format!("{}  Copy to left", icon::ARROW_LEFT))
         .click();
     harness.run();
     harness.get_by_label("Copy").click();
@@ -1844,7 +1841,7 @@ fn copy_files_of_folders_and_ask_before_the_trash() {
     // tests/trash.rs, with a Trash of its own.
     row_menu(&mut harness, "extra.txt");
     harness
-        .get_by_label(&format!("{}  Move to the Trash on the right", icon::TRASH))
+        .get_by_label(&format!("{}  Move to Trash (right)", icon::TRASH))
         .click();
     harness.run();
     harness.get_by_label("Cancel").click();
@@ -1859,13 +1856,15 @@ fn open_and_show_are_offered_for_files_on_disk() {
     let enabled = |harness: &Harness<'_, App>, label: &str| {
         !harness.get_by_label(label).accesskit_node().is_disabled()
     };
-    let open_left = format!("{}  Open the left file", icon::ARROW_SQUARE_OUT);
+    let open_left = format!("{}  Open left file", icon::ARROW_SQUARE_OUT);
     let manager = if cfg!(target_os = "macos") {
         "Finder"
+    } else if cfg!(windows) {
+        "Explorer"
     } else {
         "file manager"
     };
-    let show_right = format!("{}  Show the right one in the {manager}", icon::FOLDER_OPEN);
+    let show_right = format!("{}  Show right side in {manager}", icon::FOLDER_OPEN);
 
     // Folders on disk: the file can be opened on both sides.
     let repo = anydiff_testutil::TestRepo::new();
@@ -2508,13 +2507,13 @@ fn paths_are_copied_from_the_menus() {
         &dir("b").display().to_string(),
     );
     row_menu(&mut harness, "src/one.rs");
-    let relative = format!("{}  Copy the relative path", icon::COPY);
+    let relative = format!("{}  Copy relative path", icon::COPY);
     assert_eq!(
         copied_by(&mut harness, &relative).as_deref(),
         Some("src/one.rs")
     );
     row_menu(&mut harness, "src/one.rs");
-    let right = format!("{}  Copy the right path", icon::COPY);
+    let right = format!("{}  Copy right path", icon::COPY);
     let expected = real(dir("b"))
         .join("src")
         .join("one.rs")
@@ -2573,13 +2572,13 @@ fn the_lines_of_a_change_are_copied_from_its_menu() {
     save(&mut harness, "block_menu_before");
     right_click(&mut harness, egui::pos2(200.0, 137.0));
     save(&mut harness, "block_menu");
-    let copy_left = format!("{}  Copy the 2 left lines", icon::COPY);
+    let copy_left = format!("{}  Copy 2 left lines", icon::COPY);
     assert_eq!(
         copied_by(&mut harness, &copy_left).as_deref(),
         Some("old one\nold two\n")
     );
     right_click(&mut harness, egui::pos2(700.0, 137.0));
-    let copy_right = format!("{}  Copy the right line", icon::COPY);
+    let copy_right = format!("{}  Copy right line", icon::COPY);
     assert_eq!(
         copied_by(&mut harness, &copy_right).as_deref(),
         Some("new one\n")
@@ -2782,13 +2781,11 @@ fn settings_apply_to_every_tab() {
     let mut harness = start_harness(app, [1000.0, 640.0]);
     press(&mut harness, Modifiers::COMMAND, Key::T);
     press(&mut harness, Modifiers::COMMAND, Key::Comma);
-    harness.get_by_label("Show spaces and tabs").click();
+    harness.get_by_label("Show whitespace").click();
     harness.run();
     harness.get_by_label("8").click();
     harness.run();
-    harness
-        .get_by_label("Open the tabs of the last session at start")
-        .click();
+    harness.get_by_label("Reopen tabs on startup").click();
     harness.run();
     harness.get_by_label("Dark").click();
     harness.run();
@@ -2801,7 +2798,7 @@ fn settings_apply_to_every_tab() {
     harness.run();
     save(&mut harness, "settings_light");
     press(&mut harness, Modifiers::NONE, Key::Escape);
-    assert!(harness.query_by_label("Show spaces and tabs").is_none());
+    assert!(harness.query_by_label("Show whitespace").is_none());
     let settings = harness.state().settings();
     assert_eq!(settings.theme, egui::ThemePreference::Light);
     assert_eq!(settings.zoom, 1.1);
@@ -2816,9 +2813,9 @@ fn settings_apply_to_every_tab() {
     // The gear opens the settings, and the same keys close them.
     harness.get_by_label(icon::GEAR).click();
     harness.run();
-    assert!(harness.query_by_label("Show spaces and tabs").is_some());
+    assert!(harness.query_by_label("Show whitespace").is_some());
     press(&mut harness, Modifiers::COMMAND, Key::Comma);
-    assert!(harness.query_by_label("Show spaces and tabs").is_none());
+    assert!(harness.query_by_label("Show whitespace").is_none());
 }
 
 /// Types in the field that has the keyboard.
@@ -2878,7 +2875,7 @@ fn shortcuts_sheet_and_command_palette() {
     // A command of the folders: show them, then collapse all folders.
     harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
     harness.run();
-    type_text(&mut harness, "show the folders");
+    type_text(&mut harness, "show folder comparison");
     harness.key_press(Key::Enter);
     harness.run();
     assert!(!harness.state().shows_file());
@@ -3203,7 +3200,9 @@ fn git_points_are_chosen_from_lists() {
     save(&mut harness, "picker_branches");
     // HEAD is one of the versions that are always there.
     harness
-        .get_by_label_contains("the last commit of main")
+        .get_all_by_label_contains("main    ")
+        .next()
+        .unwrap()
         .click();
     harness.run();
     assert_eq!(
@@ -3239,7 +3238,7 @@ fn git_points_are_chosen_from_lists() {
         .unwrap()
         .click();
     wait_for_picker(&mut harness);
-    harness.get_by_label_contains("On disk").click();
+    harness.get_by_label_contains("Working tree").click();
     harness.run();
     harness.get_by_label("Use").click();
     harness.run();
@@ -3299,7 +3298,7 @@ fn what_a_branch_changed_is_chosen_in_the_git_dialog() {
     open_picker(&mut harness);
     harness.get_by_label_contains("feature work").click();
     harness.run();
-    harness.get_by_label("The commit where it left").click();
+    harness.get_by_label("Merge base with").click();
     harness.run();
     save(&mut harness, "picker_parted");
     harness.get_by_label("Use").click();
@@ -4760,7 +4759,7 @@ fn history_panel_shows_the_details_of_a_commit_and_what_is_not_committed() {
     );
 
     for (title, sides, writable) in [
-        ("Changes not staged", ["three\n", "four\n"], true),
+        ("Unstaged changes", ["three\n", "four\n"], true),
         ("Staged changes", ["two\n", "three\n"], false),
     ] {
         harness.get_by_label_contains(title).click();
@@ -4794,7 +4793,7 @@ fn history_panel_of_a_file_that_git_does_not_track() {
     let panel = harness.state_mut().history().unwrap();
     assert!(panel.error.is_none(), "{:?}", panel.error);
     assert_eq!(panel.entries().len(), 1);
-    harness.get_by_label_contains("Changes not staged").click();
+    harness.get_by_label_contains("Unstaged changes").click();
     wait_until_loaded(&mut harness);
     assert!(harness.state().message().is_none());
 }

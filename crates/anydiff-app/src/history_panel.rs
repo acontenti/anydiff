@@ -207,14 +207,14 @@ impl HistoryPanel {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(egui::Button::new(icon::X).frame(false))
-                    .on_hover_text("Close the history")
+                    .on_hover_text("Close")
                     .clicked()
                 {
                     action = PanelAction::Close;
                 }
                 reload |= ui
                     .add(egui::Button::new(icon::ARROW_CLOCKWISE).frame(false))
-                    .on_hover_text("Read the history again")
+                    .on_hover_text("Refresh")
                     .clicked();
             });
         });
@@ -261,9 +261,9 @@ impl HistoryPanel {
                     .take_while(|entry| !matches!(entry.point, Point::Commit(_)))
                     .count();
                 if uncommitted > 0 {
-                    ui.weak(RichText::new("Not committed").small());
+                    ui.weak(RichText::new("Uncommitted").small());
                 } else if listed.with_uncommitted {
-                    ui.weak(RichText::new("Nothing to commit").small());
+                    ui.weak(RichText::new("No uncommitted changes").small());
                 }
                 for (index, entry) in listed.entries.iter().enumerate() {
                     if index == uncommitted && listed.with_uncommitted {
@@ -284,15 +284,14 @@ impl HistoryPanel {
                 if listed.entries.iter().any(|entry| entry.missing_content) {
                     ui.add_space(4.0);
                     ui.add(egui::Label::new(RichText::new(
-                        "This partial clone does not have all the files, so the history \
-                         before a rename can be missing. git fetch --refetch --no-filter gets them.",
+                        "Partial clone: history before a rename may be missing. Run git fetch --refetch --no-filter to get all files.",
                     ).small().weak()).wrap());
                 }
                 if listed.entries.len() == uncommitted {
                     ui.weak(if self.folder {
-                        "No commit changed this folder."
+                        "No commits for this folder"
                     } else {
-                        "No commit changed this file."
+                        "No commits for this file"
                     });
                 }
             });
@@ -357,9 +356,9 @@ impl HistoryPanel {
                     .frame(false)
                     .min_size(egui::vec2(ui.available_width(), 0.0));
                 let tip = if *open {
-                    "Hide the details of the commit"
+                    "Hide commit details"
                 } else {
-                    "Show the details of the commit"
+                    "Show commit details"
                 };
                 if ui.add(header).on_hover_text(tip).clicked() {
                     *open = !*open;
@@ -384,7 +383,7 @@ impl HistoryPanel {
     fn details_text(&self, ui: &mut Ui, jump: &mut Option<usize>) -> Option<PanelAction> {
         let listed = self.listed.as_ref()?;
         let Some(entry) = self.selected.and_then(|index| listed.entries.get(index)) else {
-            ui.weak("Click a commit to see its message, its author and its files.");
+            ui.weak("No commit selected");
             return None;
         };
         let commit = match &entry.point {
@@ -392,8 +391,8 @@ impl HistoryPanel {
             Point::Unstaged | Point::Staged => {
                 ui.strong(uncommitted_name(&entry.point));
                 ui.add(egui::Label::new(match entry.point {
-                    Point::Unstaged => "On disk, and not added with git add.",
-                    _ => "Added with git add. The next commit has them.",
+                    Point::Unstaged => "Differences between the index and the working tree",
+                    _ => "Differences between HEAD and the index",
                 }));
                 return self.files(ui, entry, &entry.changes);
             }
@@ -438,7 +437,7 @@ impl HistoryPanel {
             let id = commit.id.to_string();
             ui.add(egui::Label::new(RichText::new(&id).monospace()).wrap());
             if ui
-                .link(format!("{}  Copy the id", egui_phosphor::regular::COPY))
+                .link(format!("{}  Copy hash", egui_phosphor::regular::COPY))
                 .clicked()
             {
                 ui.ctx().copy_text(id);
@@ -511,7 +510,7 @@ impl HistoryPanel {
         let mut action = None;
         ui.weak(
             RichText::new(match files.len() {
-                0 => "No file changed".to_string(),
+                0 => "No files changed".to_string(),
                 1 => "1 file changed".to_string(),
                 count => format!("{count} files changed"),
             })
@@ -556,7 +555,7 @@ impl HistoryPanel {
 
 fn uncommitted_name(point: &Point) -> &'static str {
     match point {
-        Point::Unstaged => "Changes not staged",
+        Point::Unstaged => "Unstaged changes",
         _ => "Staged changes",
     }
 }

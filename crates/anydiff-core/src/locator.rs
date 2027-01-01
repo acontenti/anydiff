@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Rev {
     /// Any revision that Git resolves to a commit: branch, tag, hash, `HEAD~2`, `main@{1}`.
-    /// `A...B` is the commit where the two parted.
+    /// `A...B` is their merge base.
     Commit(String),
     /// The staged version.
     Index,
@@ -116,7 +116,7 @@ impl Locator {
 /// The two sides of a comparison with one locator.
 ///
 /// - A path on disk is compared with the last commit.
-/// - `PATH@A...B` is what `B` changed since it left `A`, and `PATH@A..B` compares both, as in
+/// - `PATH@A...B` compares the merge base with `B`, and `PATH@A..B` compares both, as in
 ///   `git diff`. `A...B` alone is the current folder. An end that is not there is `HEAD`.
 /// - A path at any other revision is compared with the same path on disk.
 pub fn sides_of_one(text: &str) -> [Locator; 2] {

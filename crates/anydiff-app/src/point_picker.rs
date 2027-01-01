@@ -71,9 +71,9 @@ pub struct PointPicker {
     error: Option<String>,
     /// None for the working tree on disk.
     pub point: Option<Rev>,
-    /// The branch that the point left: the version is the commit where they parted.
-    pub parted_from: Option<String>,
-    /// The branch offered for `parted_from`.
+    /// The branch for the merge base with the point.
+    pub merge_base_with: Option<String>,
+    /// The branch offered for `merge_base_with`.
     base: String,
     /// Path relative to the working tree, with `/`. Empty for the whole repository.
     pub path: String,
@@ -105,7 +105,7 @@ impl PointPicker {
             take_path: true,
             error: None,
             point: None,
-            parted_from: None,
+            merge_base_with: None,
             base: String::new(),
             path: String::new(),
             search: String::new(),
@@ -133,12 +133,12 @@ impl PointPicker {
         picker
     }
 
-    /// Chooses a revision, or the commit where two parted for `A...B`.
+    /// Chooses a revision, or the merge base for `A...B`.
     fn choose(&mut self, rev: &str) {
         let point = match rev.split_once("...") {
             Some((from, to)) => {
                 let head = |name: &str| if name.is_empty() { "HEAD" } else { name }.to_string();
-                self.parted_from = Some(head(from));
+                self.merge_base_with = Some(head(from));
                 self.base = head(from);
                 head(to)
             }
@@ -212,9 +212,9 @@ impl PointPicker {
         })
     }
 
-    /// The chosen version: the point, or the commit where it left another branch.
+    /// The chosen revision: the point, or its merge base with a branch.
     fn rev(&self) -> Option<Rev> {
-        match (&self.point, &self.parted_from) {
+        match (&self.point, &self.merge_base_with) {
             (Some(Rev::Commit(point)), Some(from)) if from != point => {
                 Some(Rev::Commit(format!("{from}...{point}")))
             }
@@ -248,7 +248,7 @@ impl PointPicker {
                         }
                         _ => Tab::Branches,
                     };
-                    self.base = match &self.parted_from {
+                    self.base = match &self.merge_base_with {
                         Some(from) => from.clone(),
                         None => main_branch(&opened.refs).unwrap_or_default(),
                     };
@@ -428,13 +428,13 @@ impl PointPicker {
             ui.add_space(8.0);
         };
         row(ui, "Repository", &mut |ui| self.repository_row(ui, repos));
-        row(ui, "Version", &mut |ui| {
+        row(ui, "Revision", &mut |ui| {
             if self.opened.is_some() {
                 if let Some(rev) = self.point_list(ui) {
                     *action = PickerAction::Use(rev);
                 }
             } else {
-                ui.weak("Choose a repository first.");
+                ui.weak("No repository selected");
             }
         });
         row(ui, "Path", &mut |ui| self.path_row(ui));
@@ -446,7 +446,7 @@ impl PointPicker {
             let selected = match (self.root(), self.opening.is_some()) {
                 (Some(root), _) => root.display().to_string(),
                 (None, true) => "Opening...".to_string(),
-                (None, false) => "Choose a repository".to_string(),
+                (None, false) => "Select a repository".to_string(),
             };
             let mut chosen = None;
             egui::ComboBox::from_id_salt("anydiff picker repository")
@@ -470,11 +470,7 @@ impl PointPicker {
                 .widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Repository")
                 });
-            if ui
-                .button(icon::FOLDER)
-                .on_hover_text("Choose a folder in a repository")
-                .clicked()
-            {
+            if ui.button(icon::FOLDER).on_hover_text("Browse").clicked() {
                 let mut dialog = rfd::FileDialog::new();
                 if let Some(root) = self.root() {
                     dialog = dialog.set_directory(root);
@@ -493,17 +489,17 @@ impl PointPicker {
     /// What is chosen, in words, with its locator under it.
     fn summary(&self, ui: &mut Ui, locator: &Locator) {
         let path = match self.path.trim_matches('/') {
-            "" => "The whole repository",
+            "" => "Repository root",
             path => path,
         };
         let version = match &self.point {
-            None => "on disk".to_string(),
-            Some(Rev::Index) => "staged".to_string(),
-            Some(Rev::Commit(rev)) => match &self.parted_from {
+            None => "working tree".to_string(),
+            Some(Rev::Index) => "index".to_string(),
+            Some(Rev::Commit(rev)) => match &self.merge_base_with {
                 Some(from) if from != rev => {
-                    format!("where {} left {}", short_rev(rev), short_rev(from))
+                    format!("merge base of {} and {}", short_rev(from), short_rev(rev))
                 }
-                _ => format!("at {}", short_rev(rev)),
+                _ => short_rev(rev).to_string(),
             },
         };
         egui::Frame::new()
@@ -537,22 +533,15 @@ impl PointPicker {
         let head = self.opened.as_ref().and_then(|o| o.head.clone());
         let branch = self.opened.as_ref().and_then(|o| o.branch.clone());
         let mut points = vec![
-            (None, "On disk", "the files as they are now".to_string()),
-            (
-                Some(Rev::Index),
-                "Staged",
-                "what git add has prepared for the next commit".to_string(),
-            ),
+            (None, "Working tree", String::new()),
+            (Some(Rev::Index), "Index", "staged changes".to_string()),
         ];
         if let Some(head) = &head {
-            let of = branch.map_or_else(
-                || "the last commit".to_string(),
-                |b| format!("the last commit of {b}"),
-            );
+            let branch = branch.map_or_else(String::new, |branch| format!("{branch}    "));
             points.push((
                 Some(Rev::Commit("HEAD".to_string())),
                 "HEAD",
-                format!("{of}:  {}  {}", short(head), head.summary),
+                format!("{branch}{}    {}", short(head), head.summary),
             ));
         }
         let mut use_now = false;
@@ -588,7 +577,6 @@ impl PointPicker {
         let mut use_now = self.fixed_points(ui);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.weak("Or one of the");
             crate::file_view::segmented(ui, |ui| {
                 ui.selectable_value(&mut self.tab, Tab::Branches, "Branches");
                 ui.selectable_value(&mut self.tab, Tab::Tags, "Tags");
@@ -601,7 +589,7 @@ impl PointPicker {
         ui.add(
             egui::TextEdit::singleline(&mut self.search)
                 .id_salt("anydiff picker search")
-                .hint_text("Filter, or type a revision such as HEAD~3 or a hash")
+                .hint_text("Filter or enter a revision (HEAD~3, hash)")
                 .desired_width(f32::INFINITY),
         );
         self.update_typed();
@@ -649,7 +637,7 @@ impl PointPicker {
                                 shown += 1;
                                 if reference.kind == RefKind::Remote && !remote {
                                     remote = true;
-                                    ui.weak(RichText::new("Of the remotes").small());
+                                    ui.weak(RichText::new("Remotes").small());
                                 }
                                 let is_head = reference.kind == RefKind::Branch
                                     && Some(&reference.name) == branch;
@@ -716,15 +704,15 @@ impl PointPicker {
                     }
                 });
         });
-        self.parted_row(ui);
+        self.merge_base_row(ui);
         if use_now {
             return self.locator().map(|l| l.to_string());
         }
         None
     }
 
-    /// The choice of the commit where the point left another branch.
-    fn parted_row(&mut self, ui: &mut Ui) {
+    /// The choice of the merge base with a branch.
+    fn merge_base_row(&mut self, ui: &mut Ui) {
         let Some(opened) = &self.opened else {
             return;
         };
@@ -737,13 +725,10 @@ impl PointPicker {
             .collect();
         ui.add_enabled_ui(commit && !branches.is_empty(), |ui| {
             ui.horizontal(|ui| {
-                let mut on = self.parted_from.is_some();
-                ui.checkbox(&mut on, "The commit where it left")
-                    .on_hover_text(
-                        "As the left side, with the same version as the right side, \
-                         it shows only what the branch changed, as in a pull request",
-                    );
-                egui::ComboBox::from_id_salt("anydiff picker parted from")
+                let mut on = self.merge_base_with.is_some();
+                ui.checkbox(&mut on, "Merge base with")
+                    .on_hover_text("Common ancestor of the two revisions, as in git diff A...B");
+                egui::ComboBox::from_id_salt("anydiff picker merge base")
                     .selected_text(short_rev(&self.base))
                     .show_ui(ui, |ui| {
                         for branch in branches {
@@ -755,9 +740,9 @@ impl PointPicker {
                     })
                     .response
                     .widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Branch that it left")
+                        egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Merge base branch")
                     });
-                self.parted_from = on.then(|| self.base.clone());
+                self.merge_base_with = on.then(|| self.base.clone());
             });
         });
     }
@@ -817,7 +802,7 @@ impl PointPicker {
             ui.add(
                 egui::TextEdit::singleline(&mut self.path)
                     .id_salt("anydiff picker path")
-                    .hint_text("The whole repository")
+                    .hint_text("Repository root")
                     .desired_width(560.0),
             );
             let label = if self.browsing {
@@ -827,7 +812,7 @@ impl PointPicker {
             };
             if ui
                 .add_enabled(self.opened.is_some(), egui::Button::new(label))
-                .on_hover_text("Choose a folder or file of this point")
+                .on_hover_text("Browse files in this revision")
                 .clicked()
             {
                 self.browsing = !self.browsing;
@@ -873,7 +858,7 @@ impl PointPicker {
     }
 }
 
-/// The branch that others leave: `main` or `master`, here or of a remote, or else the first one.
+/// The default for the merge base: `main` or `master`, here or of a remote, or else the first one.
 fn main_branch(refs: &[Reference]) -> Option<String> {
     let branches = || refs.iter().filter(|r| r.kind != RefKind::Tag);
     ["main", "master", "origin/main", "origin/master"]

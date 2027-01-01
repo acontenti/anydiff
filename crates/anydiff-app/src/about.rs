@@ -11,7 +11,7 @@ const THIRD_PARTY_LICENSES: &str = include_str!("../../../assets/third-party-lic
 fn repository_link(ui: &mut egui::Ui) {
     if ui
         .link(REPOSITORY.trim_start_matches("https://"))
-        .on_hover_text("Open the repository in the browser")
+        .on_hover_text("Open in browser")
         .clicked()
     {
         // Without a browser the link does nothing.
@@ -93,7 +93,7 @@ impl About {
                 ui.add_space(8.0);
                 if ui
                     .button("Licenses")
-                    .on_hover_text("The license of anydiff and of the crates it uses")
+                    .on_hover_text("Licenses of anydiff and its dependencies")
                     .clicked()
                 {
                     self.licenses = true;

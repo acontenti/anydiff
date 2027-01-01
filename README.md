@@ -49,8 +49,8 @@ cargo install --git https://github.com/acontenti/anydiff anydiff
 
 ```
 anydiff                                   # start screen
-anydiff .                                 # changes that are not committed
-anydiff main...feature                    # what a branch changed
+anydiff .                                 # uncommitted changes
+anydiff main...feature                    # changes of a branch
 anydiff old.txt new.txt                   # two files
 anydiff src@v1.0 src                      # a folder at a tag and on disk
 anydiff src/main.rs@HEAD~3 src/main.rs    # a file three commits ago

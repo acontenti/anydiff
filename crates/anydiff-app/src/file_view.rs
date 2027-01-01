@@ -778,19 +778,14 @@ impl FileView {
         let auto = self.auto_wrap;
         egui::containers::menu::MenuButton::new(icon::SLIDERS_HORIZONTAL)
             .ui(ui, |ui| {
-                ui.checkbox(&mut display.whitespace, "Show spaces and tabs");
-                ui.checkbox(&mut wrap, "Wrap long lines")
-                    .on_hover_text(if auto {
-                        "On by itself: a line is longer than 1000 columns. \
-                     Turning it off keeps it off for this comparison."
-                    } else {
-                        "Long lines go on in rows under them"
-                    });
-                ui.checkbox(&mut display.sync_scroll, "Scroll the sides together")
-                    .on_hover_text(
-                        "Off: each side scrolls on its own. \
-                         F7 still brings a change into view on every side.",
-                    );
+                ui.checkbox(&mut display.whitespace, "Show whitespace");
+                ui.checkbox(&mut wrap, "Wrap lines").on_hover_text(if auto {
+                    "Turned on automatically: a line is longer than 1000 columns"
+                } else {
+                    "Wrap lines at the pane width"
+                });
+                ui.checkbox(&mut display.sync_scroll, "Synchronize scrolling")
+                    .on_hover_text("Scroll both sides together");
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Tab width");
@@ -800,7 +795,7 @@ impl FileView {
                 });
             })
             .0
-            .on_hover_text("View: whitespace, line wrap, tabs, scrolling");
+            .on_hover_text("View options");
         if wrap != self.wraps() {
             display.wrap = wrap;
             self.auto_wrap = false;
@@ -1030,12 +1025,12 @@ impl FileView {
         let format = self.patch_format();
         if !is_utf16(&format) && format.encoding != encoding_rs::UTF_8 && !patch.is_ascii() {
             notes.push_str(&format!(
-                ". The file is {}: save the patch to a file to apply it",
+                ". The file encoding is {}: use \"Save as patch\" to keep it",
                 format.encoding.name()
             ));
         }
         ctx.copy_text(patch);
-        self.message = Some(format!("Copied as a patch{notes}"));
+        self.message = Some(format!("Patch copied{notes}"));
     }
 
     /// Asks for a file and writes the patch to it.
@@ -1068,7 +1063,7 @@ impl FileView {
         let (bytes, missing) = self.patch_bytes(&patch);
         if let Some(c) = missing {
             notes.push_str(&format!(
-                ". It is UTF-8, as {} does not have the character {c}",
+                ". Saved as UTF-8: {} cannot encode {c}",
                 self.patch_format().encoding.name()
             ));
         }
@@ -1082,22 +1077,22 @@ impl FileView {
     fn patch_notes(&self) -> String {
         let mut notes = String::new();
         if !self.panes.iter().all(|pane| pane.lossless) {
-            notes.push_str(". Bytes that are not valid text are U+FFFD in it");
+            notes.push_str(". Invalid bytes were replaced with U+FFFD");
         }
         if is_utf16(&self.patch_format()) {
-            notes.push_str(". Git cannot apply it to a UTF-16 file");
+            notes.push_str(". Git cannot apply patches to UTF-16 files");
         }
         notes
     }
 
     fn patch_or_message(&mut self) -> Option<String> {
         if self.is_link_and_file() {
-            self.message = Some("There is no patch between a link and a file".to_string());
+            self.message = Some("Cannot create a patch between a link and a file".to_string());
             return None;
         }
         let patch = self.patch();
         if patch.is_none() {
-            self.message = Some("There are no differences".to_string());
+            self.message = Some("No differences".to_string());
         }
         patch
     }
@@ -1173,11 +1168,11 @@ impl FileView {
             .config(config)
             .ui(ui, |ui| {
                 ui.set_min_width(320.0);
-                ui.label("Leave out the changes whose lines all match this regular expression:");
+                ui.label("Ignore changes where all lines match this regular expression:");
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.ignore_text)
                         .id_salt("anydiff ignored lines")
-                        .hint_text("for example  ^\\s*//")
+                        .hint_text("^\\s*//")
                         .code_editor()
                         .desired_width(f32::INFINITY),
                 );
@@ -1200,9 +1195,7 @@ impl FileView {
                 }
             })
             .0
-            .on_hover_text(
-                "Ignore lines: leave out changes of lines that match a regular expression",
-            );
+            .on_hover_text("Ignore matching lines");
     }
 
     /// The view of files that are not text, if a side is not text.
@@ -1659,7 +1652,7 @@ impl FileView {
         if let Some(merge) = &self.merge {
             if merge.choices[change][usize::from(from == Side::Right)] != Choice::Open {
                 let side = if from == Side::Left { "left" } else { "right" };
-                self.message = Some(format!("The {side} side has no change to take here"));
+                self.message = Some(format!("No {side} change to accept"));
                 return;
             }
             self.take(change, from, append);
@@ -1691,7 +1684,7 @@ impl FileView {
             return;
         };
         if merge.resolved(change) {
-            self.message = Some("This change is done already".to_string());
+            self.message = Some("Change already resolved".to_string());
             return;
         }
         for choice in &mut merge.choices[change] {
@@ -1710,7 +1703,7 @@ impl FileView {
         let current = self.current.filter(|&change| change < count);
         self.message = current.is_none().then(|| {
             let keys = Command::NextChange.keys().unwrap_or_default();
-            format!("No change is chosen: {keys} goes to the next one")
+            format!("No change selected. Press {keys} to go to the next change.")
         });
         // Undo and the other keys of the text work right after.
         self.focus_text |= current.is_some();
@@ -1733,8 +1726,8 @@ impl FileView {
         self.pending_jump = next;
         if next.is_none() {
             self.message = Some(match self.merge {
-                Some(_) => "Every change is done".to_string(),
-                None => "No more changes after this one".to_string(),
+                Some(_) => "All changes resolved".to_string(),
+                None => "No more changes".to_string(),
             });
         }
     }
@@ -2158,7 +2151,7 @@ impl FileView {
                     merge.saved_unresolved = Some(unresolved);
                     if unresolved > 0 {
                         self.message = Some(format!(
-                            "Saved with {} not applied or resolved",
+                            "Saved with {} unresolved",
                             count_text(unresolved, "change", "changes")
                         ));
                     }
@@ -2259,26 +2252,24 @@ impl FileView {
         let (side, text, action) = match dialog {
             Dialog::Conflict(side) => (
                 side,
-                "The file changed on disk after it was loaded.".to_string(),
+                "The file has changed on disk.".to_string(),
                 "Overwrite the disk version",
             ),
             Dialog::Replace(side) => (
                 side,
-                "This file exists already. The result starts from the base, without the \
-                 changes that the file has."
+                "This file already exists. The merge result does not include its changes."
                     .to_string(),
                 "Replace the file",
             ),
             Dialog::Lossy(side) => (
                 side,
-                "Some bytes of this file could not be decoded. Saving will change them."
-                    .to_string(),
+                "The file contains invalid bytes. Saving will change them.".to_string(),
                 "Save anyway",
             ),
             Dialog::Encoding(side, c) => (
                 side,
                 format!(
-                    "The encoding of this file, {}, does not have the character {c}.",
+                    "{} cannot encode the character {c}.",
                     self.panes[side].format.encoding.name()
                 ),
                 "Save as UTF-8",
@@ -2324,11 +2315,7 @@ impl FileView {
                             dirty,
                             egui::Button::new(format!("{}  Save", icon::FLOPPY_DISK)),
                         )
-                        .on_hover_text(Command::Save.hint(if self.merge.is_some() {
-                            "Save the result"
-                        } else {
-                            "Save the edited side"
-                        }))
+                        .on_hover_text(Command::Save.hint("Save"))
                         .clicked()
                     {
                         self.save_all();
@@ -2437,7 +2424,7 @@ impl FileView {
             let (unresolved, conflicts) = (merge.unresolved(), merge.conflicts());
             let others = unresolved - conflicts;
             if unresolved == 0 {
-                ui.label("All changes done");
+                ui.label("All changes resolved");
             } else {
                 if others > 0 {
                     ui.label(format!(
@@ -2457,10 +2444,7 @@ impl FileView {
                     others > 0,
                     egui::Button::new(format!("{}  Apply non-conflicting", icon::LIGHTNING)),
                 )
-                .on_hover_text(
-                    "Apply to the result every change that is not a conflict: \
-                     the changes of one side only, and the changes that both sides made the same way",
-                )
+                .on_hover_text("Apply all changes without conflicts")
                 .clicked()
             {
                 self.apply_non_conflicting();
@@ -2474,13 +2458,9 @@ impl FileView {
             (
                 Whitespace::Trim,
                 "Trim",
-                "Ignore whitespace at the start and end of lines",
+                "Ignore leading and trailing whitespace",
             ),
-            (
-                Whitespace::Ignore,
-                "Ignore",
-                "Ignore all whitespace inside lines",
-            ),
+            (Whitespace::Ignore, "Ignore", "Ignore all whitespace"),
         ];
         let current = choices
             .iter()
@@ -2501,13 +2481,13 @@ impl FileView {
                 }
                 ui.separator();
                 ui.checkbox(&mut self.options.ignore_line_endings, "Ignore line endings")
-                    .on_hover_text("Compare CRLF, CR and LF as equal");
+                    .on_hover_text("Treat CRLF, CR and LF as equal");
             })
             .response
             .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
         if ui
             .selectable_label(self.options.ignore_case, "Aa")
-            .on_hover_text("Ignore case: compare upper and lower case letters as equal")
+            .on_hover_text("Ignore case")
             .clicked()
         {
             self.options.ignore_case = !self.options.ignore_case;
@@ -2526,7 +2506,7 @@ impl FileView {
         if self.mode == ViewMode::Unified
             && ui
                 .selectable_label(self.collapse, icon::ARROWS_IN_LINE_VERTICAL)
-                .on_hover_text("Hide unchanged lines away from changes")
+                .on_hover_text("Collapse unchanged lines")
                 .clicked()
         {
             self.set_collapse(!self.collapse);
@@ -2561,7 +2541,7 @@ impl FileView {
             ui.label(format!("Go to line of the {side}"));
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut bar.text)
-                    .hint_text(format!("1 to {lines}, or line:column"))
+                    .hint_text(format!("1-{lines} or line:column"))
                     .desired_width(180.0),
             );
             if bar.focus {
@@ -2579,7 +2559,7 @@ impl FileView {
                     self.go_to = None;
                     self.go_to_line(line, column);
                 }
-                None => self.message = Some(format!("Not a line: {}", bar.text.trim())),
+                None => self.message = Some(format!("Invalid line: {}", bar.text.trim())),
             }
         } else if close {
             self.go_to = None;
@@ -3106,9 +3086,9 @@ impl FileView {
             let (state, tip) = if pane.note.is_some() {
                 (icon::FILE, "No text to edit")
             } else if pane.is_new_file() {
-                (icon::FILE_PLUS, "New file: saving creates it")
+                (icon::FILE_PLUS, "New file")
             } else if pane.writable() {
-                (icon::PENCIL_SIMPLE, "Editable: a file on disk")
+                (icon::PENCIL_SIMPLE, "Editable")
             } else {
                 (icon::LOCK_SIMPLE, "Read-only")
             };
@@ -3157,7 +3137,7 @@ impl FileView {
                     }
                     if ui
                         .button(format!(
-                            "{}  Show in the {}",
+                            "{}  Show in {}",
                             icon::FOLDER_OPEN,
                             crate::external::FILE_MANAGER
                         ))
@@ -3171,16 +3151,13 @@ impl FileView {
             change = self.merge.is_none()
                 && ui
                     .add(egui::Button::new(icon::FOLDER_OPEN).frame(false))
-                    .on_hover_text(format!(
-                        "Compare another file as the {} side",
-                        ["left", "right"][side.min(1)]
-                    ))
+                    .on_hover_text(format!("Change {} file", ["left", "right"][side.min(1)]))
                     .clicked();
             pick = self.merge.is_none()
                 && ui
                     .add(egui::Button::new(icon::GIT_BRANCH).frame(false))
                     .on_hover_text(format!(
-                        "Choose a repository and a point in it as the {} side",
+                        "Select Git revision ({} side)",
                         ["left", "right"][side.min(1)]
                     ))
                     .clicked();
@@ -3459,9 +3436,9 @@ impl FileView {
                     let text = self.panes[pane].editor.lines_text(lines.clone());
                     let count = lines.len();
                     let label = match count {
-                        0 => format!("{}  No {name} lines here", icon::COPY),
-                        1 => format!("{}  Copy the {name} line", icon::COPY),
-                        n => format!("{}  Copy the {n} {name} lines", icon::COPY),
+                        0 => format!("{}  No {name} lines", icon::COPY),
+                        1 => format!("{}  Copy {name} line", icon::COPY),
+                        n => format!("{}  Copy {n} {name} lines", icon::COPY),
                     };
                     if ui
                         .add_enabled(count > 0, egui::Button::new(label))
@@ -4220,14 +4197,14 @@ impl FileView {
                         left.start,
                         rect.left() + 1.0,
                         egui_phosphor::regular::CARET_DOUBLE_RIGHT,
-                        "Replace the right block with this block. Ctrl+click inserts it after the right block.",
+                        "Copy to right. Ctrl+click to append.",
                     ),
                     Side::Left => (
                         Side::Right,
                         right.start,
                         rect.right() - size.x - 1.0,
                         egui_phosphor::regular::CARET_DOUBLE_LEFT,
-                        "Replace the left block with this block. Ctrl+click inserts it after the left block.",
+                        "Copy to left. Ctrl+click to append.",
                     ),
                 };
                 // In a merge the cross of the change is at the outer edge, and the arrow next to it.
@@ -4237,7 +4214,7 @@ impl FileView {
                     (true, Side::Left) => x - size.x,
                 };
                 let tip = if self.merge.is_some() {
-                    "Take this change into the result. Ctrl+click adds it after the lines of the result."
+                    "Accept change. Ctrl+click to append."
                 } else {
                     tip
                 };
@@ -4330,7 +4307,7 @@ impl FileView {
                     side_pane,
                     self.range_in(side_pane, h).start,
                     "reject",
-                    "Leave out this change: the result stays as it is here",
+                    "Ignore change",
                 )
             } else if relevant && merge.resolved(h) {
                 (
@@ -4339,7 +4316,7 @@ impl FileView {
                     side_pane,
                     self.range_in(side_pane, h).start,
                     "reopen",
-                    "Done. Click to undo it: the lines of the base come back here",
+                    "Resolved. Click to undo.",
                 )
             } else {
                 continue;
@@ -5124,7 +5101,7 @@ fn revision_chip(ui: &mut Ui, revision: &str, clickable: bool) -> egui::Response
     if clickable {
         response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Choose another point")
+            .on_hover_text("Change revision")
     } else {
         response
     }

@@ -715,8 +715,8 @@ impl FolderView {
         };
         let mut chosen = None;
         for (from, label) in [
-            (0, format!("{}  Copy to the right", icon::ARROW_RIGHT)),
-            (1, format!("{}  Copy to the left", icon::ARROW_LEFT)),
+            (0, format!("{}  Copy to right", icon::ARROW_RIGHT)),
+            (1, format!("{}  Copy to left", icon::ARROW_LEFT)),
         ] {
             let enabled = self.writable[1 - from] && has(from);
             if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
@@ -728,11 +728,8 @@ impl FolderView {
         }
         ui.separator();
         for (side, label) in [
-            (0, format!("{}  Move to the Trash on the left", icon::TRASH)),
-            (
-                1,
-                format!("{}  Move to the Trash on the right", icon::TRASH),
-            ),
+            (0, format!("{}  Move to Trash (left)", icon::TRASH)),
+            (1, format!("{}  Move to Trash (right)", icon::TRASH)),
         ] {
             if ui
                 .add_enabled(
@@ -765,7 +762,7 @@ impl FolderView {
         let relative = path_on(1).or_else(|| path_on(0));
         if let Some(relative) = relative.filter(|path| !path.is_empty()) {
             if ui
-                .button(format!("{}  Copy the relative path", icon::COPY))
+                .button(format!("{}  Copy relative path", icon::COPY))
                 .clicked()
             {
                 ui.ctx().copy_text(relative.clone());
@@ -782,7 +779,7 @@ impl FolderView {
                     });
                 if let Some(full) = full
                     && ui
-                        .button(format!("{}  Copy the {name} path", icon::COPY))
+                        .button(format!("{}  Copy {name} path", icon::COPY))
                         .on_hover_text(&full)
                         .clicked()
                 {
@@ -798,12 +795,9 @@ impl FolderView {
                 && ui
                     .add_enabled(
                         path.is_some(),
-                        egui::Button::new(format!(
-                            "{}  Open the {name} file",
-                            icon::ARROW_SQUARE_OUT
-                        )),
+                        egui::Button::new(format!("{}  Open {name} file", icon::ARROW_SQUARE_OUT)),
                     )
-                    .on_hover_text("Open with the default app of the system")
+                    .on_hover_text("Open with the default app")
                     .clicked()
             {
                 chosen = path.clone().map(|path| FolderAction::Open {
@@ -816,7 +810,7 @@ impl FolderView {
                 .add_enabled(
                     path.is_some(),
                     egui::Button::new(format!(
-                        "{}  Show the {name} one in the {}",
+                        "{}  Show {name} side in {}",
                         icon::FOLDER_OPEN,
                         crate::external::FILE_MANAGER
                     )),
@@ -882,10 +876,7 @@ impl FolderView {
             );
             let response = ui
                 .put(target, egui::Button::new(icon::FOLDER_OPEN).frame(false))
-                .on_hover_text(format!(
-                    "Compare another folder as the {} side",
-                    ["left", "right"][side]
-                ));
+                .on_hover_text(format!("Change {} folder", ["left", "right"][side]));
             if response.clicked() {
                 self.change_request = Some((side, false));
             }
@@ -893,7 +884,7 @@ impl FolderView {
             let response = ui
                 .put(git, egui::Button::new(icon::GIT_BRANCH).frame(false))
                 .on_hover_text(format!(
-                    "Choose a repository and a point in it as the {} side",
+                    "Select Git revision ({} side)",
                     ["left", "right"][side]
                 ));
             if response.clicked() {
@@ -1169,7 +1160,7 @@ impl FolderView {
             ui.separator();
             if ui
                 .button(egui_phosphor::regular::ARROW_CLOCKWISE)
-                .on_hover_text(Command::Refresh.hint("Compare again"))
+                .on_hover_text(Command::Refresh.hint("Refresh"))
                 .clicked()
             {
                 self.refresh_request = true;
@@ -1194,22 +1185,19 @@ impl FolderView {
             }
             if similarity_skipped {
                 ui.separator();
-                ui.weak("Too many files to search for moved files with changes");
+                ui.weak("Too many files: modified moves not detected");
             }
             if missing_content {
                 ui.separator();
-                ui.weak("Partial clone: moved files with changes can be missing");
+                ui.weak("Partial clone: some modified moves may not be detected");
             }
             if !self.rules.is_empty() {
                 ui.separator();
                 let count = self.rules.len();
                 let unused = &self.comparison.unused_rules;
-                let mut tip = format!("Rules of the command line:\n{}", self.rules.join("\n"));
+                let mut tip = format!("Command-line rules:\n{}", self.rules.join("\n"));
                 if !unused.is_empty() {
-                    tip.push_str(&format!(
-                        "\n\nRules that found no file:\n{}",
-                        unused.join("\n")
-                    ));
+                    tip.push_str(&format!("\n\nUnused rules:\n{}", unused.join("\n")));
                 }
                 let text = format!(
                     "{}  {count} {}",
@@ -1254,11 +1242,11 @@ impl FolderView {
                     ))
                     .desired_width(width),
             )
-            .on_hover_text(Command::FilterFiles.hint(
-                "Show only files whose path contains the text, \
-                 or whose name or path matches a pattern with * and ?. \
-                 Several patterns are separated by spaces.",
-            ));
+            .on_hover_text(
+                Command::FilterFiles.hint(
+                    "Filter by path text or pattern (* and ?). Separate patterns with spaces.",
+                ),
+            );
         if std::mem::take(&mut self.focus_filter) {
             edit.request_focus();
         }

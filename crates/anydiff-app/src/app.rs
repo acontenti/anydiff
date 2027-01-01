@@ -1223,7 +1223,6 @@ impl Session {
             swap: free && self.shown_sides().is_some(),
             files: self.shows_files_panel_button().then_some(self.files_panel),
             history: can_list.then_some(self.history.is_some()),
-            folder_history: matches!(self.screen, Screen::Ready { file: None, .. }),
         }
     }
 
@@ -1272,7 +1271,7 @@ impl Session {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close = ui
                             .add(egui::Button::new(icon::X).frame(false))
-                            .on_hover_text(Command::FilesPanel.hint("Close the list of files"))
+                            .on_hover_text(Command::FilesPanel.hint("Close"))
                             .clicked();
                         if ui
                             .add(egui::Button::new(icon::CARET_DOWN).frame(false))
@@ -2153,7 +2152,7 @@ impl Session {
                     if let Screen::Start(start) = &mut self.screen {
                         start.error = Some(match error {
                             anydiff_core::Error::NoRepository(path) => format!(
-                                "Give the right side too: {} is not in a Git repository",
+                                "Enter a right side: {} is not in a Git repository",
                                 path.display()
                             ),
                             error => error.to_string(),
@@ -2270,7 +2269,7 @@ impl Session {
         dialog.then(|| {
             modal.show(ctx, |ui| {
                 ui.set_width(640.0);
-                ui.strong(format!("Compare another {name} side"));
+                ui.strong(format!("Change {name} side"));
                 if files {
                     ui.horizontal(|ui| {
                         ui.selectable_value(&mut change.paste, false, "File");
@@ -2285,14 +2284,14 @@ impl Session {
                             ui.add(
                                 egui::TextEdit::multiline(&mut change.pasted)
                                     .id_salt("anydiff pasted text")
-                                    .hint_text("Paste or type the text to compare")
+                                    .hint_text("Paste or enter text")
                                     .code_editor()
                                     .desired_rows(14)
                                     .desired_width(f32::INFINITY),
                             );
                         });
                 } else {
-                    ui.weak("A path on disk, or PATH@REV for a Git revision.");
+                    ui.weak("Path, or PATH@REV for a Git revision");
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         let (enter, pick) =
@@ -2310,7 +2309,7 @@ impl Session {
             })
         });
         if std::mem::take(&mut change.open_picker) {
-            let title = format!("Version of the {name} side");
+            let title = format!("Git revision: {name} side");
             let text = if change.paste {
                 ""
             } else {
@@ -2358,7 +2357,7 @@ impl Session {
         let (verb, title) = match action {
             FolderAction::Copy { .. } => ("Copy", "Copy files"),
             FolderAction::Delete { .. } | FolderAction::Open { .. } => {
-                ("Move to the Trash", "Move files to the Trash")
+                ("Move to Trash", "Move files to Trash")
             }
         };
         egui::Modal::new(egui::Id::unique("anydiff folder action")).show(ctx, |ui| {
@@ -2398,14 +2397,14 @@ impl Session {
         let mut choice = None;
         let mut cancel = false;
         egui::Modal::new(egui::Id::unique("anydiff dropped file")).show(ctx, |ui| {
-            ui.strong("Compare the dropped file");
+            ui.strong("Dropped file");
             ui.label(path.display().to_string());
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("Replace the left side").clicked() {
+                if ui.button("Replace left side").clicked() {
                     choice = Some(0);
                 }
-                if ui.button("Replace the right side").clicked() {
+                if ui.button("Replace right side").clicked() {
                     choice = Some(1);
                 }
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
@@ -2469,7 +2468,7 @@ impl Session {
                     if !on_start
                         && ui
                             .button(icon::PLUS)
-                            .on_hover_text(Command::NewTab.hint("New comparison in a new tab"))
+                            .on_hover_text(Command::NewTab.hint("New tab"))
                             .clicked()
                     {
                         action = TitleAction::Start;
@@ -2546,9 +2545,9 @@ impl Session {
             egui::Modal::new(egui::Id::unique("anydiff close group dialog")).show(ctx, |ui| {
                 ui.strong("Close the folder comparison?");
                 ui.label(if count == 1 {
-                    "Its file open in a tab closes too.".to_string()
+                    "The open file tab will also be closed.".to_string()
                 } else {
-                    format!("Its {count} files open in tabs close too.")
+                    format!("{count} open file tabs will also be closed.")
                 });
                 ui.horizontal(|ui| {
                     close = ui.button("Close all").clicked();
@@ -2606,30 +2605,30 @@ impl Session {
                 return;
             }
             if merge {
-                ui.strong("The merge result is not saved");
+                ui.strong("Unsaved merge result");
                 if unresolved > 0 {
                     let count = if unresolved == 1 {
-                        "1 change is".to_string()
+                        "1 change".to_string()
                     } else {
-                        format!("{unresolved} changes are")
+                        format!("{unresolved} changes")
                     };
                     ui.label(format!(
-                        "{count} not applied or resolved. Save the result as it is? The merge then does not count as done."
+                        "{count} unresolved. Save anyway? The merge will be marked as not completed."
                     ));
                 } else {
-                    ui.label("Save the result before closing?");
+                    ui.label("Save before closing?");
                 }
             } else if names.len() > 1 {
                 ui.strong("Unsaved edits");
                 ui.label(format!(
-                    "{} files have unsaved edits: {}.",
+                    "Unsaved edits in {} files: {}.",
                     names.len(),
                     names.join(", ")
                 ));
-                ui.label("Save the edits before closing them?");
+                ui.label("Save before closing?");
             } else {
                 ui.strong("Unsaved edits");
-                ui.label("Save the edits before leaving this comparison?");
+                ui.label("Save before closing this comparison?");
             }
             ui.horizontal(|ui| {
                 let label = if unresolved > 0 { "Save anyway" } else { "Save" };
@@ -2935,9 +2934,9 @@ impl StripLabel {
                 egui::Sense::click(),
             )
             .on_hover_text(Command::CloseTab.hint(if self.head {
-                "Close the folder comparison and its files"
+                "Close folder comparison"
             } else {
-                "Close the tab"
+                "Close tab"
             }));
         close.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Close {}", self.label))
@@ -3038,7 +3037,7 @@ fn describe_action(action: &FolderAction) -> String {
         FolderAction::Copy { from, pairs } => {
             let names = files(pairs, *from);
             format!(
-                "Copy {} from the {} to the {}? Files that are there are replaced.",
+                "Copy {} from {} to {}? Existing files will be replaced.",
                 what(&names),
                 SIDE_NAMES[*from],
                 SIDE_NAMES[1 - from]
@@ -3049,11 +3048,11 @@ fn describe_action(action: &FolderAction) -> String {
             folder: Some(folder),
             ..
         } => format!(
-            "Move the folder {folder}/ on the {}, with all its files, to the Trash?",
+            "Move folder {folder}/ ({} side) and all its files to Trash?",
             SIDE_NAMES[*side]
         ),
         FolderAction::Delete { side, pairs, .. } => format!(
-            "Move {} on the {} to the Trash?",
+            "Move {} ({} side) to Trash?",
             what(&files(pairs, *side)),
             SIDE_NAMES[*side]
         ),
@@ -3098,7 +3097,7 @@ fn compare_folders(
 
 /// Moves a file or folder to the Trash or Recycle Bin of the system.
 fn to_trash(path: &Path) -> Result<(), String> {
-    trash::delete(path).map_err(|e| format!("{}: cannot move it to the Trash: {e}", path.display()))
+    trash::delete(path).map_err(|e| format!("Cannot move {} to Trash: {e}", path.display()))
 }
 
 /// Writes a copy of a file or of a symbolic link, whose `bytes` are the path it points to.
@@ -3200,7 +3199,7 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
             .disk_path()
             .filter(|_| sources[side].is_writable())
             .map(Path::to_path_buf)
-            .ok_or_else(|| format!("the {} side cannot be changed", SIDE_NAMES[side]))
+            .ok_or_else(|| format!("The {} side is read-only", SIDE_NAMES[side]))
     };
     let io = |path: &Path, e: std::io::Error| format!("{}: {e}", path.display());
     match action {
@@ -3227,7 +3226,7 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
                 let path = to_root.join(target);
                 if let Some(link) = linked_folder(&to_root, &path) {
                     return Err(format!(
-                        "{}: not copied, as its folder is a link to another folder",
+                        "{}: not copied, the parent folder is a symbolic link",
                         link.display()
                     ));
                 }
@@ -3241,7 +3240,7 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
             }
             if !submodules.is_empty() {
                 return Err(format!(
-                    "not copied, as it is a submodule: {}",
+                    "Submodules are not copied: {}",
                     submodules.join(", ")
                 ));
             }
@@ -3252,7 +3251,7 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
             ..
         } => {
             if folder.is_empty() {
-                return Err("The compared folder itself is not deleted".to_string());
+                return Err("Cannot delete the compared folder".to_string());
             }
             let path = root(*side)?.join(folder);
             to_trash(&path)?;
@@ -3263,7 +3262,7 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
                 if let Some(entry) = [&pair.left, &pair.right][*side] {
                     // It is a whole repository, and the question names a file.
                     if entry.kind == NodeKind::Submodule {
-                        return Err(format!("not deleted, as it is a submodule: {}", entry.path));
+                        return Err(format!("Submodules are not deleted: {}", entry.path));
                     }
                     let path = side_root.join(&entry.path);
                     to_trash(&path)?;
@@ -3363,9 +3362,7 @@ fn load(
                     let locator = [left, right][side];
                     let source = Source::open(locator).map_err(|e| e.to_string())?;
                     if source.kind() == NodeKind::Dir {
-                        return Err(format!(
-                            "{locator} is a folder, not a file to compare with text"
-                        ));
+                        return Err(format!("{locator} is a folder"));
                     }
                     file_input(&source)
                 }
@@ -3467,8 +3464,7 @@ fn load_merge(
                 Some(path) => output = Some(path.to_path_buf()),
                 None => {
                     return Err(format!(
-                        "{locator} is not a file on disk that can be written: \
-                         the result of the merge is saved to the base"
+                        "{locator} is not a writable file on disk. The merge result is saved to the base."
                     ));
                 }
             }
@@ -3783,7 +3779,7 @@ mod tests {
             panic!("folders");
         };
         let error = apply_action(folders, &action).unwrap_err();
-        assert!(error.contains("link to another folder"), "{error}");
+        assert!(error.contains("is a symbolic link"), "{error}");
         assert_eq!(repo.read("outside/x.txt"), "outside\n");
         // The missing side is not written through the link either.
         session.open_pair_at(index, None, true, &egui::Context::default());

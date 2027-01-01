@@ -51,15 +51,9 @@ impl SettingsWindow {
                     appearance(ui, values);
                     section(ui, "Text");
                     text(ui, &mut values.display);
-                    section(ui, "Start");
-                    ui.checkbox(
-                        &mut values.restore_tabs,
-                        "Open the tabs of the last session at start",
-                    )
-                    .on_hover_text(
-                        "When anydiff starts without files to compare, \
-                         it opens again the tabs that were open when it was closed",
-                    );
+                    section(ui, "Startup");
+                    ui.checkbox(&mut values.restore_tabs, "Reopen tabs on startup")
+                        .on_hover_text("Applies when anydiff starts without arguments");
                     #[cfg(windows)]
                     {
                         section(ui, "Windows");
@@ -76,15 +70,12 @@ impl SettingsWindow {
     fn explorer(&mut self, ui: &mut Ui) {
         use crate::explorer;
         let on = self.in_explorer.get_or_insert_with(explorer::is_added);
-        let label = format!("Show \"{}\" in the menu of Explorer", explorer::ITEM);
+        let label = format!("Add \"{}\" to the Explorer context menu", explorer::ITEM);
         let changed = ui
             .checkbox(on, label)
-            .on_hover_text(
-                "With two files or folders selected it compares them. \
-                 With one it waits for the other one.",
-            )
+            .on_hover_text("Select two files or folders to compare them")
             .changed();
-        ui.weak("On Windows 11 it is under \"Show more options\".");
+        ui.weak("Windows 11: under \"Show more options\"");
         if changed {
             self.error = None;
             let result = match *on {
@@ -92,7 +83,7 @@ impl SettingsWindow {
                 false => explorer::remove(),
             };
             if let Err(error) = result {
-                self.error = Some(format!("Cannot change the menu of Explorer: {error}"));
+                self.error = Some(format!("Cannot change the Explorer context menu: {error}"));
                 self.in_explorer = None;
             }
         }
@@ -136,14 +127,14 @@ fn appearance(ui: &mut Ui, values: &mut Values) {
                         .on_hover_text(hint)
                         .clicked()
                 };
-                if button(ui, smaller < values.zoom, icon::MINUS, "Smaller text") {
+                if button(ui, smaller < values.zoom, icon::MINUS, "Decrease") {
                     values.zoom = smaller;
                 }
                 ui.label(format!("{:.0}%", values.zoom * 100.0));
-                if button(ui, larger > values.zoom, icon::PLUS, "Larger text") {
+                if button(ui, larger > values.zoom, icon::PLUS, "Increase") {
                     values.zoom = larger;
                 }
-                if button(ui, values.zoom != 1.0, "Reset", "Normal size") {
+                if button(ui, values.zoom != 1.0, "Reset", "Reset to 100%") {
                     values.zoom = 1.0;
                 }
             });
@@ -152,9 +143,9 @@ fn appearance(ui: &mut Ui, values: &mut Values) {
 }
 
 fn text(ui: &mut Ui, display: &mut Display) {
-    ui.checkbox(&mut display.whitespace, "Show spaces and tabs");
-    ui.checkbox(&mut display.wrap, "Wrap long lines");
-    ui.checkbox(&mut display.sync_scroll, "Scroll the sides together");
+    ui.checkbox(&mut display.whitespace, "Show whitespace");
+    ui.checkbox(&mut display.wrap, "Wrap lines");
+    ui.checkbox(&mut display.sync_scroll, "Synchronize scrolling");
     ui.horizontal(|ui| {
         ui.label("Tab width");
         for width in crate::text::TAB_WIDTHS {

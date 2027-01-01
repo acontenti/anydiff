@@ -72,7 +72,7 @@ impl Palette {
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.query)
                     .id_salt("anydiff command query")
-                    .hint_text("Type the name of a command")
+                    .hint_text("Search commands")
                     .desired_width(f32::INFINITY),
             );
             if std::mem::take(&mut self.focus) {
@@ -84,7 +84,7 @@ impl Palette {
             ui.add_space(4.0);
             let found = self.found(context);
             if found.is_empty() {
-                ui.weak("No command found");
+                ui.weak("No matching commands");
             }
             self.selected = self.selected.min(found.len().saturating_sub(1));
             egui::ScrollArea::vertical()
@@ -184,7 +184,7 @@ pub fn show_sheet(ctx: &egui::Context) -> Sheet {
             });
         });
         ui.weak(format!(
-            "{} finds every command by name, also those without keys.",
+            "{} opens the command palette.",
             crate::commands::system_keys("Ctrl+Shift+P")
         ));
         ui.add_space(6.0);
