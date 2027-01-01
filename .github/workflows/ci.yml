@@ -1,8 +1,5 @@
 name: CI
 
-# Linux runs on every push. Windows and macOS cost more runner minutes, so they
-# run on main, on pull requests, when started by hand, and on a push whose last
-# commit has "[ci full]" in the first line of its message.
 on:
   push:
   pull_request:
@@ -19,26 +16,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  platforms:
-    runs-on: ubuntu-latest
-    outputs:
-      os: ${{ steps.pick.outputs.os }}
-    steps:
-      - id: pick
-        env:
-          EVENT: ${{ github.event_name }}
-          REF: ${{ github.ref }}
-          MESSAGE: ${{ github.event.head_commit.message }}
-        run: |
-          # Only the first line of the message counts, so a description that
-          # mentions [ci full] does not start the full run.
-          if [ "$EVENT" != push ] || [ "$REF" = refs/heads/main ] \
-            || printf '%s\n' "$MESSAGE" | head -n 1 | grep -qF '[ci full]'; then
-            echo 'os=["ubuntu-latest","windows-latest","macos-latest"]' >> "$GITHUB_OUTPUT"
-          else
-            echo 'os=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
-          fi
-
   # The licenses of the dependencies in assets/third-party-licenses.txt must
   # match Cargo.lock. Run cargo about again after a change of dependencies.
   licenses:
@@ -53,11 +30,10 @@ jobs:
       - run: git diff --exit-code -- assets/third-party-licenses.txt
 
   test:
-    needs: platforms
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(needs.platforms.outputs.os) }}
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
