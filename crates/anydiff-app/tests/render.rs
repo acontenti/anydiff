@@ -1869,6 +1869,70 @@ fn files_of_folders_have_line_counts() {
 }
 
 #[test]
+fn viewed_files_have_a_mark() {
+    let repo = anydiff_testutil::TestRepo::new();
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        repo.write(&format!("a/{name}"), "1\n");
+        repo.write(&format!("b/{name}"), &format!("{name}\n"));
+    }
+    let dir = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1100.0, 360.0]);
+    open_from_start(&mut harness, &dir("a"), &dir("b"));
+    wait_for_line_counts(&mut harness, 3);
+    let viewed = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().folder_view().unwrap();
+        view.viewed_text()
+    };
+    assert_eq!(viewed(&mut harness), None);
+    // A file is viewed once it was on the screen.
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert!(shown_file(&mut harness).ends_with("one.txt"));
+    harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
+    harness.run();
+    harness.get_by_label("2 of 3 viewed");
+    save(&mut harness, "viewed_files_panel");
+
+    // The menu takes the mark away, and gives it.
+    row_menu(&mut harness, "one.txt");
+    harness.get_by_label_contains("Mark as not viewed").click();
+    harness.run();
+    assert_eq!(viewed(&mut harness).as_deref(), Some("1 of 3 viewed"));
+    row_menu(&mut harness, "two.txt");
+    harness.get_by_label_contains("Mark as viewed").click();
+    harness.run();
+    assert_eq!(viewed(&mut harness).as_deref(), Some("2 of 3 viewed"));
+
+    // A file that another program changed loses its mark when the folders are compared again.
+    repo.write("b/two.txt", "changed\n");
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::Tab,
+    );
+    harness.run();
+    for _ in 0..3 {
+        harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Tab);
+        harness.run();
+        if !harness.state().shows_file() {
+            break;
+        }
+    }
+    assert!(!harness.state().shows_file());
+    harness.key_press(egui::Key::F5);
+    harness.step();
+    wait_until_loaded(&mut harness);
+    let start = Instant::now();
+    while viewed(&mut harness).as_deref() != Some("1 of 3 viewed") {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(20));
+        harness.run();
+    }
+    save(&mut harness, "viewed_folders");
+}
+
+#[test]
 fn folder_name_filter() {
     let (_repo, app) = folder_app();
     let mut harness = start_harness(app, [900.0, 300.0]);

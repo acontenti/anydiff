@@ -1,5 +1,6 @@
 //! Counts the added and removed lines of the files of a folder comparison, in the background.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -25,11 +26,20 @@ pub struct LineCounts {
     pub removed: u32,
 }
 
+/// What the counter found in the two files of a pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counted {
+    /// None for a file that is not text.
+    pub lines: Option<LineCounts>,
+    /// Another number for another content of the two files.
+    pub content: u64,
+}
+
 /// Counts the lines of the changed files of two folders. Dropping it ends the work.
 pub struct LineCounter {
     /// The options that the lines are compared with.
     pub options: DiffOptions,
-    receiver: Receiver<(usize, Option<LineCounts>)>,
+    receiver: Receiver<(usize, Counted)>,
 }
 
 impl LineCounter {
@@ -57,8 +67,16 @@ impl LineCounter {
                         None => Some(Vec::new()),
                     };
                     let texts = read(0, &pair.left).zip(read(1, &pair.right));
-                    let counts = texts.and_then(|(left, right)| count(left, right, &options));
-                    if sender.send((*index, counts)).is_err() {
+                    let Some((left, right)) = texts else {
+                        continue;
+                    };
+                    let mut hasher = DefaultHasher::new();
+                    (&left, &right).hash(&mut hasher);
+                    let counted = Counted {
+                        content: hasher.finish(),
+                        lines: count(left, right, &options),
+                    };
+                    if sender.send((*index, counted)).is_err() {
                         return;
                     }
                     ctx.request_repaint_after(REPAINT);
@@ -68,9 +86,9 @@ impl LineCounter {
         LineCounter { options, receiver }
     }
 
-    /// The counts that are ready since the last call, by the index of the pair.
-    /// A file that is not text, or that cannot be read, has none.
-    pub fn ready(&self) -> impl Iterator<Item = (usize, Option<LineCounts>)> {
+    /// What is ready since the last call, by the index of the pair. Files that cannot be read are
+    /// left out.
+    pub fn ready(&self) -> impl Iterator<Item = (usize, Counted)> {
         self.receiver.try_iter()
     }
 }

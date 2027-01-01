@@ -74,8 +74,8 @@ impl Folders {
     /// Starts to count the lines, again if `options` changed, and shows the counts that are ready.
     fn count_lines(&mut self, options: DiffOptions, ctx: &egui::Context) {
         if let Some(counter) = self.counter.as_ref().filter(|c| c.options == options) {
-            for (index, counts) in counter.ready() {
-                self.view.set_line_counts(index, counts);
+            for (index, counted) in counter.ready() {
+                self.view.set_counted(index, counted);
             }
             return;
         }
@@ -1301,7 +1301,8 @@ impl Session {
                         .iter()
                         .filter(|p| p.status != anydiff_core::Status::Equal)
                         .count();
-                    ui.weak(format!("{changed} changed"));
+                    let viewed = folders.view.viewed_text();
+                    ui.weak(viewed.unwrap_or_else(|| format!("{changed} changed")));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close = ui
                             .add(egui::Button::new(icon::X).frame(false))
@@ -1484,6 +1485,7 @@ impl Session {
         {
             *file = Some(Box::new(view));
             folders.view.select_pair(index, true);
+            folders.view.set_viewed(index, true);
         }
         self.file_sides = Some(sides);
         self.file_texts = Texts::default();

@@ -4,7 +4,7 @@ use anydiff_core::{Comparison, Pair, Status};
 use egui::{Align2, Color32, Key, Sense, Ui, pos2, vec2};
 
 use crate::commands::Command;
-use crate::line_counts::LineCounts;
+use crate::line_counts::{Counted, LineCounts};
 use crate::tools::{Tool, Tools};
 
 /// A node of the folder tree.
@@ -193,6 +193,10 @@ pub struct FolderView {
     opened: Option<usize>,
     /// The added and removed lines of each pair, as far as they are counted.
     line_counts: HashMap<usize, LineCounts>,
+    /// The content of each pair, as [`Counted`] has it.
+    contents: HashMap<usize, u64>,
+    /// The pairs that the user viewed, with their content then, if it is known.
+    viewed: HashMap<usize, Option<u64>>,
 }
 
 impl FolderView {
@@ -234,6 +238,8 @@ impl FolderView {
             tree_view: (0.0, 0.0),
             opened: None,
             line_counts: HashMap::new(),
+            contents: HashMap::new(),
+            viewed: HashMap::new(),
         };
         view.rebuild_rows();
         view
@@ -272,16 +278,18 @@ impl FolderView {
         self.collapsed = old.collapsed.clone();
         // The old counts stay until the lines are counted again.
         let places = old.places();
-        self.line_counts = self
-            .comparison
-            .pairs
-            .iter()
-            .enumerate()
-            .filter_map(|(index, pair)| {
-                let old_index = places.get(&pair_paths(pair))?;
-                Some((index, *old.line_counts.get(old_index)?))
-            })
-            .collect();
+        for (index, pair) in self.comparison.pairs.iter().enumerate() {
+            let Some(place) = places.get(&pair_paths(pair)) else {
+                continue;
+            };
+            if let Some(counts) = old.line_counts.get(place) {
+                self.line_counts.insert(index, *counts);
+            }
+            // A file that has another content now loses its mark once it is read again.
+            if let Some(content) = old.viewed.get(place) {
+                self.viewed.insert(index, *content);
+            }
+        }
         self.rebuild_rows();
         let selected = old
             .selected
@@ -298,12 +306,37 @@ impl FolderView {
             .collect()
     }
 
-    /// Sets the added and removed lines of a pair. None for a file without lines.
-    pub fn set_line_counts(&mut self, index: usize, counts: Option<LineCounts>) {
-        match counts {
+    /// Takes the line counts and the content of a pair.
+    pub fn set_counted(&mut self, index: usize, counted: Counted) {
+        match counted.lines {
             Some(counts) => self.line_counts.insert(index, counts),
             None => self.line_counts.remove(&index),
         };
+        self.contents.insert(index, counted.content);
+        if let Some(content) = self.viewed.get_mut(&index)
+            && *content.get_or_insert(counted.content) != counted.content
+        {
+            self.viewed.remove(&index);
+        }
+    }
+
+    /// Marks a pair as viewed or not.
+    pub fn set_viewed(&mut self, index: usize, viewed: bool) {
+        if viewed {
+            let content = self.contents.get(&index).copied();
+            self.viewed.insert(index, content);
+        } else {
+            self.viewed.remove(&index);
+        }
+    }
+
+    /// The count of viewed files among the changed ones, as `1 of 4 viewed`. None before the
+    /// first one is viewed.
+    pub fn viewed_text(&self) -> Option<String> {
+        let changed = |index: &usize| self.comparison.pairs[*index].status != Status::Equal;
+        let viewed = self.viewed.keys().filter(|index| changed(index)).count();
+        let total = (0..self.comparison.pairs.len()).filter(changed).count();
+        (viewed > 0).then(|| format!("{viewed} of {total} viewed"))
     }
 
     /// The added and removed lines of a pair, if they are counted.
@@ -617,6 +650,7 @@ impl FolderView {
         let mut open = None;
         let mut expand = None;
         let mut action = None;
+        let mut viewed = None;
         // `show_rows` places the rows with the spacing of the ui it is given.
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut scroll = egui::ScrollArea::vertical().auto_shrink(false);
@@ -639,7 +673,7 @@ impl FolderView {
                 });
                 self.paint_row(ui, rect, row, row_index, &response, dark);
                 response.context_menu(|ui| {
-                    if let Some(chosen) = self.row_menu(ui, row) {
+                    if let Some(chosen) = self.row_menu(ui, row, &mut viewed) {
                         action = Some(chosen);
                         ui.close();
                     }
@@ -688,6 +722,11 @@ impl FolderView {
         }
         if action.is_some() {
             self.action_request = action;
+        }
+        if let Some((pairs, viewed)) = viewed {
+            for index in pairs {
+                self.set_viewed(index, viewed);
+            }
         }
     }
 
@@ -742,7 +781,12 @@ impl FolderView {
     }
 
     /// The menu of a row: copy its files to the other side, or delete them on one side.
-    fn row_menu(&self, ui: &mut Ui, row: &Row) -> Option<FolderAction> {
+    fn row_menu(
+        &self,
+        ui: &mut Ui,
+        row: &Row,
+        viewed: &mut Option<(Vec<usize>, bool)>,
+    ) -> Option<FolderAction> {
         use egui_phosphor::regular as icon;
         let pairs = self.row_pairs(row);
         // The files themselves and not their places in the list, which a refresh changes while
@@ -780,6 +824,18 @@ impl FolderView {
             _ => has(side),
         };
         let mut chosen = None;
+        if !pairs.is_empty() {
+            let all = pairs.iter().all(|index| self.viewed.contains_key(index));
+            let label = match all {
+                true => format!("{}  Mark as not viewed", icon::EYE_SLASH),
+                false => format!("{}  Mark as viewed", icon::CHECK),
+            };
+            if ui.button(label).clicked() {
+                *viewed = Some((pairs.clone(), !all));
+                ui.close();
+            }
+            ui.separator();
+        }
         for (from, label) in [
             (0, format!("{}  Copy to right", icon::ARROW_RIGHT)),
             (1, format!("{}  Copy to left", icon::ARROW_LEFT)),
@@ -1059,6 +1115,7 @@ impl FolderView {
             Row::Pair { index, depth } => {
                 let pair = &self.comparison.pairs[*index];
                 let (code, code_color) = status_code(pair.status, pair.similarity, dark);
+                let viewed = self.viewed.contains_key(index).then_some(icon::CHECK);
                 let name_color = colors.name(pair.status, text_color);
                 let file_name = |entry: &anydiff_core::Entry| {
                     entry
@@ -1077,7 +1134,7 @@ impl FolderView {
                     let end = cell(
                         left,
                         *depth,
-                        None,
+                        viewed,
                         icon::FILE_TEXT,
                         &file_name(entry),
                         color,
@@ -1108,7 +1165,7 @@ impl FolderView {
                     cell(
                         right.with_max_x(counts),
                         *depth,
-                        None,
+                        viewed,
                         icon::FILE_TEXT,
                         &file_name(entry),
                         color,
@@ -1251,6 +1308,10 @@ impl FolderView {
                 self.collapsed = folders.into_iter().collect();
                 self.rebuild_rows();
             }
+            if let Some(viewed) = self.viewed_text() {
+                ui.separator();
+                ui.weak(viewed);
+            }
             if similarity_skipped {
                 ui.separator();
                 ui.weak("Too many files: modified moves not detected");
@@ -1343,6 +1404,7 @@ impl FolderView {
         let dark = ui.visuals().dark_mode;
         let (mut toggle, mut select, mut open, mut expand, mut action) =
             (None, None, None, None, None);
+        let mut viewed = None;
         let mut scroll = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .id_salt("anydiff file panel");
@@ -1367,7 +1429,7 @@ impl FolderView {
                 });
                 self.paint_compact_row(ui, rect, row, row_index, &response, dark);
                 response.context_menu(|ui| {
-                    if let Some(chosen) = self.row_menu(ui, row) {
+                    if let Some(chosen) = self.row_menu(ui, row, &mut viewed) {
                         action = Some(chosen);
                         ui.close();
                     }
@@ -1417,6 +1479,11 @@ impl FolderView {
         }
         if action.is_some() {
             self.action_request = action;
+        }
+        if let Some((pairs, viewed)) = viewed {
+            for index in pairs {
+                self.set_viewed(index, viewed);
+            }
         }
     }
 
@@ -1472,7 +1539,8 @@ impl FolderView {
                     status => colors.name(status, visuals.text_color()),
                 };
                 let code = status_code(pair.status, pair.similarity, dark);
-                (*depth, None, icon::FILE_TEXT, name, color, Some(code))
+                let viewed = self.viewed.contains_key(index).then_some(icon::CHECK);
+                (*depth, viewed, icon::FILE_TEXT, name, color, Some(code))
             }
             Row::EqualFolder { index, depth } => {
                 let folder = &self.comparison.equal_folders[*index];

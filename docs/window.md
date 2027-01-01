@@ -113,6 +113,7 @@ The menu bar has the commands of the window with their keys. These are different
 
 - The left and right folders are two columns of one tree, with the status of each file between them. Folders come first, then files.
 - Each changed file shows how many lines are added and removed, as `+12 -3`, with the comparison options of the window. They are counted in the background. A file larger than 32 MB or that is not text has no counts.
+- A file that was opened has a check mark, and the toolbar and the file list count the viewed files. "Mark as viewed" and "Mark as not viewed" in the menu of a file or folder set the mark by hand. When the folders are compared again, a file with another content loses its mark. The marks last until the tab is closed.
 - File names have the color of their status. A moved file shows its old folder on the left.
 - The buttons with counts filter by status. Equal files and folders are hidden by default.
 - The filter field at the right of the toolbar, or Ctrl+F, shows only the files whose path contains its text, or whose name or path matches a pattern with `*` and `?`, such as `*.rs`. Patterns separated by spaces add up. Letter case does not count, and a moved file matches also by its old path. Esc clears the filter.
