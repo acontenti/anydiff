@@ -2,6 +2,7 @@ mod color;
 mod print_compare;
 mod print_diff;
 mod print_history;
+mod setup_git;
 
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -81,6 +82,9 @@ struct Cli {
     #[cfg(windows)]
     #[arg(long, value_enum, value_name = "ACTION", exclusive = true)]
     explorer_menu: Option<MenuAction>,
+    /// Make anydiff the tool of git difftool and git mergetool, in the global configuration of Git
+    #[arg(long, exclusive = true)]
+    setup_git: bool,
     /// Print the commits that changed LEFT, newest first, following renames
     #[arg(long)]
     history: bool,
@@ -268,6 +272,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             show(&cli, open)?;
             return Ok(ExitCode::SUCCESS);
         }
+    }
+    if cli.setup_git {
+        setup_git::run()?;
+        return Ok(ExitCode::SUCCESS);
     }
     cli.compare_options().rules.check()?;
     let Some(left) = cli.left.as_deref() else {

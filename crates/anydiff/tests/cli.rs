@@ -578,3 +578,61 @@ fn line_endings_that_count_are_named() {
     );
     assert_eq!(output.status.code(), Some(1));
 }
+
+#[test]
+fn setup_git_writes_the_global_configuration() {
+    let repo = TestRepo::new();
+    let config = repo.path().join("global config");
+    fs::write(&config, "[diff]\n\ttool = other\n\ttool = vimdiff\n").unwrap();
+    let program = std::path::Path::new(env!("CARGO_BIN_EXE_anydiff"));
+    let run = |path: &std::path::Path| {
+        let output = Command::new(program)
+            .arg("--setup-git")
+            .current_dir(program.parent().unwrap())
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("PATH", path_with(path))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        stdout(&output)
+    };
+    let get = |name: &str| {
+        let output = Command::new("git")
+            .args(["config", "--global", "--get-all", name])
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .output()
+            .unwrap();
+        stdout(&output).trim().to_string()
+    };
+    // Without this program on the PATH the command has its full path. An empty entry is the
+    // folder of the program here, and another folder when Git runs the command.
+    let printed = run(std::path::Path::new(""));
+    assert!(
+        printed.contains("diff.tool = anydiff  (it was other, vimdiff)\n"),
+        "{printed}"
+    );
+    assert_eq!(get("diff.tool"), "anydiff");
+    assert_eq!(get("merge.tool"), "anydiff");
+    assert_eq!(get("difftool.prompt"), "false");
+    assert_eq!(get("mergetool.anydiff.trustExitCode"), "true");
+    let full = program.display().to_string().replace('\\', "/");
+    assert_eq!(
+        get("difftool.anydiff.cmd"),
+        format!("'{full}' --wait \"$LOCAL\" \"$REMOTE\"")
+    );
+    // With it on the PATH the command has its name.
+    run(program.parent().unwrap());
+    assert_eq!(
+        get("mergetool.anydiff.cmd"),
+        "anydiff --wait \"$LOCAL\" \"$BASE\" \"$REMOTE\" --output \"$MERGED\""
+    );
+    assert!(!run(program.parent().unwrap()).contains("it was"));
+}
+
+/// The `PATH` with `dir` first and without the other folders that have anydiff.
+fn path_with(dir: &std::path::Path) -> std::ffi::OsString {
+    let path = std::env::var_os("PATH").unwrap();
+    let name = format!("anydiff{}", std::env::consts::EXE_SUFFIX);
+    let others = std::env::split_paths(&path).filter(|d| !d.join(&name).exists());
+    std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(others)).unwrap()
+}

@@ -63,23 +63,14 @@ A comparison opens in a new tab of the window that had the focus last. `--new-wi
 
 ## Use with Git
 
-As the tool of `git difftool`:
-
 ```
-git config --global diff.tool anydiff
-git config --global difftool.anydiff.cmd 'anydiff --wait "$LOCAL" "$REMOTE"'
-git config --global difftool.prompt false
+anydiff --setup-git
 ```
 
-`git difftool --dir-diff` compares all the changed files at once, as two folders.
+This makes anydiff the tool of `git difftool` and `git mergetool` for all your repositories. It prints the settings that it writes in the global configuration of Git, and the values that they had.
 
-As the tool of `git mergetool`:
-
-```
-git config --global merge.tool anydiff
-git config --global mergetool.anydiff.cmd 'anydiff --wait "$LOCAL" "$BASE" "$REMOTE" --output "$MERGED"'
-git config --global mergetool.anydiff.trustExitCode true
-```
+- `git difftool` opens the changed files one after the other. `git difftool --dir-diff` compares them all at once, as two folders.
+- `git mergetool` opens each file with conflicts as a three-way merge.
 
 ## Documentation
 

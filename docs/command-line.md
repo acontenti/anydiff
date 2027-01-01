@@ -22,6 +22,7 @@ anydiff --history [OPTIONS] PATH
 | `anydiff --history L` | Prints the commits that changed a file or folder, following renames |
 | `anydiff L BASE R` | Opens a tab that merges the changes from `BASE` to `L` and to `R` |
 | `anydiff --print L BASE R` | Prints the merge, with conflict markers |
+| `anydiff --setup-git` | Makes anydiff the tool of `git difftool` and `git mergetool` |
 
 On Windows, `anydiff --explorer-menu add` adds "Compare with anydiff" to the menu that Explorer shows for files and folders, and `--explorer-menu remove` takes it away.
 
@@ -142,4 +143,15 @@ A folder on disk inside a Git working tree takes the blob id of unchanged files 
 - If line breaks do not count and a side has other line breaks than `BASE`, the whole result gets those of that side. If a text has mixed line breaks, each line gets those of the side that changed them.
 - The whitespace and line ending options decide which lines are equal.
 
-To use anydiff as the diff and merge tool of Git, see [Use with Git](../README.md#use-with-git).
+## Setup of Git
+
+`anydiff --setup-git` sets `diff.tool` and `merge.tool` to `anydiff` in the global configuration of Git, with these settings:
+
+| Setting | Value |
+| --- | --- |
+| `difftool.anydiff.cmd` | `anydiff --wait "$LOCAL" "$REMOTE"` |
+| `difftool.prompt` | `false` |
+| `mergetool.anydiff.cmd` | `anydiff --wait "$LOCAL" "$BASE" "$REMOTE" --output "$MERGED"` |
+| `mergetool.anydiff.trustExitCode` | `true` |
+
+The commands have the full path of the executable if `anydiff` is not on the `PATH`, or is another copy of it. Run it again after you move the executable.
