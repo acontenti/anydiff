@@ -20,6 +20,8 @@ pub mod point_picker;
 mod quit;
 mod settings;
 mod start;
+#[cfg(target_os = "macos")]
+mod system_buttons;
 mod tabs;
 mod text;
 mod theme;

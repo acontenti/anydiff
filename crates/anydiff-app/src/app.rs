@@ -2248,7 +2248,9 @@ impl Session {
                 window::drag_area(ui, bar);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    window::window_buttons(ui);
+                    if !window::SYSTEM_BUTTONS {
+                        window::window_buttons(ui);
+                    }
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.add_space(4.0);
                     let preference = ui.ctx().options(|o| o.theme_preference);
@@ -2275,8 +2277,11 @@ impl Session {
                         action = TitleAction::Start;
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.add_space(10.0);
-                        if let Some(logo) = &logo {
+                        ui.add_space(window::system_buttons_width(ui).max(10.0));
+                        // On macOS the menu of the application opens the About window.
+                        if let Some(logo) = &logo
+                            && !window::SYSTEM_BUTTONS
+                        {
                             let image =
                                 egui::Image::new(logo).fit_to_exact_size(egui::vec2(18.0, 18.0));
                             let button = ui.add(egui::Button::image(image).frame(false));

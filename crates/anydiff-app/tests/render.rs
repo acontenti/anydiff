@@ -3707,14 +3707,16 @@ fn the_name_the_version_and_the_licenses_are_shown() {
     harness.run();
     assert!(harness.query_by_label(&version).is_none());
 
-    // The logo of the title bar opens it too.
-    harness
-        .get_by_role_and_label(egui::accesskit::Role::Button, "About anydiff")
-        .click();
-    harness.run();
-    harness.get_by_label(&version);
-    harness.key_press(egui::Key::Escape);
-    harness.run();
+    // The logo of the title bar opens it too. macOS has the menu of the application for it.
+    if cfg!(not(target_os = "macos")) {
+        harness
+            .get_by_role_and_label(egui::accesskit::Role::Button, "About anydiff")
+            .click();
+        harness.run();
+        harness.get_by_label(&version);
+        harness.key_press(egui::Key::Escape);
+        harness.run();
+    }
 
     // The sheet of keys has the same line, and its link opens the About window.
     harness.key_press(egui::Key::F1);

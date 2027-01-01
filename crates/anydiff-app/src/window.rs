@@ -8,6 +8,8 @@ pub const LOGO_PNG: &[u8] = include_bytes!("../../../assets/anydiff.png");
 
 /// Height of the title bar that replaces the bar of the system.
 pub const TITLE_BAR_HEIGHT: f32 = 34.0;
+/// macOS draws the buttons of the window at the left of the title bar, and resizes the window.
+pub const SYSTEM_BUTTONS: bool = cfg!(target_os = "macos");
 /// Width of the edges that resize the window.
 const RESIZE_EDGE: f32 = 5.0;
 
@@ -62,6 +64,20 @@ pub fn drag_area(ui: &mut Ui, rect: Rect) {
     }
 }
 
+/// The space at the left of the title bar for the buttons that the system draws.
+pub fn system_buttons_width(ui: &Ui) -> f32 {
+    // macOS hides them in full screen.
+    if !SYSTEM_BUTTONS || ui.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+        return 0.0;
+    }
+    let zoom = ui.ctx().zoom_factor();
+    #[cfg(target_os = "macos")]
+    if let Some(width) = crate::system_buttons::place(f64::from(TITLE_BAR_HEIGHT * zoom)) {
+        return width as f32 / zoom;
+    }
+    76.0 / zoom
+}
+
 /// Minimize, maximize or restore, and close, laid out right to left.
 pub fn window_buttons(ui: &mut Ui) {
     use egui_phosphor::regular as icon;
@@ -110,7 +126,7 @@ fn window_button(ui: &mut Ui, glyph: &str, name: &str, hover_fill: Option<Color3
 /// Thin zones along the edges and corners of the window that resize it.
 /// Call it last, so that the zones are above the other widgets.
 pub fn resize_edges(ui: &mut Ui, window: Rect) {
-    if is_maximized(ui) {
+    if SYSTEM_BUTTONS || is_maximized(ui) {
         return;
     }
     let e = RESIZE_EDGE;
