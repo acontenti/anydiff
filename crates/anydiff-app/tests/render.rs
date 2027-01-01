@@ -1268,13 +1268,14 @@ fn history_panel_compares_each_commit_with_its_parent() {
     repo.write("b.txt", "local\n");
     let b = real(repo.path()).join("b.txt").display().to_string();
 
-    let mut harness = start_harness(App::start(), [1300.0, 460.0]);
+    let mut harness = start_harness(App::start(), [1300.0, 800.0]);
     open_from_start(&mut harness, &format!("{b}@HEAD"), &b);
     harness.get_by_label(icon::CLOCK_COUNTER_CLOCKWISE).click();
     wait_for_history(&mut harness);
     let panel = harness.state_mut().history().unwrap();
     assert!(panel.error.is_none(), "{:?}", panel.error);
-    assert_eq!(panel.entries.len(), 3);
+    // The change of the file on disk, then the commits.
+    assert_eq!(panel.entries().len(), 4);
 
     harness.get_by_label_contains("Rename to b").click();
     wait_until_loaded(&mut harness);
@@ -2565,7 +2566,7 @@ fn history_panel_of_a_folder() {
     repo.commit("Change another file");
     let src = real(repo.path()).join("src").display().to_string();
 
-    let mut harness = start_harness(App::start(), [1300.0, 460.0]);
+    let mut harness = start_harness(App::start(), [1300.0, 800.0]);
     open_from_start(&mut harness, &format!("{src}@HEAD~1"), &src);
     harness.get_by_label(icon::CLOCK_COUNTER_CLOCKWISE).click();
     harness.step();
@@ -2576,7 +2577,7 @@ fn history_panel_of_a_folder() {
     assert!(panel.error.is_none(), "{:?}", panel.error);
     assert!(panel.folder);
     // The commits of the folder, followed to its old name, and not the other file.
-    assert_eq!(panel.entries.len(), 3);
+    assert_eq!(panel.entries().len(), 3);
 
     // The rename compares the old folder before it with the new folder.
     harness.get_by_label_contains("Rename lib to src").click();
@@ -4115,4 +4116,92 @@ fn esc_cancels_the_question_about_unsaved_edits() {
     // The window asks again the next time.
     close_window(&mut harness);
     harness.get_by_label("Discard");
+}
+
+#[test]
+fn history_panel_shows_the_details_of_a_commit_and_what_is_not_committed() {
+    use anydiff_app::Side;
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("src/a.txt", "one\n").write("src/b.txt", "b\n");
+    repo.commit("Add the files");
+    repo.git(&["tag", "v1.0"]);
+    repo.write("src/a.txt", "two\n").write("src/b.txt", "bb\n");
+    repo.write("docs/notes.md", "notes\n");
+    let second = repo.commit(
+        "Change both files\n\nThe first paragraph of the message says why the files changed.\n\n- one reason\n- another reason",
+    );
+    repo.write("src/a.txt", "three\n");
+    repo.git(&["add", "src/a.txt"]);
+    repo.write("src/a.txt", "four\n");
+    let a = real(repo.path())
+        .join("src")
+        .join("a.txt")
+        .display()
+        .to_string();
+
+    let mut harness = start_harness(App::start(), [1300.0, 1040.0]);
+    open_from_start(&mut harness, &format!("{a}@HEAD"), &a);
+    harness.get_by_label(icon::CLOCK_COUNTER_CLOCKWISE).click();
+    wait_for_history(&mut harness);
+    assert_eq!(harness.state_mut().history().unwrap().entries().len(), 4);
+
+    // The commit has its names, its whole message and all its files.
+    harness.get_by_label_contains("Change both files").click();
+    harness.step();
+    wait_for_history(&mut harness);
+    wait_until_loaded(&mut harness);
+    harness.get_by_label_contains("another reason");
+    harness.get_by_label(&second);
+    harness.get_by_label("3 files changed");
+    assert!(harness.query_by_label("Committer").is_none());
+    save(&mut harness, "history_details");
+
+    // A file of the commit that is not the one on the screen
+    harness.get_by_label_contains("src/b.txt").click();
+    wait_until_loaded(&mut harness);
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(
+        [view.text(Side::Left), view.text(Side::Right)],
+        ["b\n", "bb\n"]
+    );
+
+    for (title, sides, writable) in [
+        ("Changes not staged", ["three\n", "four\n"], true),
+        ("Staged changes", ["two\n", "three\n"], false),
+    ] {
+        harness.get_by_label_contains(title).click();
+        wait_until_loaded(&mut harness);
+        let view = harness.state_mut().file_view().unwrap();
+        assert_eq!([view.text(Side::Left), view.text(Side::Right)], sides);
+        assert_eq!(view.is_writable(Side::Right), writable);
+    }
+    save(&mut harness, "history_staged");
+
+    // The header of the details closes them.
+    harness.get_by_label_contains("  Details").click();
+    harness.run();
+    assert!(!harness.state().settings().history_details);
+    assert!(harness.query_by_label("1 file changed").is_none());
+    save(&mut harness, "history_details_closed");
+}
+
+#[test]
+fn history_panel_of_a_file_that_git_does_not_track() {
+    use egui_phosphor::regular as icon;
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a.txt", "one\n");
+    repo.commit("Add a");
+    repo.write("new.txt", "new\n");
+    let path = |name: &str| real(repo.path()).join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1300.0, 460.0]);
+    open_from_start(&mut harness, &path("a.txt"), &path("new.txt"));
+    harness.get_by_label(icon::CLOCK_COUNTER_CLOCKWISE).click();
+    wait_for_history(&mut harness);
+    let panel = harness.state_mut().history().unwrap();
+    assert!(panel.error.is_none(), "{:?}", panel.error);
+    assert_eq!(panel.entries().len(), 1);
+    harness.get_by_label_contains("Changes not staged").click();
+    wait_until_loaded(&mut harness);
+    assert!(harness.state().message().is_none());
 }

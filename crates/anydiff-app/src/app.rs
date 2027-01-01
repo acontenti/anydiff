@@ -321,6 +321,8 @@ pub struct Session {
     /// Show the list of files of the folder comparison at the left of a file, and its width.
     files_panel: bool,
     files_panel_width: f32,
+    /// The lower part of the history, with the details of a commit, is open.
+    history_details: bool,
 }
 
 impl Session {
@@ -366,6 +368,7 @@ impl Session {
             confirm_close: false,
             files_panel: true,
             files_panel_width: crate::settings::FILES_PANEL_WIDTH,
+            history_details: true,
         }
     }
 
@@ -445,6 +448,7 @@ impl Session {
         self.files_panel = settings.files_panel;
         self.restore_tabs.set(settings.restore_tabs);
         self.files_panel_width = settings.files_panel_width;
+        self.history_details = settings.history_details;
         ctx.set_theme(settings.theme);
         theme::set_zoom(ctx, self.zoom);
         self.given_options = Some([self.options, settings.options]);
@@ -484,6 +488,7 @@ impl Session {
             zoom: self.zoom,
             files_panel: self.files_panel,
             files_panel_width: self.files_panel_width,
+            history_details: self.history_details,
             restore_tabs: self.restore_tabs.get(),
         }
     }
@@ -1581,38 +1586,42 @@ impl Session {
             .resizable(true)
             .default_size(340.0)
             .size_range(220.0..=800.0)
-            .show(ui, |ui| panel.show(ui))
+            .show(ui, |ui| panel.show(ui, &mut self.history_details))
             .inner;
-        match action {
-            PanelAction::None => {}
-            PanelAction::Close => self.history = None,
-            PanelAction::Open(index) => {
-                if let Some(sides) = panel.sides(index) {
-                    // A commit of a folder replaces the folders on the screen.
-                    let over_folders = !panel.folder
-                        && matches!(
-                            self.screen,
-                            Screen::Ready {
-                                folders: Some(_),
-                                ..
-                            }
-                        );
-                    self.request(
-                        Request {
-                            compare: self.compare_options(),
-                            sides: sides.to_vec(),
-                            output: None,
-                            over_folders,
-                            missing_ok: true,
-                            remember: false,
-                            texts: Texts::default(),
-                            refresh: false,
-                        },
-                        ctx,
-                    );
-                }
+        // A commit of a folder replaces the folders on the screen.
+        let (sides, file) = match action {
+            PanelAction::None => return,
+            PanelAction::Close => {
+                self.history = None;
+                return;
             }
-        }
+            PanelAction::Open(index) => (panel.sides(index), !panel.folder),
+            PanelAction::OpenFile(sides) => (Some(sides), true),
+        };
+        let Some(sides) = sides else {
+            return;
+        };
+        let over_folders = file
+            && matches!(
+                self.screen,
+                Screen::Ready {
+                    folders: Some(_),
+                    ..
+                }
+            );
+        self.request(
+            Request {
+                compare: self.compare_options(),
+                sides: sides.to_vec(),
+                output: None,
+                over_folders,
+                missing_ok: true,
+                remember: false,
+                texts: Texts::default(),
+                refresh: false,
+            },
+            ctx,
+        );
     }
 
     /// The title of the tab: the file or folder names of the comparison.
@@ -1694,6 +1703,7 @@ impl Session {
         tab.zoom = self.zoom;
         tab.files_panel = self.files_panel;
         tab.files_panel_width = self.files_panel_width;
+        tab.history_details = self.history_details;
         tab.recents = Rc::clone(&self.recents);
         tab.restore_tabs = Rc::clone(&self.restore_tabs);
         tab

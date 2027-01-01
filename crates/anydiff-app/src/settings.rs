@@ -27,6 +27,8 @@ pub struct Settings {
     /// Show the panel of files beside a file of a folder comparison, and its width.
     pub files_panel: bool,
     pub files_panel_width: f32,
+    /// Show the details of the selected commit in the history.
+    pub history_details: bool,
     /// Open the tabs of the last session when the window starts without files.
     pub restore_tabs: bool,
 }
@@ -42,6 +44,7 @@ impl Default for Settings {
             display: Display::default(),
             files_panel: true,
             files_panel_width: FILES_PANEL_WIDTH,
+            history_details: true,
             restore_tabs: false,
         }
     }
@@ -69,7 +72,7 @@ impl Settings {
             self.options.ignore_line_endings, self.collapse, self.zoom
         ) + &format!(
             "restore_tabs={}\nshow_whitespace={}\ntab_width={}\nwrap_lines={}\nsync_scroll={}\n\
-             files_panel={}\nfiles_panel_width={}\nignore_case={}\nignore_lines={}\n",
+             files_panel={}\nfiles_panel_width={}\nhistory_details={}\nignore_case={}\nignore_lines={}\n",
             self.restore_tabs,
             self.display.whitespace,
             self.display.tab_width,
@@ -77,6 +80,7 @@ impl Settings {
             self.display.sync_scroll,
             self.files_panel,
             self.files_panel_width,
+            self.history_details,
             self.options.ignore_case,
             self.options.ignore_lines.map_or("", |p| p.as_str())
         )
@@ -149,6 +153,11 @@ impl Settings {
                         settings.files_panel = value;
                     }
                 }
+                ("history_details", value) => {
+                    if let Ok(value) = value.parse() {
+                        settings.history_details = value;
+                    }
+                }
                 ("files_panel_width", value) => {
                     if let Ok(width) = value.parse::<f32>()
                         && FILES_PANEL_WIDTHS.contains(&width)
@@ -202,6 +211,7 @@ mod tests {
             },
             files_panel: false,
             files_panel_width: 333.5,
+            history_details: false,
             restore_tabs: true,
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);

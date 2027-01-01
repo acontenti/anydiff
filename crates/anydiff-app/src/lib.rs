@@ -21,6 +21,7 @@ mod pane;
 pub mod point_picker;
 #[cfg(target_os = "macos")]
 mod quit;
+mod ref_names;
 mod settings;
 mod start;
 #[cfg(target_os = "macos")]
