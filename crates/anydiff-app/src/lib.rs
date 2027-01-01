@@ -20,12 +20,14 @@ pub mod line_counts;
 mod mac_keys;
 #[cfg(target_os = "macos")]
 mod menu;
+mod pair_work;
 mod palette;
 mod pane;
 pub mod point_picker;
 #[cfg(target_os = "macos")]
 mod quit;
 mod ref_names;
+mod search_panel;
 mod settings;
 mod settings_window;
 mod start;

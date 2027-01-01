@@ -208,6 +208,16 @@ fn line_diff(left_lines: &[&str], right_lines: &[&str], options: &DiffOptions) -
     line_diff
 }
 
+/// The left and right line ranges of the changed blocks of two texts, also those that
+/// `DiffOptions::ignore_lines` leaves out.
+pub fn line_changes(
+    left: &str,
+    right: &str,
+    options: &DiffOptions,
+) -> Vec<(Range<u32>, Range<u32>)> {
+    line_hunks(&split_lines(left), &split_lines(right), options)
+}
+
 /// The number of lines that are added and removed from `left` to `right`, as [`diff`] finds them.
 pub fn count_changes(left: &str, right: &str, options: &DiffOptions) -> (u32, u32) {
     let (left_lines, right_lines) = (split_lines(left), split_lines(right));

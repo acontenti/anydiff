@@ -27,6 +27,7 @@ pub enum Command {
     ShowFolders,
     Refresh,
     FilterFiles,
+    FindInFiles,
     ExpandFolders,
     CollapseFolders,
     NextChange,
@@ -92,7 +93,7 @@ use Command::*;
 
 impl Command {
     /// Every command, in the order of the sheet.
-    pub const ALL: [Command; 59] = [
+    pub const ALL: [Command; 60] = [
         Palette,
         Shortcuts,
         NewTab,
@@ -116,6 +117,7 @@ impl Command {
         ShowFolders,
         Refresh,
         FilterFiles,
+        FindInFiles,
         ExpandFolders,
         CollapseFolders,
         NextChange,
@@ -180,6 +182,7 @@ impl Command {
             ShowFolders => "Show folder comparison",
             Refresh => "Refresh folder comparison",
             FilterFiles => "Filter files",
+            FindInFiles => "Find in files",
             ExpandFolders => "Expand all folders",
             CollapseFolders => "Collapse all folders",
             NextChange => "Next change",
@@ -228,7 +231,7 @@ impl Command {
             NewTab | CloseTab | ReopenTab | NextTab | PreviousTab | RestoreTabs => "Tabs",
             SwapSides | ChangeLeft | ChangeRight | History | CopyPatch | SavePatch => "Comparison",
             FilesPanel | NextFile | PreviousFile | ShowFolders | Refresh | FilterFiles
-            | ExpandFolders | CollapseFolders => "Folders",
+            | FindInFiles | ExpandFolders | CollapseFolders => "Folders",
             NextChange | PreviousChange | TakeLeft | TakeRight | AddLeft | AddRight | LeaveOut
             | Find | Replace | FindNext | FindPrevious | GoToLine | Save | Undo | Redo
             | ApplyNonConflicting => "Text",
@@ -293,6 +296,7 @@ impl Command {
             PreviousFile => "Alt+Up",
             Refresh => "F5",
             FilterFiles => "Ctrl+F",
+            FindInFiles => "Ctrl+Shift+F",
             NextChange => "F7",
             PreviousChange => "Shift+F7",
             TakeLeft => "Alt+Right",
@@ -328,6 +332,7 @@ impl Command {
             FilesPanel | NextFile | PreviousFile | ShowFolders => c.folders && c.file,
             Refresh | ExpandFolders | CollapseFolders => c.folders && !c.file,
             FilterFiles => c.folders && !c.file,
+            FindInFiles => c.folders,
             NextChange | PreviousChange | TakeLeft | TakeRight | AddLeft | AddRight | Find
             | Replace | FindNext | FindPrevious | GoToLine | Save | Undo | Redo
             | ShowWhitespace | WrapLines | ScrollTogether | TabWidth2 | TabWidth4 | TabWidth8 => {

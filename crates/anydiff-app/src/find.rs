@@ -81,6 +81,21 @@ impl FindBar {
     }
 }
 
+/// The buttons of the options of a search.
+pub fn option_buttons(ui: &mut egui::Ui, options: &mut FindOptions) {
+    for (on, text, name) in [
+        (&mut options.match_case, "Aa", "Match case"),
+        (&mut options.whole_word, "ab", "Match whole word"),
+        (&mut options.regex, ".*", "Use regular expression"),
+    ] {
+        let option = ui.selectable_label(*on, text).on_hover_text(name);
+        option.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, name));
+        if option.clicked() {
+            *on = !*on;
+        }
+    }
+}
+
 fn compile(query: &str, options: FindOptions) -> Result<Regex, String> {
     let pattern = match options.regex {
         true => query.to_string(),

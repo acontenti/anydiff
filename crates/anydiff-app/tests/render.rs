@@ -1933,6 +1933,54 @@ fn viewed_files_have_a_mark() {
 }
 
 #[test]
+fn find_in_the_files_of_folders() {
+    use egui::{Key, Modifiers};
+    let (_repo, app) = folder_app();
+    let mut harness = start_harness(app, [1100.0, 560.0]);
+    press(&mut harness, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    type_text(&mut harness, "println");
+    let wait = |harness: &mut Harness<'_, App>, text: &str| {
+        let start = Instant::now();
+        while harness.query_by_label(text).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(20), "{text}");
+            std::thread::sleep(Duration::from_millis(20));
+            harness.run();
+        }
+    };
+    wait(&mut harness, "3 results in 1 file");
+    save(&mut harness, "find_in_files");
+
+    // A removed line is a line of the left side.
+    harness.get_by_label_contains("Left line 17: ").click();
+    harness.run();
+    assert!(shown_file(&mut harness).ends_with("main.rs@HEAD"));
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.selected_text(Side::Left), "println");
+    assert_eq!(view.cursor().0, 16);
+    save(&mut harness, "find_in_files_opened");
+
+    // The other matches open in the same tab, also in the unified view.
+    harness.state_mut().file_view().unwrap().mode = anydiff_app::ViewMode::Unified;
+    harness.run();
+    harness.get_by_label_contains("Right line 14: ").click();
+    harness.run();
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.selected_text(Side::Right), "println");
+    save(&mut harness, "find_in_files_unified");
+
+    // Only the files that the filters show are searched.
+    harness
+        .state_mut()
+        .folder_view()
+        .unwrap()
+        .set_name_filter("*.md");
+    press(&mut harness, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    wait(&mut harness, "No results");
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert!(harness.query_by_label("No results").is_none());
+}
+
+#[test]
 fn folder_name_filter() {
     let (_repo, app) = folder_app();
     let mut harness = start_harness(app, [900.0, 300.0]);

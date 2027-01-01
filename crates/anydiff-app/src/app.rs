@@ -22,6 +22,7 @@ use crate::instance::Open;
 use crate::line_counts::LineCounter;
 use crate::pane::{FileInput, read_file};
 use crate::point_picker::{PickerAction, PointPicker};
+use crate::search_panel::{FoundLine, SearchAction, SearchPanel};
 use crate::settings::Settings;
 use crate::start::{Recents, StartScreen};
 use crate::theme;
@@ -73,7 +74,7 @@ impl Folders {
 
     /// Starts to count the lines, again if `options` changed, and shows the counts that are ready.
     fn count_lines(&mut self, options: DiffOptions, ctx: &egui::Context) {
-        if let Some(counter) = self.counter.as_ref().filter(|c| c.options == options) {
+        if let Some(counter) = self.counter.as_mut().filter(|c| c.options == options) {
             for (index, counted) in counter.ready() {
                 self.view.set_counted(index, counted);
             }
@@ -382,6 +383,11 @@ pub struct Session {
     files_panel_width: f32,
     /// The lower part of the history, with the details of a commit, is open.
     history_details: bool,
+    /// The search in the files of the folder comparison, and whether its panel is open.
+    search: SearchPanel,
+    search_open: bool,
+    /// A line of a pair that was chosen in the search, until its file is on the screen.
+    found_line: Option<(usize, FoundLine)>,
 }
 
 impl Session {
@@ -429,6 +435,9 @@ impl Session {
             files_panel: true,
             files_panel_width: crate::settings::FILES_PANEL_WIDTH,
             history_details: true,
+            search: SearchPanel::default(),
+            search_open: false,
+            found_line: None,
         }
     }
 
@@ -1135,8 +1144,17 @@ impl Session {
                 self.step_file(next, &ctx);
             }
         }
+        if self.has_folders()
+            && !question
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::F)
+            })
+        {
+            self.open_search();
+        }
         self.history_panel(ui, &ctx);
         self.files_panel(ui);
+        self.search_panel(ui);
         let tools = self.tools();
         if let Screen::Ready { folders, file } = &mut self.screen {
             if let Some(view) = file {
@@ -1244,6 +1262,7 @@ impl Session {
         self.dropped_file_dialog(&ctx);
         self.confirm_close_dialog(&ctx);
         self.ask_about_unsaved_edits(&ctx);
+        self.show_found_line();
         self.paint_drop_hint(ui, window);
         window::resize_edges(ui, window);
     }
@@ -1270,6 +1289,74 @@ impl Session {
                     file: Some(_)
                 }
             )
+    }
+
+    fn has_folders(&self) -> bool {
+        let folders = matches!(
+            self.screen,
+            Screen::Ready {
+                folders: Some(_),
+                ..
+            }
+        );
+        folders && self.loading.is_none()
+    }
+
+    /// Opens the search in the files, or gives it the keyboard.
+    fn open_search(&mut self) {
+        self.search_open = true;
+        self.search.find.focus = true;
+    }
+
+    /// Draws the search in the files of the folder comparison, under the file or the folders.
+    fn search_panel(&mut self, ui: &mut Ui) {
+        let loading = self.loading.is_some();
+        let Screen::Ready {
+            folders: Some(folders),
+            ..
+        } = &mut self.screen
+        else {
+            return;
+        };
+        if !self.search_open || loading {
+            return;
+        }
+        let action = egui::Panel::bottom("anydiff search")
+            .resizable(true)
+            .default_size(220.0)
+            .size_range(90.0..=600.0)
+            .show(ui, |ui| {
+                let sides = [&folders.left, &folders.right];
+                self.search.show(ui, &folders.view, sides, self.options)
+            })
+            .inner;
+        match action {
+            SearchAction::None => {}
+            SearchAction::Close => self.search_open = false,
+            SearchAction::Open(index, line) => {
+                folders.view.open_request = Some((index, false));
+                self.found_line = Some((index, line));
+            }
+        }
+    }
+
+    /// Goes to the line that was chosen in the search, once its file is on the screen.
+    fn show_found_line(&mut self) {
+        // A question about unsaved edits comes before the file.
+        if self.pending.is_some() {
+            return;
+        }
+        let Some((index, line)) = self.found_line.take() else {
+            return;
+        };
+        if let Screen::Ready {
+            folders: Some(folders),
+            file: Some(view),
+        } = &mut self.screen
+            && folders.view.opened_pair() == Some(index)
+        {
+            view.show_match(line.side, line.line as usize, line.first, &self.search.find);
+        }
     }
 
     /// Draws the files of the folder comparison at the left of the file on the screen.
@@ -1309,6 +1396,13 @@ impl Session {
                             .on_hover_text(Command::FilesPanel.hint("Close"))
                             .clicked();
                         if ui
+                            .add(egui::Button::new(icon::MAGNIFYING_GLASS).frame(false))
+                            .on_hover_text(Command::FindInFiles.hint("Find in files"))
+                            .clicked()
+                        {
+                            folders.view.search_request = true;
+                        }
+                        if ui
                             .add(egui::Button::new(icon::CARET_DOWN).frame(false))
                             .on_hover_text(Command::NextFile.hint("Next file"))
                             .clicked()
@@ -1347,6 +1441,10 @@ impl Session {
         };
         let change = folders.view.change_request.take();
         let refresh = std::mem::take(&mut folders.view.refresh_request);
+        if std::mem::take(&mut folders.view.search_request) {
+            self.search_open = true;
+            self.search.find.focus = true;
+        }
         match folders.view.action_request.take() {
             Some(FolderAction::Open { side, path, reveal }) => {
                 let root = [&folders.left, &folders.right][side].disk_path();
@@ -2135,6 +2233,7 @@ impl Session {
             ChangeRight => self.open_change_dialog(1, false),
             History => self.toggle_history(ctx),
             FilesPanel => self.files_panel = !self.files_panel,
+            FindInFiles => self.open_search(),
             NextFile => self.step_file(true, ctx),
             ShowFolders => self.select_file_tab(None, ctx),
             PreviousFile => self.step_file(false, ctx),

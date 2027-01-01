@@ -21,7 +21,7 @@ use crate::binary_view::BinaryView;
 use crate::colors::Palette;
 use crate::commands::{Command, system_keys};
 use crate::editor::{Editor, Motion, Selection, TextChange, TrackedEdit};
-use crate::find::{FindBar, FindOptions};
+use crate::find::{FindBar, FindOptions, option_buttons};
 use crate::highlight::LineStyles;
 use crate::layout::{Blocks, HunkKind, Side, clamp_offset, follow_offset};
 use crate::pane::{FileInput, Pane, SaveError, SaveOptions};
@@ -44,7 +44,8 @@ enum RowKind {
 }
 
 /// Background of the matches of the search.
-const MATCH_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(0xd0, 0xa0, 0x20, 0x70);
+pub(crate) const MATCH_COLOR: Color32 =
+    Color32::from_rgba_unmultiplied_const(0xd0, 0xa0, 0x20, 0x70);
 
 /// Unchanged lines that stay around each change when the others are collapsed.
 const FOLD_CONTEXT: u32 = 3;
@@ -529,7 +530,7 @@ fn is_utf16(format: &TextFormat) -> bool {
 }
 
 /// `1 change`, `2 changes`.
-fn count_text(count: usize, one: &str, many: &str) -> String {
+pub(crate) fn count_text(count: usize, one: &str, many: &str) -> String {
     if count == 1 {
         format!("1 {one}")
     } else {
@@ -3100,19 +3101,7 @@ impl FileView {
                 search = Some(!ui.input(|i| i.modifiers.shift));
                 find.focus = true;
             }
-            for (on, text, name) in [
-                (&mut find.options.match_case, "Aa", "Match case"),
-                (&mut find.options.whole_word, "ab", "Match whole word"),
-                (&mut find.options.regex, ".*", "Use regular expression"),
-            ] {
-                let option = ui.selectable_label(*on, text).on_hover_text(name);
-                option.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, name)
-                });
-                if option.clicked() {
-                    *on = !*on;
-                }
-            }
+            option_buttons(ui, &mut find.options);
             if ui.button("Previous").on_hover_text("Shift+Enter").clicked() {
                 search = Some(false);
             }
@@ -3353,6 +3342,11 @@ impl FileView {
             anchor: start + range.start,
             head: start + range.end,
         };
+        self.reveal_row(row);
+    }
+
+    /// Brings a row of the unified view on the screen, with the match selected in it.
+    fn reveal_row(&mut self, row: Row) {
         let fold = self.rows.iter().find_map(|fold| match fold.kind {
             RowKind::Fold(hidden) => {
                 let first = fold.left?;
@@ -3369,6 +3363,40 @@ impl FileView {
         self.reveal_cursor = true;
         self.center_cursor = true;
         self.message = None;
+    }
+
+    /// Selects bytes of a line of a side, and brings them on the screen. The find bar opens with
+    /// the query that found them.
+    pub(crate) fn show_match(
+        &mut self,
+        side: usize,
+        line: usize,
+        bytes: Range<usize>,
+        by: &FindBar,
+    ) {
+        let is_text = self.is_text();
+        let editor = &mut self.panes[side].editor;
+        if !is_text || line >= editor.lines().len() {
+            return;
+        }
+        let (start, end) = (editor.pos(line, bytes.start), editor.pos(line, bytes.end));
+        editor.click(start, false);
+        editor.click(end, true);
+        self.active = side;
+        let mut find = FindBar::new(by.options);
+        find.query.clone_from(&by.query);
+        self.find = Some(find);
+        if self.mode == ViewMode::Unified && self.merge.is_none() {
+            let (rows, _) = self.rows_with(false);
+            let shows = |row: &&Row| row.side(side) == side && row.line(side) == Some(line);
+            if let Some(row) = rows.iter().find(shows) {
+                self.reveal_row(*row);
+            }
+            return;
+        }
+        self.reveal_cursor = true;
+        self.center_cursor = true;
+        self.focus_text = true;
     }
 
     /// The matches in the rows of the unified view.

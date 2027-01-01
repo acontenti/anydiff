@@ -127,6 +127,7 @@ fn menus() -> [(&'static str, Vec<Item>); 7] {
                 Line,
                 Ours("Find…", "f", CMD, Press(C::Find, Key::F, CMD)),
                 Ours("Replace…", "f", ALT_CMD, Press(C::Replace, Key::H, CMD)),
+                Ours("Find in Files…", "f", SHIFT_CMD, Run(C::FindInFiles)),
                 Ours("Find Next", "g", CMD, Press(C::FindNext, Key::F3, NONE)),
                 Ours(
                     "Find Previous",

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anydiff_core::{Comparison, Pair, Status};
 use egui::{Align2, Color32, Key, Sense, Ui, pos2, vec2};
@@ -142,7 +143,11 @@ impl Filters {
     }
 }
 
+/// The number of the next folder view.
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
 pub struct FolderView {
+    id: u64,
     pub left_label: String,
     pub right_label: String,
     pub comparison: Comparison,
@@ -173,6 +178,8 @@ pub struct FolderView {
     pub path_rules: anydiff_core::PathRules,
     /// The button of `tools` that the user clicked. The app takes it.
     pub tool_request: Option<Tool>,
+    /// The user asked for the search in the files. The app takes it.
+    pub search_request: bool,
     /// The user asked to compare the folders again, with F5. The app takes it.
     pub refresh_request: bool,
     /// Which sides are folders on disk that can be changed: left and right.
@@ -209,6 +216,7 @@ impl FolderView {
             insert(&mut root, &folder.path, Node::EqualFolder(index));
         }
         let mut view = FolderView {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             left_label,
             right_label,
             comparison,
@@ -228,6 +236,7 @@ impl FolderView {
             tool_request: None,
             rules: Vec::new(),
             path_rules: anydiff_core::PathRules::default(),
+            search_request: false,
             refresh_request: false,
             writable: [false; 2],
             on_disk: [false; 2],
@@ -243,6 +252,22 @@ impl FolderView {
         };
         view.rebuild_rows();
         view
+    }
+
+    /// A number that no other folder view has.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub(crate) fn name_filter_text(&self) -> &str {
+        &self.name_text
+    }
+
+    /// The number of equal folders on the screen whose files are not listed.
+    pub(crate) fn unlisted_folders(&self) -> usize {
+        (0..self.comparison.equal_folders.len())
+            .filter(|index| !self.expanded.contains(index) && self.equal_folder_shown(*index))
+            .count()
     }
 
     /// The two folders, for a title.
@@ -1345,6 +1370,10 @@ impl FolderView {
                     self.tool_request = self.tool_request.or(self.tools.history_button(ui));
                     ui.separator();
                 }
+                self.search_request |= ui
+                    .button(egui_phosphor::regular::MAGNIFYING_GLASS)
+                    .on_hover_text(Command::FindInFiles.hint("Find in files"))
+                    .clicked();
                 self.name_filter_field(ui, 220.0);
             });
         });
