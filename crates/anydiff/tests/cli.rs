@@ -636,3 +636,29 @@ fn path_with(dir: &std::path::Path) -> std::ffi::OsString {
     let others = std::env::split_paths(&path).filter(|d| !d.join(&name).exists());
     std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(others)).unwrap()
 }
+
+#[test]
+fn history_of_a_link_to_a_missing_file() {
+    let repo = TestRepo::new();
+    let link = repo.path().join("link");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink("missing", &link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file("missing", &link);
+    if made.is_err() {
+        // Windows lets only some users make links.
+        return;
+    }
+    repo.git(&["config", "core.symlinks", "true"]);
+    repo.commit("add a link");
+    let output = anydiff(&repo, &["--history", "link"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("add a link"),
+        "{}",
+        stdout(&output)
+    );
+    let missing = anydiff(&repo, &["--history", "missing"]);
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(stderr(&missing).contains("missing does not exist"));
+}

@@ -421,12 +421,15 @@ fn open(text: &str) -> Result<Source> {
 
 /// Prints the history of a locator.
 fn history(cli: &Cli, path: &str) -> Result<()> {
-    let source = open(path)?;
-    let label = source.locator().to_string();
-    // The history of a path on disk is that at HEAD. A link is a file of another repository on disk.
-    let source = match source.disk_path() {
-        Some(_) => Source::open(&Locator::at_rev(&source.locator().path, "HEAD"))?,
-        None => source,
+    let locator = Locator::parse(path);
+    let label = locator.to_string();
+    // The history of a path on disk is that at HEAD. A link is a file of another repository on
+    // disk, or of none if what it points to does not exist.
+    let source = match &locator.rev {
+        None if locator.path.symlink_metadata().is_ok() => {
+            Source::open(&Locator::at_rev(&locator.path, "HEAD"))?
+        }
+        _ => Source::open(&locator)?,
     };
     let options = HistoryOptions {
         max_entries: cli.max_count,
