@@ -838,6 +838,11 @@ impl FileView {
         match command {
             NextChange => self.step(true),
             PreviousChange => self.step(false),
+            TakeLeft => self.take_current(Side::Left, false),
+            TakeRight => self.take_current(Side::Right, false),
+            AddLeft => self.take_current(Side::Left, true),
+            AddRight => self.take_current(Side::Right, true),
+            LeaveOut => self.leave_out_current(),
             Find => {
                 if self.find.is_none() {
                     self.toggle_find();
@@ -1642,6 +1647,127 @@ impl FileView {
         self.record_choices();
     }
 
+    /// Takes the lines of a side of the current change, as its arrow does, and goes to the next
+    /// change. With `append` they go after the lines that are there.
+    fn take_current(&mut self, from: Side, append: bool) {
+        if !self.diff_ready() {
+            return;
+        }
+        let Some(change) = self.current_or_message() else {
+            return;
+        };
+        if let Some(merge) = &self.merge {
+            if merge.choices[change][usize::from(from == Side::Right)] != Choice::Open {
+                let side = if from == Side::Left { "left" } else { "right" };
+                self.message = Some(format!("The {side} side has no change to take here"));
+                return;
+            }
+            self.take(change, from, append);
+            self.active = 1;
+            self.go_on_after(change);
+            return;
+        }
+        let to = usize::from(from == Side::Left);
+        if !self.panes[to].writable() {
+            self.message = Some(format!("The {} side is read-only", ["left", "right"][to]));
+            return;
+        }
+        self.transfer_link(0, change, to, append);
+        self.active = to;
+        if append {
+            // The change is still there, with more lines.
+            self.reveal_cursor = true;
+        } else {
+            self.go_on_after(change);
+        }
+    }
+
+    /// Leaves out the current change of a merge on every side that waits, and goes to the next.
+    fn leave_out_current(&mut self) {
+        let Some(change) = self.current_or_message() else {
+            return;
+        };
+        let Some(merge) = &mut self.merge else {
+            return;
+        };
+        if merge.resolved(change) {
+            self.message = Some("This change is done already".to_string());
+            return;
+        }
+        for choice in &mut merge.choices[change] {
+            if *choice == Choice::Open {
+                *choice = Choice::Closed;
+            }
+        }
+        self.panes[1].editor.mark_step();
+        self.refresh_merge();
+        self.record_choices();
+        self.go_on_after(change);
+    }
+
+    fn current_or_message(&mut self) -> Option<usize> {
+        let count = self.changes();
+        let current = self.current.filter(|&change| change < count);
+        self.message = current.is_none().then(|| {
+            let keys = Command::NextChange.keys().unwrap_or_default();
+            format!("No change is chosen: {keys} goes to the next one")
+        });
+        // Undo and the other keys of the text work right after.
+        self.focus_text |= current.is_some();
+        current
+    }
+
+    /// Goes to the change after one that was decided. It stays on a change of a merge that waits
+    /// for the choice of the other side.
+    fn go_on_after(&mut self, change: usize) {
+        let next = match &self.merge {
+            Some(_) => {
+                let waiting = self.waiting_changes();
+                let next = waiting.iter().find(|&&w| w >= change);
+                next.or(waiting.first()).copied()
+            }
+            // The change is gone, and the next one has its place.
+            None => (change < self.changes()).then_some(change),
+        };
+        self.current = next;
+        self.pending_jump = next;
+        if next.is_none() {
+            self.message = Some(match self.merge {
+                Some(_) => "Every change is done".to_string(),
+                None => "No more changes after this one".to_string(),
+            });
+        }
+    }
+
+    /// Takes the keys of [`FileView::take_current`]. On a Mac, Option and an arrow move by a word.
+    fn take_change_keys(&mut self, ui: &Ui) {
+        if crate::app::dialog_is_open(ui.ctx()) {
+            return;
+        }
+        let keys = if cfg!(target_os = "macos") {
+            Modifiers::CTRL | Modifiers::COMMAND
+        } else {
+            Modifiers::ALT
+        };
+        let command = ui.input_mut(|i| {
+            [
+                (keys | Modifiers::SHIFT, Key::ArrowRight, Command::AddLeft),
+                (keys | Modifiers::SHIFT, Key::ArrowLeft, Command::AddRight),
+                (keys, Key::ArrowRight, Command::TakeLeft),
+                (keys, Key::ArrowLeft, Command::TakeRight),
+                (keys, Key::Delete, Command::LeaveOut),
+                // The Delete key of a Mac
+                (keys, Key::Backspace, Command::LeaveOut),
+            ]
+            .into_iter()
+            .filter(|(_, key, _)| cfg!(target_os = "macos") || *key != Key::Backspace)
+            .find_map(|(modifiers, key, command)| i.consume_key(modifiers, key).then_some(command))
+        });
+        if let Some(command) = command {
+            self.run(command, ui.ctx());
+        }
+    }
+
     /// Undoes the choices of a change: the result gets the lines of the base back there,
     /// and the change waits again.
     pub fn reopen(&mut self, change: usize) {
@@ -2076,6 +2202,7 @@ impl FileView {
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G)) {
             self.open_go_to();
         }
+        self.take_change_keys(ui);
         for pane in &mut self.panes {
             let reloaded = pane.check_disk(&ctx);
             if reloaded && let Some(merge) = &mut self.merge {

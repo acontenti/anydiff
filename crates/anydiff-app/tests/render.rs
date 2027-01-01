@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use anydiff_app::{App, FileInput, Loaded};
+use anydiff_app::{App, FileInput, Loaded, Side};
 use anydiff_core::content::decode;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -3847,6 +3847,92 @@ fn take_all_and_save(harness: &mut Harness<'_, App>, repo: &anydiff_testutil::Te
     harness.run();
     press(harness, egui::Modifiers::COMMAND, egui::Key::S);
     repo.read("out")
+}
+
+/// The modifiers of the keys that take a change.
+fn take_modifiers() -> egui::Modifiers {
+    if cfg!(target_os = "macos") {
+        egui::Modifiers::CTRL | egui::Modifiers::COMMAND
+    } else {
+        egui::Modifiers::ALT
+    }
+}
+
+#[test]
+fn changes_are_taken_with_the_keys() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a", "1\nx\n2\ny\n3\nz\n")
+        .write("b", "one\nx\ntwo\ny\nthree\nz\n");
+    let file = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    open_from_start(&mut harness, &file("a"), &file("b"));
+    let take = take_modifiers();
+    let text = |harness: &mut Harness<'_, App>, side| {
+        let view = harness.state_mut().file_view().unwrap();
+        view.text(side).to_string()
+    };
+    // Without a change chosen nothing happens.
+    press(&mut harness, take, Key::ArrowRight);
+    assert_eq!(
+        text(&mut harness, Side::Right),
+        "one\nx\ntwo\ny\nthree\nz\n"
+    );
+    press(&mut harness, Modifiers::NONE, Key::F7);
+    press(&mut harness, take, Key::ArrowRight);
+    assert_eq!(text(&mut harness, Side::Right), "1\nx\ntwo\ny\nthree\nz\n");
+    // The next change is the current one, and the other key copies to the other side.
+    press(&mut harness, take, Key::ArrowLeft);
+    assert_eq!(text(&mut harness, Side::Left), "1\nx\ntwo\ny\n3\nz\n");
+    press(&mut harness, take | Modifiers::SHIFT, Key::ArrowRight);
+    assert_eq!(
+        text(&mut harness, Side::Right),
+        "1\nx\ntwo\ny\nthree\n3\nz\n"
+    );
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    press(&mut harness, take, Key::ArrowRight);
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.change_count(), 0);
+}
+
+#[test]
+fn a_merge_is_decided_with_the_keys() {
+    use egui::{Key, Modifiers};
+    let take = take_modifiers();
+    let repo = anydiff_testutil::TestRepo::new();
+    // A change of the left side, a conflict, one of the right side and one to leave out
+    let mut harness = open_merge(
+        &repo,
+        [
+            "L1\na\nL2\nb\n3\nc\nL4\nd\n",
+            "1\na\n2\nb\n3\nc\n4\nd\n",
+            "1\na\nR2\nb\nR3\nc\n4\nd\n",
+        ],
+    );
+    let state = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().file_view().unwrap();
+        (view.unresolved(), view.result_text().to_string())
+    };
+    press(&mut harness, Modifiers::NONE, Key::F7);
+    // The right side did not change there.
+    press(&mut harness, take, Key::ArrowLeft);
+    assert_eq!(state(&mut harness).0, 4);
+    press(&mut harness, take, Key::ArrowRight);
+    assert_eq!(state(&mut harness).0, 3);
+    // The conflict takes the right lines, then the left ones after them.
+    press(&mut harness, take, Key::ArrowLeft);
+    assert_eq!(state(&mut harness).0, 3);
+    press(&mut harness, take, Key::ArrowRight);
+    assert_eq!(state(&mut harness).0, 2);
+    press(&mut harness, take, Key::ArrowLeft);
+    press(&mut harness, take, Key::Delete);
+    assert_eq!(
+        state(&mut harness),
+        (0, "L1\na\nR2\nL2\nb\nR3\nc\n4\nd\n".to_string())
+    );
+    // Undo brings the change back that was left out.
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(state(&mut harness).0, 1);
 }
 
 #[test]

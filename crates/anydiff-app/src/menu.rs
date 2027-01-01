@@ -29,6 +29,17 @@ const SHIFT_CTRL: Modifiers = Modifiers {
 };
 const UP: &str = "\u{f700}";
 const DOWN: &str = "\u{f701}";
+const LEFT: &str = "\u{f702}";
+const RIGHT: &str = "\u{f703}";
+const BACKSPACE: &str = "\u{8}";
+const CTRL_CMD: Modifiers = Modifiers {
+    ctrl: true,
+    ..Modifiers::COMMAND
+};
+const SHIFT_CTRL_CMD: Modifiers = Modifiers {
+    shift: true,
+    ..CTRL_CMD
+};
 
 /// What an item does.
 #[derive(Clone, Copy)]
@@ -123,6 +134,11 @@ fn menus() -> [(&'static str, Vec<Item>); 7] {
                     Press(C::FindPrevious, Key::F3, SHIFT),
                 ),
                 Line,
+                Ours("Take Left Lines", RIGHT, CTRL_CMD, Run(C::TakeLeft)),
+                Ours("Take Right Lines", LEFT, CTRL_CMD, Run(C::TakeRight)),
+                Ours("Add Left Lines", RIGHT, SHIFT_CTRL_CMD, Run(C::AddLeft)),
+                Ours("Add Right Lines", LEFT, SHIFT_CTRL_CMD, Run(C::AddRight)),
+                Ours("Leave Change Out", BACKSPACE, CTRL_CMD, Run(C::LeaveOut)),
                 run("Apply Non-Conflicting Changes", C::ApplyNonConflicting),
             ],
         ),

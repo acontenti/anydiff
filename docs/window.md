@@ -52,6 +52,8 @@ The menu bar has the commands of the window with their keys. These are different
 | --- | --- |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
 | Option+Cmd+Down, Option+Cmd+Up | Next and previous change, also with F7 |
+| Control+Cmd+Right, Control+Cmd+Left | Take the left or right lines of the change. With Shift, add them |
+| Control+Cmd+Delete | Leave out the change of a merge |
 | Cmd+G, Shift+Cmd+G | Next and previous match, also with F3 |
 | Cmd+L | Go to a line |
 | Cmd+R | Compare the folders again, also with F5 |
@@ -78,6 +80,7 @@ The menu bar has the commands of the window with their keys. These are different
 - The window shows the left side, the result and the right side. The left and right sides are read-only.
 - The result starts as the base: no change is applied until you choose it. A conflict is red.
 - Each change waits for a choice on each side that changed it. The `>>` and `<<` arrows take the lines of that side into the result, and the cross next to them leaves them out. Ctrl+click on an arrow adds the lines after those of the result.
+- F7 and the keys decide a merge without the mouse. Alt+Right takes the left lines of the change, as its `>>` arrow does, and Alt+Left takes the right ones. Alt+Delete leaves the change out. Each goes to the next change that waits, and a conflict stays until both sides have a choice.
 - A conflict has a choice on both sides: take or leave out the left lines, then the right lines. When both are taken, the second ones go after the first.
 - A change disappears once every side is chosen. A round arrow takes the place of its cross: hovering it outlines the lines of the change, and a click undoes its choices and puts the lines of the base back.
 - The `Apply non-conflicting` button, with the lightning icon, takes at once every change that is not a conflict: the changes of one side only, and those that both sides made the same way.
@@ -95,7 +98,7 @@ The menu bar has the commands of the window with their keys. These are different
 - Enter inserts the line break that the file uses most.
 - Tab indents with a tab or with spaces, as most lines of the file do. Without indented lines it uses spaces, up to the next tab stop. With more than one line selected it indents all of them, and Shift+Tab takes one step of indentation back.
 - On Windows, Alt and a number typed on the numeric keypad insert the character with that code, such as Alt+96 for a backtick.
-- The `>>` and `<<` buttons between the sides replace a block of the side that can be edited with the block of the other side. Ctrl+click inserts the block after it instead.
+- The `>>` and `<<` buttons between the sides replace a block of the side that can be edited with the block of the other side. Ctrl+click inserts the block after it instead. Alt+Right and Alt+Left do the same for the change that F7 went to, or that has the cursor, and go to the next one. With Shift they insert the block after the other one.
 - The comparison is updated while you type. Texts larger than 256 KB are compared on a background thread.
 - Ctrl+F opens the find bar. Enter, Shift+Enter, F3 and Shift+F3 go to the next and previous match, and Esc closes the bar. The unified view searches the lines that it shows, also the removed ones, and opens the hidden lines that have a match.
 - The sliders button of the toolbar shows a dot for each space and an arrow for each tab, wraps long lines at the width of the panes, sets the width of a tab to 2, 4 or 8 columns, and lets each side scroll on its own. Lines wrap side by side, in a merge and in the unified view, at the same column on every side, so that equal lines stay the same height. Up, Down, Page Up and Page Down then move by rows of the screen. A comparison with a line longer than 1000 columns wraps by itself; turning wrap off in the menu keeps it off for that comparison. Turned back on, scrolling together aligns the sides again. F7 brings a change into view on every side also when they scroll apart. The choices are kept between runs.

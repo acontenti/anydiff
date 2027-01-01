@@ -31,6 +31,11 @@ pub enum Command {
     CollapseFolders,
     NextChange,
     PreviousChange,
+    TakeLeft,
+    TakeRight,
+    AddLeft,
+    AddRight,
+    LeaveOut,
     Find,
     FindNext,
     FindPrevious,
@@ -85,7 +90,7 @@ use Command::*;
 
 impl Command {
     /// Every command, in the order of the sheet.
-    pub const ALL: [Command; 52] = [
+    pub const ALL: [Command; 57] = [
         Palette,
         Shortcuts,
         NewTab,
@@ -113,6 +118,11 @@ impl Command {
         CollapseFolders,
         NextChange,
         PreviousChange,
+        TakeLeft,
+        TakeRight,
+        AddLeft,
+        AddRight,
+        LeaveOut,
         Find,
         FindNext,
         FindPrevious,
@@ -170,6 +180,11 @@ impl Command {
             CollapseFolders => "Collapse all folders",
             NextChange => "Next change",
             PreviousChange => "Previous change",
+            TakeLeft => "Take the left lines of the change, and go to the next",
+            TakeRight => "Take the right lines of the change, and go to the next",
+            AddLeft => "Add the left lines of the change after the others",
+            AddRight => "Add the right lines of the change after the others",
+            LeaveOut => "Leave the change out, and go to the next (merge)",
             Find => "Find in the text",
             FindNext => "Next match",
             FindPrevious => "Previous match",
@@ -208,8 +223,9 @@ impl Command {
             SwapSides | ChangeLeft | ChangeRight | History | CopyPatch | SavePatch => "Comparison",
             FilesPanel | NextFile | PreviousFile | ShowFolders | Refresh | FilterFiles
             | ExpandFolders | CollapseFolders => "Folders",
-            NextChange | PreviousChange | Find | FindNext | FindPrevious | GoToLine | Save
-            | Undo | Redo | ApplyNonConflicting => "Text",
+            NextChange | PreviousChange | TakeLeft | TakeRight | AddLeft | AddRight | LeaveOut
+            | Find | FindNext | FindPrevious | GoToLine | Save | Undo | Redo
+            | ApplyNonConflicting => "Text",
             SideBySide | Unified | CollapseUnchanged | CompareWhitespace | TrimWhitespace
             | IgnoreWhitespace | IgnoreLineEndings | IgnoreCase | ShowWhitespace | WrapLines
             | ScrollTogether | TabWidth2 | TabWidth4 | TabWidth8 => "View",
@@ -225,6 +241,11 @@ impl Command {
             Refresh => "Ctrl+R",
             NextChange => "Ctrl+Alt+Down",
             PreviousChange => "Ctrl+Alt+Up",
+            TakeLeft => "Control+Ctrl+Right",
+            TakeRight => "Control+Ctrl+Left",
+            AddLeft => "Control+Ctrl+Shift+Right",
+            AddRight => "Control+Ctrl+Shift+Left",
+            LeaveOut => "Control+Ctrl+Delete",
             FindNext => "Ctrl+G",
             FindPrevious => "Ctrl+Shift+G",
             GoToLine => "Ctrl+L",
@@ -267,6 +288,11 @@ impl Command {
             FilterFiles => "Ctrl+F",
             NextChange => "F7",
             PreviousChange => "Shift+F7",
+            TakeLeft => "Alt+Right",
+            TakeRight => "Alt+Left",
+            AddLeft => "Alt+Shift+Right",
+            AddRight => "Alt+Shift+Left",
+            LeaveOut => "Alt+Delete",
             Find => "Ctrl+F",
             FindNext => "F3",
             FindPrevious => "Shift+F3",
@@ -294,14 +320,14 @@ impl Command {
             FilesPanel | NextFile | PreviousFile | ShowFolders => c.folders && c.file,
             Refresh | ExpandFolders | CollapseFolders => c.folders && !c.file,
             FilterFiles => c.folders && !c.file,
-            NextChange | PreviousChange | Find | FindNext | FindPrevious | GoToLine | Save
-            | Undo | Redo | ShowWhitespace | WrapLines | ScrollTogether | TabWidth2 | TabWidth4
-            | TabWidth8 => c.file && c.text,
+            NextChange | PreviousChange | TakeLeft | TakeRight | AddLeft | AddRight | Find
+            | FindNext | FindPrevious | GoToLine | Save | Undo | Redo | ShowWhitespace
+            | WrapLines | ScrollTogether | TabWidth2 | TabWidth4 | TabWidth8 => c.file && c.text,
             SideBySide | Unified | CollapseUnchanged | CompareWhitespace | TrimWhitespace
             | IgnoreWhitespace | IgnoreLineEndings | IgnoreCase | CopyPatch | SavePatch => {
                 c.file && c.text && !c.merge
             }
-            ApplyNonConflicting => c.merge,
+            ApplyNonConflicting | LeaveOut => c.merge,
         }
     }
 
