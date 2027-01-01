@@ -20,6 +20,48 @@ fn paths(source: &Source) -> Vec<String> {
     source.list().unwrap().into_iter().map(|e| e.path).collect()
 }
 
+#[test]
+fn a_tag_with_two_at_signs() {
+    let repo = TestRepo::new();
+    repo.write("src/a.txt", "tagged\n")
+        .write("we@@ird/a.txt", "1\n");
+    repo.commit("first");
+    for tag in ["a@@b", "@scope@@x@1.0", "a@@b@@c"] {
+        repo.git(&["tag", tag]);
+    }
+    repo.write("src/a.txt", "now\n");
+    repo.remove("we@@ird/a.txt");
+    repo.commit("second");
+    for tag in ["a@@b", "@scope@@x@1.0", "a@@b@@c"] {
+        // The second file is not on disk, and its folder has an `@@` in its name.
+        for (file, text) in [("src/a.txt", "tagged\n"), ("we@@ird/a.txt", "1\n")] {
+            let locator = Locator::at_rev(repo.path().join(file), tag);
+            assert_eq!(Locator::parse(&locator.to_string()), locator, "{locator}");
+            let source = Source::open(&locator).unwrap();
+            assert_eq!(source.read().unwrap(), text.as_bytes());
+        }
+    }
+}
+
+#[test]
+fn a_deleted_path_with_two_at_signs() {
+    let repo = TestRepo::new();
+    repo.write("src/a.txt", "1\n")
+        .write("src@@old/a.txt", "old\n");
+    repo.commit("first");
+    repo.git(&["tag", "v1"]);
+    repo.remove("src@@old/a.txt");
+    repo.commit("second");
+    // `src` is on disk, and `old/a.txt@@v1` is no revision.
+    let locator = Locator::at_rev(repo.path().join("src@@old/a.txt"), "v1");
+    assert_eq!(Locator::parse(&locator.to_string()), locator);
+    assert_eq!(Source::open(&locator).unwrap().read().unwrap(), b"old\n");
+    assert_eq!(
+        Locator::parse("zz@@old/a.txt@@{-1}"),
+        Locator::at_rev("zz@@old/a.txt", "@{-1}")
+    );
+}
+
 /// main: a.txt v1, src/b.txt. Then a.txt v2.
 /// feature: src/b.txt moved to lib/b.txt and changed. Working tree on main has a.txt v3.
 fn sample_repo() -> TestRepo {

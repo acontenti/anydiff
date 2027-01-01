@@ -672,6 +672,12 @@ fn discover_in_git(path: &Path) -> Result<Vec<(gix::Repository, Vec<String>)>> {
     Ok(found)
 }
 
+/// True if the repository of a path has a revision.
+pub(crate) fn has_revision(path: &Path, rev: &str) -> bool {
+    Rev::parse(rev) == Rev::Index
+        || discover(path).is_ok_and(|(repo, _)| find_revision(&repo, rev).is_ok())
+}
+
 /// A path relative to the working tree of its repository, with `/` between folders. None outside
 /// a repository. The path does not need to exist. With `link` a symbolic link is itself, and not
 /// the file that it points to.

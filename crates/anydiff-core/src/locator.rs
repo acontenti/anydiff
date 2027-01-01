@@ -59,6 +59,8 @@ impl Locator {
     /// An `@` followed by `{` belongs to the revision, as in `main@{1}`.
     /// The text after the last `@@` is a revision that can have an `@`, as the tag `pkg@1.0`.
     /// Only if the text before the last `@` exists on disk, that `@` splits it.
+    /// With more than one `@@`, as in `src@@a@@b`, the last one splits the text that has a
+    /// revision of the repository after it, and a path on disk before it if there is such a one.
     /// An empty `PATH` is the current folder.
     pub fn parse(text: &str) -> Self {
         if Path::new(text).exists() {
@@ -69,23 +71,42 @@ impl Locator {
             .map(|(i, _)| i)
             .rev()
             .find(|&i| !text[i + 1..].starts_with('{'));
+        let path_before = |i: usize| if i == 0 { "." } else { &text[..i] };
         // Where more than two `@` follow each other, the first two are the ones that split.
-        let double = text.rfind("@@").map(|i| {
-            let before = text[..i].trim_end_matches('@');
-            before.len()
-        });
-        if let Some(i) = double
-            && !matches!(text[i + 2..].chars().next(), None | Some('{'))
+        let starts_rev = |i: usize| !matches!(text[i + 2..].chars().next(), None | Some('{'));
+        let mut doubles: Vec<usize> = text
+            .match_indices("@@")
+            .map(|(i, _)| i)
+            .filter(|&i| !text[..i].ends_with('@'))
+            .collect();
+        if doubles.last().is_some_and(|&i| !starts_rev(i)) {
+            doubles.clear();
+        }
+        doubles.retain(|&i| starts_rev(i));
+        if let Some(&last_double) = doubles.last()
             && !last.is_some_and(|last| Path::new(&text[..last]).exists())
         {
-            let path = if i == 0 { "." } else { &text[..i] };
-            return Locator::at_rev(path, &text[i + 2..]);
+            let split = match doubles.as_slice() {
+                [only] => *only,
+                _ => {
+                    let on_disk = |i: usize| Path::new(path_before(i)).exists();
+                    let in_git = |i: usize| {
+                        let path = Path::new(path_before(i));
+                        crate::source::has_revision(path, &text[i + 2..])
+                    };
+                    let last = |test: &dyn Fn(usize) -> bool| {
+                        doubles.iter().rev().copied().find(|&i| test(i))
+                    };
+                    last(&|i| on_disk(i) && in_git(i))
+                        .or_else(|| last(&in_git))
+                        .or_else(|| last(&on_disk))
+                        .unwrap_or(last_double)
+                }
+            };
+            return Locator::at_rev(path_before(split), &text[split + 2..]);
         }
         match last {
-            Some(i) if i + 1 < text.len() => {
-                let path = if i == 0 { "." } else { &text[..i] };
-                Locator::at_rev(path, &text[i + 1..])
-            }
+            Some(i) if i + 1 < text.len() => Locator::at_rev(path_before(i), &text[i + 1..]),
             _ => Locator::disk(text),
         }
     }

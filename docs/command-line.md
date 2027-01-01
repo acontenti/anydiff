@@ -50,7 +50,7 @@ A locator is `PATH` for a file or folder on disk, or `PATH@REV` for the same pat
 - `REV` is a branch, tag, commit hash, `HEAD~2` or `main@{1}`.
 - `index` is the staged version. During a merge, a file with a conflict is there as the current branch has it, and not at all if that branch deleted it. Use `refs/heads/index` for a branch named `index`.
 - `PATH` can be in any repository. With `REV` it does not need to exist on disk.
-- `PATH@@REV` is for a revision with `@` in its name, such as the tag `pkg@1.0`: `src@@pkg@1.0`.
+- `PATH@@REV` is for a revision with `@` in its name, such as the tag `pkg@1.0`: `src@@pkg@1.0`. The name can have an `@@` too.
 - Text that names an existing path is always a disk path, also when it contains `@`.
 - `/dev/null`, and `nul` on Windows, is an empty read-only file. Git passes it for the missing side of an added or deleted file.
 
