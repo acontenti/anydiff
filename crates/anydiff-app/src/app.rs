@@ -134,7 +134,7 @@ pub(crate) struct LateSide {
 type Texts = [Option<Arc<str>>; 2];
 
 /// The name of a side that is pasted text.
-const PASTED: &str = "Pasted text";
+pub(crate) const PASTED: &str = "Pasted text";
 
 /// A comparison that loads on a background thread.
 struct Load {
@@ -3309,6 +3309,7 @@ fn load(
                 }
                 Ok(source) => file_input(&source),
                 Err(_) => Ok(FileInput {
+                    link: false,
                     label: locator.to_string(),
                     path: locator.path.clone(),
                     revision: locator.rev.as_ref().map(ToString::to_string),
@@ -3347,6 +3348,7 @@ fn pasted_input(text: &str, other: &Path) -> FileInput {
         None => PASTED.to_string(),
     };
     FileInput {
+        link: false,
         label: PASTED.to_string(),
         path: PathBuf::from(name),
         revision: None,
@@ -3398,6 +3400,7 @@ fn load_merge(
     );
     let output = output.expect("an output file");
     let result = FileInput {
+        link: false,
         label: output.display().to_string(),
         path: output.clone(),
         revision: None,
@@ -3434,6 +3437,7 @@ fn file_input(source: &Source) -> Result<FileInput, String> {
         .filter(|_| source.is_writable())
         .map(Path::to_path_buf);
     Ok(FileInput {
+        link: source.kind() == NodeKind::Symlink,
         label: source.locator().to_string(),
         path: source.locator().path.clone(),
         revision: revision(source),
@@ -3506,6 +3510,9 @@ fn pair_inputs(folders: &Folders, index: usize) -> Result<([FileInput; 2], [Loca
             .map(|(_, path)| path);
         Ok::<_, String>((
             FileInput {
+                link: entry
+                    .as_ref()
+                    .is_some_and(|entry| entry.kind == NodeKind::Symlink),
                 label: locator.to_string(),
                 path: locator.path.clone(),
                 revision: revision(source),

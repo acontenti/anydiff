@@ -26,6 +26,8 @@ pub struct FileInput {
     /// The bytes that `content` was read from, for a side with a `disk_path`. None if the file
     /// did not exist. A change of the file after that is a change to load or to ask about.
     pub disk_bytes: Option<Vec<u8>>,
+    /// The content is the path that a symbolic link points to.
+    pub link: bool,
 }
 
 /// Reads a file. None if it does not exist. A file that exists and cannot be read, as while
@@ -81,6 +83,8 @@ pub struct Pane {
     pub note: Option<String>,
     pub format: TextFormat,
     pub lossless: bool,
+    /// The text is the path that a symbolic link points to.
+    pub link: bool,
     pub disk: Option<DiskFile>,
     saved_version: u64,
     /// The file on disk changed while the pane has unsaved edits.
@@ -164,6 +168,7 @@ impl Pane {
             note,
             format,
             lossless,
+            link: input.link,
             disk,
             saved_version: 0,
             changed_on_disk: false,
@@ -195,6 +200,12 @@ impl Pane {
 
     pub fn is_new_file(&self) -> bool {
         self.disk.as_ref().is_some_and(|d| d.bytes.is_none())
+    }
+
+    /// True if the file does not exist on this side and nothing is written for it.
+    pub fn is_missing(&self) -> bool {
+        let no_file = self.disk.is_none() && self.note.is_some();
+        (no_file || self.is_new_file()) && self.editor.text().is_empty()
     }
 
     /// Encoding, BOM and line endings.
@@ -402,6 +413,7 @@ mod tests {
         let content = bytes.clone().map(decode);
         Pane::new(
             FileInput {
+                link: false,
                 label: "test".to_string(),
                 path: path.to_path_buf(),
                 revision: None,
@@ -566,6 +578,7 @@ mod tests {
     fn read_only_side() {
         let pane = Pane::new(
             FileInput {
+                link: false,
                 label: "a@HEAD".to_string(),
                 path: "a.txt".into(),
                 revision: Some("HEAD".to_string()),

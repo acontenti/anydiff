@@ -35,6 +35,8 @@ pub enum Command {
     FindPrevious,
     GoToLine,
     Save,
+    CopyPatch,
+    SavePatch,
     Undo,
     Redo,
     SideBySide,
@@ -82,7 +84,7 @@ use Command::*;
 
 impl Command {
     /// Every command, in the order of the sheet.
-    pub const ALL: [Command; 49] = [
+    pub const ALL: [Command; 51] = [
         Palette,
         Shortcuts,
         NewTab,
@@ -114,6 +116,8 @@ impl Command {
         FindPrevious,
         GoToLine,
         Save,
+        CopyPatch,
+        SavePatch,
         Undo,
         Redo,
         SideBySide,
@@ -168,6 +172,8 @@ impl Command {
             FindPrevious => "Previous match",
             GoToLine => "Go to a line",
             Save => "Save",
+            CopyPatch => "Copy the differences as a patch",
+            SavePatch => "Save the differences as a patch",
             Undo => "Undo",
             Redo => "Redo",
             SideBySide => "Side by side view",
@@ -194,7 +200,7 @@ impl Command {
         match self {
             Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme | About => "Window",
             NewTab | CloseTab | ReopenTab | NextTab | PreviousTab | RestoreTabs => "Tabs",
-            SwapSides | ChangeLeft | ChangeRight | History => "Comparison",
+            SwapSides | ChangeLeft | ChangeRight | History | CopyPatch | SavePatch => "Comparison",
             FilesPanel | NextFile | PreviousFile | ShowFolders | Refresh | FilterFiles
             | ExpandFolders | CollapseFolders => "Folders",
             NextChange | PreviousChange | Find | FindNext | FindPrevious | GoToLine | Save
@@ -286,7 +292,9 @@ impl Command {
             | Undo | Redo | ShowWhitespace | WrapLines | ScrollTogether | TabWidth2 | TabWidth4
             | TabWidth8 => c.file && c.text,
             SideBySide | Unified | CollapseUnchanged | CompareWhitespace | TrimWhitespace
-            | IgnoreWhitespace | IgnoreLineEndings | IgnoreCase => c.file && c.text && !c.merge,
+            | IgnoreWhitespace | IgnoreLineEndings | IgnoreCase | CopyPatch | SavePatch => {
+                c.file && c.text && !c.merge
+            }
             ApplyNonConflicting => c.merge,
         }
     }

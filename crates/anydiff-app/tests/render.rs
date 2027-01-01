@@ -44,6 +44,7 @@ fn main() {
 
 fn input(label: &str, text: &str) -> FileInput {
     FileInput {
+        link: false,
         label: label.to_string(),
         path: label.split('@').next().unwrap().into(),
         revision: label.split_once('@').map(|(_, rev)| rev.to_string()),
@@ -272,6 +273,7 @@ fn edit_save_undo_and_find() {
     let path = repo.path().join("main.rs");
     let left = Source::open(&Locator::at_rev(&path, "HEAD")).unwrap();
     let input = |source: &Source, disk: bool| FileInput {
+        link: false,
         label: source.locator().to_string(),
         path: path.clone(),
         revision: (!disk).then(|| "HEAD".to_string()),
@@ -592,6 +594,7 @@ fn both_sides_editable() {
     let disk = |rel: &str| {
         let path = repo.path().join(rel);
         FileInput {
+            link: false,
             label: rel.to_string(),
             path: rel.into(),
             revision: None,
@@ -680,6 +683,7 @@ fn steep_bands() {
     let disk = |rel: &str| {
         let path = repo.path().join(rel);
         FileInput {
+            link: false,
             label: rel.to_string(),
             path: rel.into(),
             revision: None,
@@ -1240,7 +1244,9 @@ fn find_in_the_unified_view() {
     let right = text.replace("line 3\n", "here now\n");
     let app = App::from_loaded(Loaded::Files(input("a.txt", &left), input("b.txt", &right)));
     let mut harness = start_harness(app, [900.0, 400.0]);
-    harness.state_mut().set_view_mode(ViewMode::Unified);
+    harness
+        .state_mut()
+        .set_view_mode(anydiff_app::ViewMode::Unified);
     harness.run();
     let selected = |harness: &mut Harness<'_, App>| {
         let view = harness.state_mut().file_view().unwrap();
@@ -1964,6 +1970,7 @@ fn png_bytes(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Ve
 
 fn binary_input(label: &str, bytes: Vec<u8>) -> FileInput {
     FileInput {
+        link: false,
         label: label.to_string(),
         path: label.into(),
         revision: None,
@@ -2529,9 +2536,193 @@ fn the_lines_of_a_change_are_copied_from_its_menu() {
         copied_by(&mut harness, &copy_right).as_deref(),
         Some("new one\n")
     );
-    // Outside a change, the menu has only Copy, off without a selection.
+    // Outside a change, the menu has no lines to copy.
     right_click(&mut harness, egui::pos2(200.0, 122.0));
     assert!(harness.query_by_label(&copy_left).is_none());
+}
+
+#[test]
+fn the_differences_are_copied_as_a_patch_for_git() {
+    use egui_phosphor::regular as icon;
+    let copy = format!("{}  Copy as patch", icon::COPY);
+    let repo = anydiff_testutil::TestRepo::new();
+    let old = "1\n2\n3\n4\n5\n6\n7\n8\n";
+    let new = old.replace('5', "five");
+    repo.write("dir/a b.txt", old);
+    repo.commit("first");
+    repo.write("dir/a b.txt", &new).write("new.txt", "new\n");
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    let file = path("dir/a b.txt");
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    open_from_start(&mut harness, &format!("{file}@HEAD"), &file);
+    right_click(&mut harness, egui::pos2(200.0, 150.0));
+    save(&mut harness, "patch_menu");
+    let patch = copied_by(&mut harness, &copy).unwrap();
+    assert!(
+        patch.starts_with("--- a/dir/a b.txt\t\n+++ b/dir/a b.txt\t\n@@ -2,7 +2,7 @@\n"),
+        "{patch}"
+    );
+    // The unified view has the same menu.
+    harness
+        .state_mut()
+        .set_view_mode(anydiff_app::ViewMode::Unified);
+    harness.run();
+    right_click(&mut harness, egui::pos2(300.0, 150.0));
+    assert_eq!(copied_by(&mut harness, &copy).as_ref(), Some(&patch));
+    let apply = |patch: &str| {
+        repo.write("p.patch", patch);
+        repo.git(&["apply", "p.patch"]);
+    };
+    repo.write("dir/a b.txt", old);
+    apply(&patch);
+    assert_eq!(repo.read("dir/a b.txt"), new);
+
+    // A file that only one side has is added or deleted.
+    let null = if cfg!(windows) { "nul" } else { "/dev/null" };
+    for (left, right, exists) in [
+        (path("new.txt"), null, false),
+        (null.into(), &path("new.txt"), true),
+    ] {
+        repo.write("new.txt", "new\n");
+        let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+        open_from_start(&mut harness, &left, right);
+        let patch = harness.state_mut().file_view().unwrap().patch().unwrap();
+        if exists {
+            std::fs::remove_file(repo.path().join("new.txt")).unwrap();
+        }
+        apply(&patch);
+        assert_eq!(repo.path().join("new.txt").exists(), exists, "{patch}");
+    }
+}
+
+#[test]
+fn a_patch_changes_the_left_file() {
+    let repo = anydiff_testutil::TestRepo::new();
+    let outside = anydiff_testutil::TestRepo::new();
+    std::fs::remove_dir_all(outside.path().join(".git")).unwrap();
+    let block = "a\nb\nc\nd\ne\nf\n";
+    let left = format!("top\n{block}mid\n{block}end\n").into_bytes();
+    let right = format!("top\n{}mid\n{block}end\n", block.replace("c\n", "c\nX\n")).into_bytes();
+    let bom = |text: &str| [&b"\xef\xbb\xbf"[..], text.as_bytes()].concat();
+    let ansi = |text: &str| text.chars().map(|c| c as u8).collect::<Vec<u8>>();
+    let (inside, other) = (repo.path(), outside.path());
+    let cases = [
+        // Two files of a repository, where the patch would also apply to the right one
+        (inside.join("a.txt"), inside.join("b.txt"), &left, &right),
+        // A file and a copy of it outside the repository
+        (inside.join("d/f.txt"), other.join("f.txt"), &left, &right),
+        (
+            inside.join("bom.txt"),
+            inside.join("bom2.txt"),
+            &bom("one\ntwo\n"),
+            &bom("one\nTWO\n"),
+        ),
+        // Lines added and removed at the top, next to the BOM
+        (
+            inside.join("bom3.txt"),
+            inside.join("bom4.txt"),
+            &bom("1\n2\n3\n"),
+            &bom("x\n1\n2\n3\n"),
+        ),
+        (
+            inside.join("bom5.txt"),
+            inside.join("bom6.txt"),
+            &bom("1\n2\n3\n"),
+            &bom("2\n3\n"),
+        ),
+        (
+            inside.join("ascii.txt"),
+            inside.join("ascii2.txt"),
+            &ansi("one\n"),
+            &ansi("one\nperch\u{e9} no\n"),
+        ),
+        (
+            inside.join("ansi \u{e8}.txt"),
+            inside.join("ansi2.txt"),
+            &ansi("citt\u{e0}\nperch\u{e9}\n"),
+            &ansi("citt\u{e0}\nperch\u{e9} no\ncos\u{ec}\n"),
+        ),
+    ];
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    let mut open = |left: &std::path::Path, right: &std::path::Path| {
+        let open = anydiff_app::Open {
+            sides: vec![
+                anydiff_core::Locator::disk(left),
+                anydiff_core::Locator::disk(right),
+            ],
+            ..Default::default()
+        };
+        let ctx = harness.ctx.clone();
+        harness.state_mut().open_tab(open, &ctx);
+        wait_until_loaded(&mut harness);
+        let view = harness.state_mut().file_view().unwrap();
+        let patch = view.patch().unwrap();
+        let bytes = view.patch_bytes(&patch);
+        (patch, bytes)
+    };
+    for (left_path, right_path, left, right) in cases {
+        for (path, bytes) in [(&left_path, left), (&right_path, right)] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let (patch, (bytes, missing)) = open(&left_path, &right_path);
+        assert_eq!(missing, None);
+        std::fs::write(inside.join("p.patch"), bytes).unwrap();
+        repo.git(&["apply", "p.patch"]);
+        assert_eq!(&std::fs::read(&left_path).unwrap(), right, "{patch}");
+        assert_eq!(&std::fs::read(&right_path).unwrap(), right, "{patch}");
+    }
+
+    // A left file in no repository, such as that of git difftool, gives the name to the right one.
+    std::fs::write(other.join("temporary"), &left).unwrap();
+    std::fs::write(inside.join("d/f.txt"), &right).unwrap();
+    let (patch, _) = open(&other.join("temporary"), &inside.join("d/f.txt"));
+    assert!(
+        patch.starts_with("--- a/d/f.txt\n+++ b/d/f.txt\n"),
+        "{patch}"
+    );
+}
+
+#[test]
+fn a_patch_of_a_link_and_of_a_new_file_of_a_folder() {
+    let repo = anydiff_testutil::TestRepo::new();
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    let patch_of = |left: &str, right: &str| {
+        let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+        open_from_start(&mut harness, left, right);
+        harness.state_mut().file_view().unwrap().patch().unwrap()
+    };
+    // Git makes the links in its index alone, as only some users of Windows can make them.
+    for target in ["old.txt", "new.txt"] {
+        repo.write("target", target);
+        let id = repo.git(&["hash-object", "-w", "target"]);
+        let entry = format!("120000,{id},link");
+        repo.git(&["update-index", "--add", "--cacheinfo", &entry]);
+        repo.git(&["commit", "-q", "-m", target]);
+    }
+    let link = path("link");
+    let patch = patch_of(&format!("{link}@HEAD~1"), &format!("{link}@HEAD"));
+    repo.git(&["reset", "-q", "HEAD~1"]);
+    repo.write("p.patch", &patch);
+    repo.git(&["apply", "--cached", "p.patch"]);
+    let entry = repo.git(&["ls-files", "-s", "link"]);
+    assert!(entry.starts_with("120000"), "{entry}");
+    assert_eq!(repo.git(&["cat-file", "-p", ":link"]), "new.txt");
+
+    // The patch makes a file of the right folder in its place in the left one.
+    repo.write("old/same.txt", "1\n")
+        .write("new/same.txt", "1\n")
+        .write("new/sub/add.txt", "new\n");
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    open_from_start(&mut harness, &path("old"), &path("new"));
+    for key in [egui::Key::ArrowDown, egui::Key::ArrowDown, egui::Key::Enter] {
+        harness.key_press(key);
+        harness.run();
+    }
+    let patch = harness.state_mut().file_view().unwrap().patch().unwrap();
+    repo.write("p.patch", &patch);
+    repo.git(&["apply", "p.patch"]);
+    assert_eq!(repo.read("old/sub/add.txt"), "new\n");
 }
 
 /// Types in the field that has the keyboard.

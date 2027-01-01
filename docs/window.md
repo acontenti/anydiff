@@ -87,6 +87,7 @@ The menu bar has the commands of the window with their keys. These are different
 - Arrows, Home, End, Page Up and Page Down move the cursor. Ctrl moves by word or to the start and end of the file, and Shift selects.
 - Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z redoes, and Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+A work as usual. Double-click selects a word, triple-click a line.
 - A right click on the text opens a menu that copies the selection, or the lines of the change under the click on each side: left, right, and in a merge the result.
+- The same menu copies the differences as a patch, or saves them to a file. Both are in the command palette too. The patch is the unified diff of `--print`, with the comparison options of the view and the edits that are not saved. It is for the left file: its name is the path of that file in the repository, or of the right one if the left is in none, so `git apply` at the top of the repository makes the change. A saved patch has the encoding of the file.
 - Enter inserts the line break that the file uses most.
 - Tab indents with a tab or with spaces, as most lines of the file do. Without indented lines it uses spaces, up to the next tab stop. With more than one line selected it indents all of them, and Shift+Tab takes one step of indentation back.
 - On Windows, Alt and a number typed on the numeric keypad insert the character with that code, such as Alt+96 for a backtick.

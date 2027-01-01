@@ -429,7 +429,7 @@ fn open_disk(locator: &Locator) -> Result<Source> {
 
 /// True for `/dev/null`, and for `nul` on Windows.
 /// Git passes it for the missing side of an added or deleted file.
-fn is_null_device(path: &Path) -> bool {
+pub fn is_null_device(path: &Path) -> bool {
     let text = path.to_string_lossy();
     text == "/dev/null"
         || (cfg!(windows)
@@ -670,6 +670,22 @@ fn discover_in_git(path: &Path) -> Result<Vec<(gix::Repository, Vec<String>)>> {
         Err(_) => {}
     }
     Ok(found)
+}
+
+/// A path relative to the working tree of its repository, with `/` between folders. None outside
+/// a repository. The path does not need to exist. With `link` a symbolic link is itself, and not
+/// the file that it points to.
+pub fn repository_path(path: &Path, link: bool) -> Option<String> {
+    if link && path.is_symlink() {
+        let path = std::path::absolute(path).ok()?;
+        let (_, folder) = discover(path.parent()?).ok()?;
+        let name = path.file_name()?.to_str()?;
+        return Some(match folder.as_str() {
+            "" => name.to_string(),
+            folder => format!("{folder}/{name}"),
+        });
+    }
+    discover(path).ok().map(|(_, rel)| rel)
 }
 
 /// Finds the repository that contains `path` and the path relative to its working tree.

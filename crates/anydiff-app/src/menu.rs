@@ -95,6 +95,8 @@ fn menus() -> [(&'static str, Vec<Item>); 7] {
                 ),
                 Line,
                 Ours("Save", "s", CMD, Press(C::Save, Key::S, CMD)),
+                run("Copy as Patch", C::CopyPatch),
+                run("Save as Patch…", C::SavePatch),
                 Line,
                 Ours("Close Tab", "w", CMD, Press(C::CloseTab, Key::W, CMD)),
             ],

@@ -1,7 +1,9 @@
 use std::ops::Range;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
+use anydiff_core::content::{encode, missing_character};
 use anydiff_core::diff::diff;
 use anydiff_core::{ChunkKind, DiffOptions, Merge, MergeChunk, TextDiff, TextFormat, Whitespace};
 use egui::epaint::text::cursor::CCursor;
@@ -382,6 +384,11 @@ fn end_last_line(editor: &Editor, at: u32, text: &mut String, line_break: &str) 
     {
         text.insert_str(0, line_break);
     }
+}
+
+/// Git takes UTF-16 files as binary.
+fn is_utf16(format: &TextFormat) -> bool {
+    format.encoding.output_encoding() != format.encoding
 }
 
 /// `1 change`, `2 changes`.
@@ -832,6 +839,8 @@ impl FileView {
             Save => {
                 self.save_all();
             }
+            CopyPatch => self.copy_patch(ctx),
+            SavePatch => self.save_patch(),
             Undo | Redo => {
                 // A merge edits its result.
                 let pane = if self.merge.is_some() { 1 } else { self.active };
@@ -875,6 +884,222 @@ impl FileView {
         }
         if display != self.display {
             self.set_display(display);
+        }
+    }
+
+    /// The differences as a patch, with the comparison options of the view. None if there are
+    /// none. Both names are the path of the left file in its repository, so that `git apply` in
+    /// the folder of the repository changes that file.
+    pub fn patch(&self) -> Option<String> {
+        if self.merge.is_some() || !self.is_text() || self.is_link_and_file() {
+            return None;
+        }
+        let texts = [0, 1].map(|side| self.panes[side].editor.text());
+        let mut result = diff(texts[0], texts[1], &self.options);
+        if result.is_empty() {
+            return None;
+        }
+        let missing = [0, 1].map(|side| self.has_no_file(side));
+        // The BOM of the file is in its first line for Git.
+        let format = self.patch_format();
+        let bom = format.bom && format.encoding == encoding_rs::UTF_8;
+        let [left, right] = [0, 1].map(|side| match bom && !missing[side] {
+            true => format!("\u{feff}{}", texts[side]),
+            false => texts[side].to_string(),
+        });
+        // With lines added or removed at the top, the BOM moves to another line.
+        let moved = result.hunks.iter().chain(&result.ignored).any(|hunk| {
+            hunk.left.start == 0
+                && hunk.right.start == 0
+                && hunk.left.is_empty() != hunk.right.is_empty()
+        });
+        if bom && moved {
+            result = diff(&left, &right, &self.options);
+        }
+        let name = self.patch_name();
+        // As Git does, a tab after a name with spaces marks its end.
+        let end = if name.contains(' ') { "\t" } else { "" };
+        let [left_name, right_name] = [0, 1].map(|side| match missing[side] {
+            true => "/dev/null".to_string(),
+            false => format!("{}/{name}{end}", ["a", "b"][side]),
+        });
+        let patch =
+            anydiff_core::unified::unified(&left, &right, &result, 3, &left_name, &right_name);
+        if !self.panes.iter().any(|pane| pane.link) {
+            return Some(patch);
+        }
+        // Without its mode Git writes a link as a file. Git does not check the ids here.
+        let mode = match missing {
+            [true, _] => "new file mode 120000\nindex 0..1",
+            [_, true] => "deleted file mode 120000\nindex 1..0",
+            _ => "index 1..2 120000",
+        };
+        Some(format!("diff --git a/{name} b/{name}\n{mode}\n{patch}"))
+    }
+
+    /// True if one side is a link and the other one a file.
+    fn is_link_and_file(&self) -> bool {
+        let links = [0, 1].map(|side| self.panes[side].link);
+        links.contains(&true) && (0..2).any(|side| !links[side] && !self.has_no_file(side))
+    }
+
+    fn has_no_file(&self, side: usize) -> bool {
+        let pane = &self.panes[side];
+        pane.is_missing() || anydiff_core::source::is_null_device(&pane.path)
+    }
+
+    /// The format of the file that a patch changes, creates or deletes.
+    fn patch_format(&self) -> TextFormat {
+        let [left, right] = [0, 1].map(|side| &self.panes[side]);
+        if self.has_no_file(0) {
+            return right.format;
+        }
+        // A text of ASCII is the same in the encoding of the right side.
+        if left.editor.text().is_ascii() && !left.format.bom && !is_utf16(&right.format) {
+            return TextFormat {
+                bom: false,
+                ..right.format
+            };
+        }
+        left.format
+    }
+
+    /// The name of the file in the header of a patch: a path in a repository if a side has one,
+    /// and a file name otherwise. Git takes the right one of two different names, and the patch
+    /// is for the left file. A side without a file has the path where the file belongs.
+    fn patch_name(&self) -> String {
+        // The null device and pasted text have no path of their own.
+        let sides: Vec<&Pane> = self
+            .panes
+            .iter()
+            .filter(|pane| !anydiff_core::source::is_null_device(&pane.path))
+            .filter(|pane| pane.label != crate::app::PASTED)
+            .collect();
+        let in_repository =
+            |pane: &&Pane| anydiff_core::source::repository_path(&pane.path, pane.link);
+        let file_name = |pane: &&Pane| {
+            let name = pane.path.file_name()?;
+            Some(name.to_string_lossy().into_owned())
+        };
+        sides
+            .iter()
+            .find_map(in_repository)
+            .or_else(|| sides.iter().find_map(file_name))
+            .unwrap_or_else(|| "text".to_string())
+    }
+
+    /// The bytes of a patch. The lines have the encoding of the file that it changes, and the
+    /// names are UTF-8. Git cannot apply a patch to UTF-16, so that one is UTF-8. Gives the
+    /// character that the encoding does not have, if there is one. The patch is UTF-8 then.
+    pub fn patch_bytes(&self, patch: &str) -> (Vec<u8>, Option<char>) {
+        let format = TextFormat {
+            bom: false,
+            ..self.patch_format()
+        };
+        if is_utf16(&format) {
+            return (patch.as_bytes().to_vec(), None);
+        }
+        let header = patch.find("\n@@ ").map_or(0, |i| i + 1);
+        let (header, lines) = patch.split_at(header);
+        match missing_character(lines, &format) {
+            Some(c) => (patch.as_bytes().to_vec(), Some(c)),
+            None => ([header.as_bytes(), &encode(lines, &format)].concat(), None),
+        }
+    }
+
+    fn copy_patch(&mut self, ctx: &egui::Context) {
+        let Some(patch) = self.patch_or_message() else {
+            return;
+        };
+        let mut notes = self.patch_notes();
+        let format = self.patch_format();
+        if !is_utf16(&format) && format.encoding != encoding_rs::UTF_8 && !patch.is_ascii() {
+            notes.push_str(&format!(
+                ". The file is {}: save the patch to a file to apply it",
+                format.encoding.name()
+            ));
+        }
+        ctx.copy_text(patch);
+        self.message = Some(format!("Copied as a patch{notes}"));
+    }
+
+    /// Asks for a file and writes the patch to it.
+    fn save_patch(&mut self) {
+        let Some(patch) = self.patch_or_message() else {
+            return;
+        };
+        let name = self.patch_name();
+        let name = name.rsplit('/').next().unwrap_or(&name);
+        let mut dialog = rfd::FileDialog::new()
+            .set_file_name(format!("{name}.patch"))
+            .add_filter("Patch", &["patch", "diff"]);
+        let mut folders = self
+            .panes
+            .iter()
+            .filter(|pane| pane.label != crate::app::PASTED)
+            .filter_map(|pane| std::path::absolute(&pane.path).ok());
+        if let Some(folder) = folders.find_map(|path| {
+            let mut folders = path.ancestors().skip(1);
+            folders
+                .find(|folder| folder.is_dir())
+                .map(Path::to_path_buf)
+        }) {
+            dialog = dialog.set_directory(folder);
+        }
+        let Some(file) = dialog.save_file() else {
+            return;
+        };
+        let mut notes = self.patch_notes();
+        let (bytes, missing) = self.patch_bytes(&patch);
+        if let Some(c) = missing {
+            notes.push_str(&format!(
+                ". It is UTF-8, as {} does not have the character {c}",
+                self.patch_format().encoding.name()
+            ));
+        }
+        self.message = Some(match std::fs::write(&file, bytes) {
+            Ok(()) => format!("Patch saved to {}{notes}", file.display()),
+            Err(error) => format!("Cannot save the patch: {error}"),
+        });
+    }
+
+    /// Why a patch of these files cannot be applied exactly.
+    fn patch_notes(&self) -> String {
+        let mut notes = String::new();
+        if !self.panes.iter().all(|pane| pane.lossless) {
+            notes.push_str(". Bytes that are not valid text are U+FFFD in it");
+        }
+        if is_utf16(&self.patch_format()) {
+            notes.push_str(". Git cannot apply it to a UTF-16 file");
+        }
+        notes
+    }
+
+    fn patch_or_message(&mut self) -> Option<String> {
+        if self.is_link_and_file() {
+            self.message = Some("There is no patch between a link and a file".to_string());
+            return None;
+        }
+        let patch = self.patch();
+        if patch.is_none() {
+            self.message = Some("There are no differences".to_string());
+        }
+        patch
+    }
+
+    /// The items of a menu that copy and save the patch.
+    fn patch_items(&mut self, ui: &mut Ui) {
+        use egui_phosphor::regular as icon;
+        let on = self.change_count() > 0;
+        let copy = egui::Button::new(format!("{}  Copy as patch", icon::COPY));
+        if ui.add_enabled(on, copy).clicked() {
+            self.copy_patch(ui.ctx());
+            ui.close();
+        }
+        let save = egui::Button::new(format!("{}  Save as patch…", icon::FLOPPY_DISK));
+        if ui.add_enabled(on, save).clicked() {
+            self.save_patch();
+            ui.close();
         }
     }
 
@@ -3098,6 +3323,10 @@ impl FileView {
                     }
                 }
             }
+            if self.merge.is_none() {
+                ui.separator();
+                self.patch_items(ui);
+            }
         });
         if let Some(text) = copied {
             ui.ctx().copy_text(text);
@@ -4152,6 +4381,7 @@ impl FileView {
         let palette = Palette::new(ui.visuals().dark_mode);
         let dark = ui.visuals().dark_mode;
         let (full, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        response.context_menu(|ui| self.patch_items(ui));
         // The overview of the changes is at the right, the horizontal scroll bar at the bottom.
         let overview = Rect::from_min_max(
             pos2(full.right() - OVERVIEW_WIDTH, full.top()),
@@ -4773,6 +5003,7 @@ mod tests {
 
     fn input(text: &str, disk: bool) -> FileInput {
         FileInput {
+            link: false,
             label: "x".to_string(),
             path: "x.txt".into(),
             revision: None,
