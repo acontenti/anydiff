@@ -599,7 +599,11 @@ fn show(cli: &Cli, open: Open) -> Result<()> {
 /// Starts this command again as the window process, which outlives this one and its terminal.
 fn open_window() -> Result<()> {
     use std::process::{Command, Stdio};
-    let mut command = Command::new(std::env::current_exe()?);
+    let program = std::env::current_exe()?;
+    // macOS finds the bundle of a program by its path, and a link to it is outside the bundle.
+    #[cfg(target_os = "macos")]
+    let program = program.canonicalize()?;
+    let mut command = Command::new(program);
     command
         .args(std::env::args_os().skip(1))
         .arg("--window-process")
@@ -646,7 +650,13 @@ fn started_from_desktop() -> bool {
     processes == 0 && (output.is_null() || output as isize == INVALID_HANDLE_VALUE)
 }
 
-#[cfg(not(windows))]
+/// True if macOS started this process from the Finder or the Dock. Its parent is launchd then.
+#[cfg(target_os = "macos")]
+fn started_from_desktop() -> bool {
+    std::os::unix::process::parent_id() == 1
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn started_from_desktop() -> bool {
     false
 }

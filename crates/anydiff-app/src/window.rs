@@ -13,10 +13,22 @@ pub const SYSTEM_BUTTONS: bool = cfg!(target_os = "macos");
 /// Width of the edges that resize the window.
 const RESIZE_EDGE: f32 = 5.0;
 
+/// The icon of the window. On macOS it is that of the Dock, for a program outside a bundle.
 pub fn icon() -> Option<Arc<egui::IconData>> {
-    eframe::icon_data::from_png_bytes(LOGO_PNG)
-        .ok()
-        .map(Arc::new)
+    #[cfg(target_os = "macos")]
+    let png: &[u8] = {
+        if objc2_foundation::NSBundle::mainBundle()
+            .bundleIdentifier()
+            .is_some()
+        {
+            // An empty icon leaves that of the bundle.
+            return Some(Arc::default());
+        }
+        include_bytes!("../../../assets/macos/anydiff.png")
+    };
+    #[cfg(not(target_os = "macos"))]
+    let png = LOGO_PNG;
+    eframe::icon_data::from_png_bytes(png).ok().map(Arc::new)
 }
 
 /// The logo as a texture, loaded once.

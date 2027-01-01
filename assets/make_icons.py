@@ -1,4 +1,5 @@
-"""Writes anydiff.svg, anydiff.png and anydiff.ico in this folder.
+"""Writes anydiff.svg, anydiff.png and anydiff.ico in this folder, and macos/anydiff.icns and
+macos/anydiff.png.
 
 Usage: python make_icons.py
 
@@ -14,6 +15,7 @@ from PIL import Image
 
 HERE = pathlib.Path(__file__).parent
 ICO_SIZES = [16, 20, 24, 32, 40, 48, 64, 256]
+ICNS_SIZES = [16, 32, 64, 128, 256, 512, 1024]
 
 # Colors of Palette in crates/anydiff-app/src/colors.rs
 COLORS = {
@@ -69,6 +71,14 @@ def render(n: int) -> Image.Image:
     return Image.open(io.BytesIO(result.stdout)).convert("RGBA")
 
 
+def render_macos(n: int) -> Image.Image:
+    """The icon on the grid of Apple: a square of 824 pixels in the middle of 1024."""
+    inner = 2 * round(n * 412 / 1024)
+    image = Image.new("RGBA", (n, n))
+    image.paste(render(inner), ((n - inner) // 2, (n - inner) // 2))
+    return image
+
+
 def main() -> None:
     (HERE / "anydiff.svg").write_text(svg(256), encoding="utf-8", newline="\n")
     images = [render(n) for n in ICO_SIZES]
@@ -78,6 +88,9 @@ def main() -> None:
         sizes=[(n, n) for n in ICO_SIZES],
         append_images=images[:-1],
     )
+    images = [render_macos(n) for n in ICNS_SIZES]
+    images[-1].save(HERE / "macos/anydiff.icns", append_images=images[:-1])
+    images[ICNS_SIZES.index(256)].save(HERE / "macos/anydiff.png", optimize=True)
 
 
 if __name__ == "__main__":

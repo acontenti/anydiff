@@ -89,9 +89,10 @@ jobs:
               (cd dist && 7z a -tzip "$stage.zip" "$stage" > /dev/null)
               archive="$stage.zip" ;;
             macos-*)
-              lipo -create -output "dist/$stage/anydiff" \
+              lipo -create -output target/anydiff \
                 "target/$1/release/anydiff" "target/$2/release/anydiff"
-              lipo -info "dist/$stage/anydiff"
+              lipo -info target/anydiff
+              bash assets/macos/make_app.sh target/anydiff "dist/$stage"
               tar -C dist -czf "dist/$stage.tar.gz" "$stage"
               archive="$stage.tar.gz" ;;
             *)
@@ -99,7 +100,9 @@ jobs:
               tar -C dist -czf "dist/$stage.tar.gz" "$stage"
               archive="$stage.tar.gz" ;;
           esac
-          "dist/$stage/anydiff" --help > /dev/null || [[ "${{ matrix.name }}" == windows-arm64 ]]
+          program="dist/$stage/anydiff"
+          [[ "${{ matrix.name }}" == macos-* ]] && program="dist/$stage/anydiff.app/Contents/MacOS/anydiff"
+          "$program" --help > /dev/null || [[ "${{ matrix.name }}" == windows-arm64 ]]
           ls -l "dist/$stage" "dist/$archive"
           echo "ARCHIVE=dist/$archive" >> "$GITHUB_ENV"
 

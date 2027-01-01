@@ -23,6 +23,8 @@ The images in `docs/images` come from a window test. It is ignored in normal run
 cargo test -p anydiff-app --test render -- --ignored readme_images
 ```
 
+`assets/make_icons.py` writes the icons. On macOS, `bash assets/macos/make_app.sh target/release/anydiff target` makes `target/anydiff.app`.
+
 ## Licenses of the dependencies
 
 `assets/third-party-licenses.txt` has the licenses of the crates in the executable. The About window of the app shows it, and each release archive has it as `THIRD-PARTY-LICENSES.txt`. CI checks that it matches `Cargo.lock`. After a change of dependencies, write it again with [cargo-about](https://github.com/EmbarkStudios/cargo-about):

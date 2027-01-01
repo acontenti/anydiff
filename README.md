@@ -21,7 +21,7 @@ A desktop tool to compare and merge files and folders. Each side is a path on di
 
 ## Install
 
-Download the archive for your system from the [releases](https://github.com/acontenti/anydiff/releases) and put the `anydiff` executable in a folder on the `PATH`.
+Download the archive for your system from the [releases](https://github.com/acontenti/anydiff/releases) and put the `anydiff` executable in a folder on the `PATH`. On macOS, move `anydiff.app` to the Applications folder.
 
 | Archive | Platform |
 | --- | --- |
@@ -34,7 +34,8 @@ Download the archive for your system from the [releases](https://github.com/acon
 Each release also has a `SHA256SUMS` file.
 
 - On Linux the window needs `libxkbcommon-x11` for X11, or `libwayland-client` for Wayland, and OpenGL. Desktop installations have them. On Debian and Ubuntu the packages are `libxkbcommon-x11-0` and `libgl1`.
-- On macOS the executable is not signed. If it was downloaded with a browser, run `xattr -d com.apple.quarantine anydiff` once, or macOS refuses to start it.
+- On macOS the app is not signed by a developer that Apple knows, so macOS does not open it the first time. Then click Open Anyway in System Settings, under Privacy & Security, as [Apple describes](https://support.apple.com/en-us/102445).
+- To use the `anydiff` command in a macOS terminal, run `sudo ln -s /Applications/anydiff.app/Contents/MacOS/anydiff /usr/local/bin/anydiff`.
 
 To build it from source, install Rust 1.95 or later and run:
 
