@@ -1,9 +1,10 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anydiff_core::{Comparison, Pair, Status};
 use egui::{Align2, Color32, Key, Sense, Ui, pos2, vec2};
 
 use crate::commands::Command;
+use crate::line_counts::LineCounts;
 use crate::tools::{Tool, Tools};
 
 /// A node of the folder tree.
@@ -190,6 +191,8 @@ pub struct FolderView {
     tree_view: (f32, f32),
     /// The pair whose file is open over the view, for the next and previous file.
     opened: Option<usize>,
+    /// The added and removed lines of each pair, as far as they are counted.
+    line_counts: HashMap<usize, LineCounts>,
 }
 
 impl FolderView {
@@ -230,6 +233,7 @@ impl FolderView {
             panel_view: (0.0, 0.0),
             tree_view: (0.0, 0.0),
             opened: None,
+            line_counts: HashMap::new(),
         };
         view.rebuild_rows();
         view
@@ -266,12 +270,74 @@ impl FolderView {
         self.name_text = old.name_text.clone();
         self.name_filter = old.name_filter.clone();
         self.collapsed = old.collapsed.clone();
+        // The old counts stay until the lines are counted again.
+        let places = old.places();
+        self.line_counts = self
+            .comparison
+            .pairs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, pair)| {
+                let old_index = places.get(&pair_paths(pair))?;
+                Some((index, *old.line_counts.get(old_index)?))
+            })
+            .collect();
         self.rebuild_rows();
         let selected = old
             .selected
             .and_then(|s| old.rows.get(s))
             .map(|row| old.row_place(row));
         self.selected = selected.and_then(|place| self.find_row(&place));
+    }
+
+    /// The index of each pair by its paths.
+    fn places(&self) -> HashMap<[Option<&str>; 2], usize> {
+        let pairs = self.comparison.pairs.iter().enumerate();
+        pairs
+            .map(|(index, pair)| (pair_paths(pair), index))
+            .collect()
+    }
+
+    /// Sets the added and removed lines of a pair. None for a file without lines.
+    pub fn set_line_counts(&mut self, index: usize, counts: Option<LineCounts>) {
+        match counts {
+            Some(counts) => self.line_counts.insert(index, counts),
+            None => self.line_counts.remove(&index),
+        };
+    }
+
+    /// The added and removed lines of a pair, if they are counted.
+    pub fn line_counts(&self, index: usize) -> Option<LineCounts> {
+        self.line_counts.get(&index).copied()
+    }
+
+    /// Draws the added and removed lines of a pair, as `+12 -3`, before `right`.
+    /// Returns where they start.
+    fn paint_line_counts(
+        &self,
+        ui: &Ui,
+        painter: &egui::Painter,
+        index: usize,
+        right: egui::Pos2,
+    ) -> f32 {
+        let Some(counts) = self.line_counts(index) else {
+            return right.x;
+        };
+        let colors = StatusColors::new(ui.visuals().dark_mode);
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let mut x = right.x;
+        for (sign, lines, color) in [
+            ("-", counts.removed, colors.deleted),
+            ("+", counts.added, colors.added),
+        ] {
+            if lines > 0 {
+                let text = format!("{sign}{lines}");
+                let at = pos2(x, right.y);
+                let drawn = painter.text(at, Align2::RIGHT_CENTER, text, font.clone(), color);
+                x = drawn.left() - 6.0;
+            }
+        }
+        x
     }
 
     /// The pairs that the filters show, in the order of the tree, also those under collapsed folders.
@@ -1031,6 +1097,8 @@ impl FolderView {
                         }
                     }
                 }
+                let end = pos2(right.right() - 8.0, right.center().y);
+                let counts = self.paint_line_counts(ui, &painter, *index, end);
                 if let Some(entry) = &pair.right {
                     let color = if pair.status == Status::OnlyRight {
                         colors.added
@@ -1038,7 +1106,7 @@ impl FolderView {
                         name_color
                     };
                     cell(
-                        right,
+                        right.with_max_x(counts),
                         *depth,
                         None,
                         icon::FILE_TEXT,
@@ -1430,8 +1498,11 @@ impl FolderView {
             }
         };
         let badge_width = if code.is_some() { 40.0 } else { 0.0 };
-        let text_clip =
-            egui::Rect::from_min_max(rect.min, pos2(rect.right() - badge_width, rect.bottom()));
+        let mut name_end = rect.right() - badge_width;
+        if let Row::Pair { index, .. } = row {
+            name_end = self.paint_line_counts(ui, &painter, *index, pos2(name_end - 4.0, y));
+        }
+        let text_clip = egui::Rect::from_min_max(rect.min, pos2(name_end, rect.bottom()));
         let clip = painter.with_clip_rect(text_clip);
         let mut x = rect.left() + 4.0 + 14.0 * depth as f32;
         if let Some(marker) = marker {
@@ -1507,6 +1578,10 @@ impl FolderView {
             _ => {}
         }
     }
+}
+
+fn pair_paths(pair: &Pair) -> [Option<&str>; 2] {
+    [&pair.left, &pair.right].map(|entry| entry.as_ref().map(|entry| entry.path.as_str()))
 }
 
 /// Moves a file or an equal folder out of the name `name`, if one is there. A folder can have the

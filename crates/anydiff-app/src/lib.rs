@@ -16,6 +16,7 @@ mod highlight;
 pub mod history_panel;
 pub mod instance;
 pub mod layout;
+pub mod line_counts;
 mod mac_keys;
 #[cfg(target_os = "macos")]
 mod menu;

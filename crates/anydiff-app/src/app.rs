@@ -19,6 +19,7 @@ use crate::file_view::{Collapse, Display, FileView, ViewMode};
 use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
 use crate::instance::Open;
+use crate::line_counts::LineCounter;
 use crate::pane::{FileInput, read_file};
 use crate::point_picker::{PickerAction, PointPicker};
 use crate::settings::Settings;
@@ -54,8 +55,34 @@ pub struct FolderInput {
 
 struct Folders {
     view: FolderView,
-    left: Source,
-    right: Source,
+    left: Arc<Source>,
+    right: Arc<Source>,
+    /// Counts the lines of the changed files. None until the folders are on the screen.
+    counter: Option<LineCounter>,
+}
+
+impl Folders {
+    fn new(view: FolderView, left: Source, right: Source) -> Folders {
+        Folders {
+            view,
+            left: Arc::new(left),
+            right: Arc::new(right),
+            counter: None,
+        }
+    }
+
+    /// Starts to count the lines, again if `options` changed, and shows the counts that are ready.
+    fn count_lines(&mut self, options: DiffOptions, ctx: &egui::Context) {
+        if let Some(counter) = self.counter.as_ref().filter(|c| c.options == options) {
+            for (index, counts) in counter.ready() {
+                self.view.set_line_counts(index, counts);
+            }
+            return;
+        }
+        let sides = [Arc::clone(&self.left), Arc::clone(&self.right)];
+        let pairs = &self.view.comparison.pairs;
+        self.counter = Some(LineCounter::start(sides, pairs, options, ctx));
+    }
 }
 
 /// A file of a folder comparison in a tab of its group.
@@ -752,7 +779,7 @@ impl Session {
                 }
                 view.rules = describe_rules(&request.compare.rules);
                 view.path_rules = request.compare.rules;
-                **folders = Folders { view, left, right };
+                **folders = Folders::new(view, left, right);
             }
             return;
         }
@@ -1117,6 +1144,7 @@ impl Session {
             }
             if let Some(folders) = folders {
                 folders.view.tools = tools;
+                folders.count_lines(self.options, &ctx);
             }
         }
         let mut open = None;
@@ -3321,19 +3349,15 @@ fn screen_for(
                 comparison,
             } = *input;
             Screen::Ready {
-                folders: Some(Box::new(Folders {
-                    view: {
-                        let mut view = FolderView::new(
-                            left.locator().to_string(),
-                            right.locator().to_string(),
-                            comparison,
-                        );
-                        view.writable = [on_disk(&left), on_disk(&right)];
-                        view.set_roots([left.disk_path(), right.disk_path()]);
-                        view
-                    },
-                    left,
-                    right,
+                folders: Some(Box::new({
+                    let mut view = FolderView::new(
+                        left.locator().to_string(),
+                        right.locator().to_string(),
+                        comparison,
+                    );
+                    view.writable = [on_disk(&left), on_disk(&right)];
+                    view.set_roots([left.disk_path(), right.disk_path()]);
+                    Folders::new(view, left, right)
                 })),
                 file: None,
             }

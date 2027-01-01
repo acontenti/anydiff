@@ -208,6 +208,35 @@ fn line_diff(left_lines: &[&str], right_lines: &[&str], options: &DiffOptions) -
     line_diff
 }
 
+/// The number of lines that are added and removed from `left` to `right`, as [`diff`] finds them.
+pub fn count_changes(left: &str, right: &str, options: &DiffOptions) -> (u32, u32) {
+    let (left_lines, right_lines) = (split_lines(left), split_lines(right));
+    line_hunks(&left_lines, &right_lines, options)
+        .into_iter()
+        .filter(|(left, right)| !is_ignored(&left_lines, left, &right_lines, right, options))
+        .fold((0, 0), |(added, removed), (left, right)| {
+            (added + right.len() as u32, removed + left.len() as u32)
+        })
+}
+
+/// True if every line of a changed block matches `DiffOptions::ignore_lines`.
+fn is_ignored(
+    left_lines: &[&str],
+    left: &Range<u32>,
+    right_lines: &[&str],
+    right: &Range<u32>,
+    options: &DiffOptions,
+) -> bool {
+    options.ignore_lines.is_some_and(|pattern| {
+        let all_match = |lines: &[&str], range: &Range<u32>| {
+            lines[range.start as usize..range.end as usize]
+                .iter()
+                .all(|line| pattern.matches(line))
+        };
+        all_match(left_lines, left) && all_match(right_lines, right)
+    })
+}
+
 /// Compares two texts line by line, then word by word inside each changed block.
 pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
     diff_aligned(left, right, options, &[])
@@ -258,17 +287,7 @@ pub fn diff_aligned(
                 right_spans,
             }
         })
-        .partition(|hunk| match &options.ignore_lines {
-            Some(pattern) => {
-                let all_match = |lines: &[&str], range: &Range<u32>| {
-                    lines[range.start as usize..range.end as usize]
-                        .iter()
-                        .all(|line| pattern.matches(line))
-                };
-                !(all_match(&left_lines, &hunk.left) && all_match(&right_lines, &hunk.right))
-            }
-            None => true,
-        });
+        .partition(|hunk| !is_ignored(&left_lines, &hunk.left, &right_lines, &hunk.right, options));
 
     let (left_eol, right_eol) = (line_ending(left), line_ending(right));
     let line_endings_differ =
@@ -507,6 +526,9 @@ mod tests {
         assert_eq!(result.hunks[0].left, 0..2);
         // Added and removed lines that match are left out too.
         assert!(diff("a\n", "a\n// Date: now\n", &options).is_empty());
+        let right = "// Date: 2 May\ncode\n// Version: 1\nEND\nmore\n";
+        assert_eq!(count_changes(left, right, &options), (1, 1));
+        assert_eq!(count_changes(left, right, &DiffOptions::default()), (2, 2));
     }
 
     #[test]

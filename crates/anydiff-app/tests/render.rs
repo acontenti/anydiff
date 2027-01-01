@@ -1838,6 +1838,36 @@ fn two_lines_aligned_by_hand() {
     assert!(aligned(&mut harness).is_empty());
 }
 
+/// Runs frames until every changed file of the folders has its line counts.
+fn wait_for_line_counts(harness: &mut Harness<'_, App>, files: usize) -> Vec<(u32, u32)> {
+    let start = Instant::now();
+    loop {
+        harness.run();
+        let view = harness.state_mut().folder_view().unwrap();
+        let counts: Vec<_> = (0..view.comparison.pairs.len())
+            .filter_map(|index| view.line_counts(index))
+            .map(|counts| (counts.added, counts.removed))
+            .collect();
+        if counts.len() == files {
+            return counts;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{counts:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn files_of_folders_have_line_counts() {
+    let (_repo, app) = folder_app();
+    let mut harness = start_harness(app, [900.0, 300.0]);
+    let mut counts = wait_for_line_counts(&mut harness, 3);
+    counts.sort_unstable();
+    assert_eq!(counts, [(0, 1), (1, 0), (4, 7)]);
+    save(&mut harness, "folder_line_counts");
+    open_main_rs(&mut harness);
+    save(&mut harness, "files_panel_line_counts");
+}
+
 #[test]
 fn folder_name_filter() {
     let (_repo, app) = folder_app();
