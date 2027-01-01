@@ -2963,7 +2963,9 @@ fn a_file_of_the_history_is_not_a_pair_of_the_folders() {
     );
     // The next file is the first one of the folders, not the one after main.rs.
     harness.key_press_modifiers(egui::Modifiers::ALT, egui::Key::ArrowDown);
-    harness.run();
+    harness.step();
+    // The panel reads the history of that file.
+    wait_for_history(&mut harness);
     assert!(shown_file(&mut harness).contains("new_name.rs"));
 }
 
