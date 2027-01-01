@@ -5,8 +5,11 @@ use gix::ObjectId;
 use gix::revision::walk::Sorting;
 use gix::traverse::commit::simple::CommitTimeOrder;
 
-use crate::history::{CommitInfo, commit_info, parents, shallow_commits};
-use crate::source::{discover, find_revision, git_err};
+use crate::compare::{CompareOptions, Pair, Status, compare_trees};
+use crate::history::{
+    CommitDetails, CommitInfo, commit_details, commit_info, parents, shallow_commits,
+};
+use crate::source::{discover, find_revision, git_err, tree_files};
 use crate::{Error, Result};
 
 /// A Git repository with a working tree, to list the branches, tags and commits a side can show.
@@ -58,6 +61,46 @@ impl Repository {
     pub fn head_branch(&self) -> Option<String> {
         let name = self.repo.to_thread_local().head_name().ok()??;
         Some(name.shorten().to_string())
+    }
+
+    /// The commit of `HEAD`. None before the first commit.
+    pub fn head(&self) -> Option<ObjectId> {
+        Some(self.repo.to_thread_local().head_id().ok()?.detach())
+    }
+
+    /// The whole message of a commit, and who committed it.
+    pub fn details(&self, id: ObjectId) -> Result<CommitDetails> {
+        let repo = self.repo.to_thread_local();
+        let commit = repo.find_commit(id).map_err(git_err)?;
+        Ok(commit_details(&commit))
+    }
+
+    /// The files that a commit changed against its first parent, in the whole repository.
+    pub fn changes(&self, id: ObjectId) -> Result<Vec<Pair>> {
+        let repo = self.repo.to_thread_local();
+        let tree = |id: ObjectId| -> Result<ObjectId> {
+            let commit = repo.find_commit(id).map_err(git_err)?;
+            Ok(commit.tree_id().map_err(git_err)?.detach())
+        };
+        let commit = repo.find_commit(id).map_err(git_err)?;
+        let Some(&parent) = parents(&shallow_commits(&repo)?, &commit).first() else {
+            let files = tree_files(&repo, tree(id)?, "")?;
+            return Ok(files
+                .into_iter()
+                .map(|entry| Pair {
+                    left: None,
+                    right: Some(entry),
+                    status: Status::OnlyRight,
+                    similarity: None,
+                    paired_by: None,
+                })
+                .collect());
+        };
+        let options = CompareOptions::default();
+        let mut pairs =
+            compare_trees(&self.repo, tree(parent)?, &self.repo, tree(id)?, &options)?.pairs;
+        pairs.retain(|pair| pair.status != Status::Equal);
+        Ok(pairs)
     }
 
     /// Local branches, remote branches and tags, in this order.

@@ -1,4 +1,4 @@
-use anydiff_core::{RefKind, Repository};
+use anydiff_core::{RefKind, Repository, Status};
 use anydiff_testutil::TestRepo;
 
 /// main with three commits, a tag on the second, a feature branch with one more commit,
@@ -87,4 +87,36 @@ fn a_detached_head_has_no_branch() {
     repo.checkout("v1");
     let (found, _) = Repository::discover(&repo.path()).unwrap();
     assert_eq!(found.head_branch(), None);
+}
+
+#[test]
+fn the_details_and_the_files_of_a_commit() {
+    let repo = repo();
+    repo.rename("a.txt", "c.txt");
+    repo.write("new.txt", "n\n");
+    let message = "Move a\n\nThe first paragraph\nhas two lines.\n\nFixes: 12\n";
+    let id = repo.commit(message);
+    let (found, _) = Repository::discover(&repo.path()).unwrap();
+    let id = found.resolve(&id).unwrap();
+    assert_eq!(found.head(), Some(id));
+    let details = found.details(id).unwrap();
+    assert_eq!(details.message, message.trim_end());
+    assert_eq!(details.committer_name, "anydiff test");
+    assert_eq!(details.committed, found.commit("HEAD").unwrap().date_time());
+    let files = |rev: &str| -> Vec<(Status, String)> {
+        let id = found.resolve(rev).unwrap();
+        let pairs = found.changes(id).unwrap();
+        pairs
+            .iter()
+            .map(|pair| (pair.status, pair.path().to_string()))
+            .collect()
+    };
+    assert_eq!(
+        files("HEAD"),
+        [
+            (Status::Moved, "c.txt".to_string()),
+            (Status::OnlyRight, "new.txt".to_string())
+        ]
+    );
+    assert_eq!(files("v1~1"), [(Status::OnlyRight, "a.txt".to_string())]);
 }

@@ -1,5 +1,5 @@
 use anydiff_core::history::history;
-use anydiff_core::{HistoryEntry, HistoryOptions, Locator, Source, Status};
+use anydiff_core::{CompareOptions, HistoryEntry, HistoryOptions, Locator, Source, Status};
 use anydiff_testutil::TestRepo;
 
 fn open(repo: &TestRepo, rel: &str, rev: Option<&str>) -> Source {
@@ -559,4 +559,39 @@ fn a_date_that_cannot_be_read_does_not_stop_the_history() {
     let odd = repo.git(&["hash-object", "-t", "commit", "-w", "--literally", "commit"]);
     let commit = repository.commit(odd.trim()).unwrap();
     assert_eq!((commit.time, commit.offset), (1_700_000_000, 3600));
+}
+
+#[test]
+fn changes_that_are_not_staged() {
+    let repo = TestRepo::new();
+    repo.write("src/a.txt", "1\n").write("src/b.txt", "1\n");
+    repo.commit("first");
+    let changes = |rel: &str| -> Vec<(Status, String)> {
+        let source = open(&repo, rel, None);
+        anydiff_core::history::unstaged_changes(&source, &CompareOptions::default())
+            .unwrap()
+            .iter()
+            .map(|pair| (pair.status, pair.path().to_string()))
+            .collect()
+    };
+    assert!(changes("src/a.txt").is_empty() && changes("src").is_empty());
+    // A staged change is not one of them.
+    repo.write("src/a.txt", "2\n");
+    repo.git(&["add", "src/a.txt"]);
+    assert!(changes("src/a.txt").is_empty() && changes("").is_empty());
+    repo.write("src/a.txt", "3\n").write("src/new.txt", "n\n");
+    let modified = || (Status::Modified, "src/a.txt".to_string());
+    let new = || (Status::OnlyRight, "src/new.txt".to_string());
+    assert_eq!(changes("src/a.txt"), [modified()]);
+    assert_eq!(changes("src/new.txt"), [new()]);
+    assert_eq!(changes("src"), [modified(), new()]);
+    // Line breaks alone are not a change, as in a comparison of folders.
+    repo.write("src/b.txt", "1\r\n");
+    assert!(changes("src/b.txt").is_empty());
+    // A folder that Git does not track
+    repo.write("other/x.txt", "x\n");
+    assert_eq!(
+        changes("other"),
+        [(Status::OnlyRight, "other/x.txt".to_string())]
+    );
 }

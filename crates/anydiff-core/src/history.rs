@@ -8,7 +8,10 @@ use gix::{ObjectId, ThreadSafeRepository};
 
 use crate::compare::{CompareOptions, Pair, PairedBy, Status, compare, compare_trees};
 use crate::locator::Locator;
-use crate::source::{Entry, NodeKind, Source, git_err, lookup_in_tree, node_kind, tree_files};
+use crate::similarity::normalize;
+use crate::source::{
+    Entry, NodeKind, Source, discover, git_err, lookup_in_tree, node_kind, tree_files,
+};
 use crate::{Error, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,21 +31,36 @@ pub struct CommitInfo {
 impl CommitInfo {
     /// The author time in the author's time zone, as `2026-01-31T14:05:09+01:00`.
     pub fn date_time(&self) -> String {
-        let commit = self;
-        let local = commit.time.saturating_add(i64::from(commit.offset));
-        let (days, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
-        let (year, month, day) = civil_from_days(days);
-        let sign = if commit.offset < 0 { '-' } else { '+' };
-        let offset = commit.offset.unsigned_abs();
-        format!(
-            "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{sign}{:02}:{:02}",
-            secs / 3600,
-            secs % 3600 / 60,
-            secs % 60,
-            offset / 3600,
-            offset % 3600 / 60
-        )
+        date_time(self.time, self.offset)
     }
+}
+
+/// What a commit has besides its `CommitInfo`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitDetails {
+    /// The whole message, without the line breaks at its end.
+    pub message: String,
+    pub committer_name: String,
+    pub committer_email: String,
+    /// The time of the commit, as `CommitInfo::date_time`. Empty if it cannot be read.
+    pub committed: String,
+}
+
+/// A time in seconds since the Unix epoch, in a time zone with this offset in seconds.
+fn date_time(time: i64, offset: i32) -> String {
+    let local = time.saturating_add(i64::from(offset));
+    let (days, secs) = (local.div_euclid(86_400), local.rem_euclid(86_400));
+    let (year, month, day) = civil_from_days(days);
+    let sign = if offset < 0 { '-' } else { '+' };
+    let offset = offset.unsigned_abs();
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{sign}{:02}:{:02}",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60,
+        offset / 3600,
+        offset % 3600 / 60
+    )
 }
 
 /// Converts days since 1970-01-01 to a Gregorian date, with the algorithm of Howard Hinnant.
@@ -122,6 +140,58 @@ pub fn history(source: &Source, options: &HistoryOptions) -> Result<Vec<HistoryE
     };
     let (repo, start, path) = source.commit_path().expect("checked above");
     Walker::new(repo, source.kind() == NodeKind::Dir, options)?.run(start, path.to_string())
+}
+
+/// The changes of a file or folder on disk that are not staged: against the index, with paths
+/// relative to the working tree. A file that Git does not track is a new one.
+pub fn unstaged_changes(source: &Source, options: &CompareOptions) -> Result<Vec<Pair>> {
+    let path = &source.locator().path;
+    let (_, rel) = discover(path)?;
+    let index = match Source::open(&Locator::at_rev(path, "index")) {
+        Ok(index) if index.kind() == source.kind() => Some(index),
+        Ok(_) | Err(Error::NotFound(_)) => None,
+        Err(error) => return Err(error),
+    };
+    let file = |path: String, source: &Source| Entry {
+        path,
+        kind: source.kind(),
+        id: source.git_id(),
+        executable: false,
+    };
+    let new = |right: Entry| Pair {
+        left: None,
+        right: Some(right),
+        status: Status::OnlyRight,
+        similarity: None,
+        paired_by: None,
+    };
+    if source.kind() == NodeKind::Dir {
+        return Ok(match index {
+            Some(index) => relocate(compare(&index, source, options)?.pairs, &rel, &rel),
+            None => source
+                .list()?
+                .into_iter()
+                .map(|mut entry| {
+                    entry.path = join(&rel, &entry.path);
+                    new(entry)
+                })
+                .collect(),
+        });
+    }
+    let Some(index) = index else {
+        return Ok(vec![new(file(rel, source))]);
+    };
+    let (staged, disk) = (index.read()?, source.read()?);
+    if normalize(&staged) == normalize(&disk) {
+        return Ok(Vec::new());
+    }
+    Ok(vec![Pair {
+        left: Some(file(rel.clone(), &index)),
+        right: Some(file(rel, source)),
+        status: Status::Modified,
+        similarity: None,
+        paired_by: Some(PairedBy::Path),
+    }])
 }
 
 /// The staged changes of a file or folder in the index, then its history from `HEAD`.
@@ -657,7 +727,7 @@ impl<'a> Walker<'a> {
     }
 
     fn similarity(&self, old: ObjectId, new: ObjectId) -> Result<Option<u8>> {
-        use crate::similarity::{Fingerprint, normalize};
+        use crate::similarity::Fingerprint;
         let read =
             |id| -> Result<Vec<u8>> { Ok(self.local.find_blob(id).map_err(git_err)?.take_data()) };
         let (a, b) = (read(old)?, read(new)?);
@@ -706,6 +776,32 @@ pub(crate) fn commit_info(
     })
 }
 
+pub(crate) fn commit_details(commit: &gix::Commit<'_>) -> CommitDetails {
+    let text = commit.data.to_str_lossy();
+    let (header, message) = text.split_once("\n\n").unwrap_or((&text, ""));
+    let line = header
+        .lines()
+        .find_map(|line| line.strip_prefix("committer "));
+    let (name, email, time) = signature(line.unwrap_or_default());
+    CommitDetails {
+        message: message.trim_end().to_string(),
+        committer_name: name,
+        committer_email: email,
+        committed: time.map_or_else(String::new, |time| date_time(time.seconds, time.offset)),
+    }
+}
+
+/// The name, email and time of an author or committer, as `Name <email> 1700000000 +0100`.
+fn signature(line: &str) -> (String, String, Option<gix::date::Time>) {
+    let (name, rest) = line.split_once('<').unwrap_or((line, ""));
+    let (email, time) = rest.split_once('>').unwrap_or((rest, ""));
+    (
+        name.trim().to_string(),
+        email.trim().to_string(),
+        gix::date::parse_header(time.trim()),
+    )
+}
+
 /// The name and email of the author, the first line of the message and the author time, from the
 /// text of a commit.
 fn read_damaged(text: &str) -> (String, String, String, gix::date::Time) {
@@ -714,14 +810,13 @@ fn read_damaged(text: &str) -> (String, String, String, gix::date::Time) {
         .lines()
         .find_map(|line| line.strip_prefix("author "))
         .unwrap_or_default();
-    let (name, rest) = author.split_once('<').unwrap_or((author, ""));
-    let (email, time) = rest.split_once('>').unwrap_or((rest, ""));
+    let (name, email, time) = signature(author);
     let summary = message.trim_start().lines().next().unwrap_or_default();
     (
-        name.trim().to_string(),
-        email.trim().to_string(),
+        name,
+        email,
         summary.trim().to_string(),
-        gix::date::parse_header(time.trim()).unwrap_or_default(),
+        time.unwrap_or_default(),
     )
 }
 
