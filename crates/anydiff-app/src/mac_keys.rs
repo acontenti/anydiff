@@ -30,6 +30,8 @@ fn command_key(key: Key, modifiers: Modifiers) -> Option<(Key, Modifiers)> {
         // Cmd+Tab goes to another application.
         (Key::Tab, true, false, false) => (key, with_shift(SHIFT_COMMAND, Modifiers::COMMAND)),
         (Key::G, false, false, true) => (Key::F3, with_shift(Modifiers::SHIFT, Modifiers::NONE)),
+        // Cmd+H hides the application.
+        (Key::F, false, true, true) => (Key::H, Modifiers::COMMAND),
         (Key::L, false, false, true) if !shift => (Key::G, Modifiers::COMMAND),
         (Key::R, false, false, true) if !shift => (Key::F5, Modifiers::NONE),
         (Key::Slash, false, false, true) if !shift => (Key::F1, Modifiers::NONE),

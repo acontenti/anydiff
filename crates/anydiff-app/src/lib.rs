@@ -10,6 +10,7 @@ mod editor;
 pub mod explorer;
 mod external;
 mod file_view;
+mod find;
 mod folder_view;
 mod highlight;
 pub mod history_panel;

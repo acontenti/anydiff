@@ -12,12 +12,13 @@ use egui::{
     Align2, Color32, Event, EventFilter, FontId, Key, Modifiers, Rect, Sense, Shape, Stroke, Ui,
     pos2, vec2,
 };
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 
 use crate::binary_view::BinaryView;
 use crate::colors::Palette;
 use crate::commands::{Command, system_keys};
 use crate::editor::{Editor, Motion, Selection, TextChange, TrackedEdit};
+use crate::find::{FindBar, FindOptions};
 use crate::highlight::LineStyles;
 use crate::layout::{Blocks, HunkKind, Side, clamp_offset, follow_offset};
 use crate::pane::{FileInput, Pane, SaveError, SaveOptions};
@@ -51,6 +52,30 @@ struct Row {
     kind: RowKind,
     left: Option<u32>,
     right: Option<u32>,
+}
+
+impl Row {
+    /// The side with the text of the row: the active one for an unchanged line.
+    fn side(&self, active: usize) -> usize {
+        match self.kind {
+            RowKind::Removed => 0,
+            RowKind::Added => 1,
+            RowKind::Context | RowKind::Fold(_) => active,
+        }
+    }
+
+    fn line(&self, side: usize) -> Option<usize> {
+        [self.left, self.right][side].map(|line| line as usize)
+    }
+}
+
+/// A match in a row of the unified view. The range is that of the bytes in the line.
+#[derive(Debug, Clone)]
+struct UnifiedMatch {
+    row: usize,
+    side: usize,
+    line: usize,
+    range: Range<usize>,
 }
 
 /// A scroll bar.
@@ -187,7 +212,8 @@ struct MergeState {
     history: Vec<MergePoint>,
     /// The change whose lines a choice replaces now. The edit is part of it.
     taking: Option<usize>,
-    /// The edits come from the file on disk, which another program changed. They decide nothing.
+    /// The edits decide nothing: they come from the file on disk, which another program changed,
+    /// or from Replace all.
     reloading: bool,
     /// Several choices are one step of the history. It is kept after the last one.
     grouping: bool,
@@ -296,9 +322,61 @@ impl MergeState {
             .count()
     }
 
-    /// Moves the ranges with an edit of the result. A change that an edit of the user touches is
-    /// done. Text next to a change is no part of it.
-    fn apply(&mut self, edit: TrackedEdit, text_len: usize) {
+    /// Moves the ranges with the edits of the result, oldest first.
+    fn apply_all(&mut self, edits: Vec<TrackedEdit>, text_len: usize) {
+        let place = |edit: &TrackedEdit| match edit.change {
+            TextChange::Replace { at, removed, .. } => Some(at..at + removed),
+            _ => None,
+        };
+        // The edits of Replace all go from the last match to the first.
+        let backwards = self.taking.is_none()
+            && edits
+                .windows(2)
+                .all(|pair| match (place(&pair[0]), place(&pair[1])) {
+                    (Some(later), Some(earlier)) => earlier.end <= later.start,
+                    _ => false,
+                });
+        if edits.len() < 2 || !backwards {
+            let all = 0..self.ranges.len();
+            for edit in edits {
+                self.apply(edit, text_len, all.clone());
+            }
+            return;
+        }
+        // Each edit looks only at the changes that it can touch. Those after it also move with
+        // every edit that follows, and they move once, by the sum.
+        let mut moved = vec![0; self.ranges.len()];
+        let mut end = self.ranges.len();
+        let mut sum = 0_isize;
+        for edit in edits {
+            let Some(at) = place(&edit) else {
+                continue;
+            };
+            while end > 0 && self.ranges[end - 1].start > at.end {
+                end -= 1;
+                moved[end] = sum;
+            }
+            let mut start = end;
+            while start > 0 && self.ranges[start - 1].end >= at.start {
+                start -= 1;
+            }
+            if let TextChange::Replace {
+                removed, inserted, ..
+            } = edit.change
+            {
+                sum += inserted as isize - removed as isize;
+            }
+            self.apply(edit, text_len, start..end);
+        }
+        for (range, before) in self.ranges[end..].iter_mut().zip(&moved[end..]) {
+            let by = sum - before;
+            *range = range.start.saturating_add_signed(by)..range.end.saturating_add_signed(by);
+        }
+    }
+
+    /// Moves the ranges of some changes with an edit of the result. A change that an edit of the
+    /// user touches is done. Text next to a change is no part of it.
+    fn apply(&mut self, edit: TrackedEdit, text_len: usize, among: Range<usize>) {
         let TextChange::Replace {
             at,
             removed,
@@ -322,7 +400,9 @@ impl MergeState {
         };
         // Text at the end of a change became a part of it: the changes after it move on.
         let mut taken_in = false;
-        for (i, (range, choices)) in self.ranges.iter_mut().zip(&mut self.choices).enumerate() {
+        let ranges = self.ranges[among.clone()].iter_mut();
+        let choices = &mut self.choices[among.clone()];
+        for (i, (range, choices)) in among.zip(ranges.zip(choices)) {
             let (start, end) = (range.start, range.end);
             if taken_in {
                 *range = shift(start)..shift(end);
@@ -460,10 +540,15 @@ struct Geometry {
     visible: f32,
 }
 
-struct FindBar {
+/// The matches of the find bar, with their side, for the texts and the query that they are of.
+struct Found {
     query: String,
-    match_case: bool,
-    focus: bool,
+    options: FindOptions,
+    unified: bool,
+    active: usize,
+    versions: Vec<u64>,
+    diff_versions: [u64; 2],
+    matches: Vec<(usize, Range<usize>)>,
 }
 
 /// The bar of Ctrl+G: a line, or a line and a column, of the active side.
@@ -555,6 +640,11 @@ pub struct FileView {
     diff_versions: [u64; 2],
     diff_job: Option<Receiver<([u64; 2], TextDiff)>>,
     find: Option<FindBar>,
+    /// The text had the focus in the last frame.
+    text_focused: bool,
+    /// The options of the find bar when it was closed.
+    find_options: FindOptions,
+    found: std::cell::RefCell<Option<Found>>,
     go_to: Option<GoToBar>,
     /// The view of files that are not text, shown in place of the panes.
     binary: Option<BinaryView>,
@@ -736,6 +826,9 @@ impl FileView {
             diff_versions: [u64::MAX; 2],
             diff_job: None,
             find: None,
+            text_focused: false,
+            find_options: FindOptions::default(),
+            found: std::cell::RefCell::default(),
             go_to: None,
             binary: None,
             ignore_text: String::new(),
@@ -838,11 +931,8 @@ impl FileView {
             AddLeft => self.take_current(Side::Left, true),
             AddRight => self.take_current(Side::Right, true),
             LeaveOut => self.leave_out_current(),
-            Find => {
-                if self.find.is_none() {
-                    self.toggle_find();
-                }
-            }
+            Find => self.open_find(false),
+            Replace => self.open_find(true),
             FindNext => self.find_next(true),
             FindPrevious => self.find_next(false),
             GoToLine => self.open_go_to(),
@@ -852,8 +942,17 @@ impl FileView {
             CopyPatch => self.copy_patch(ctx),
             SavePatch => self.save_patch(),
             Undo | Redo => {
-                // A merge edits its result.
-                let pane = if self.merge.is_some() { 1 } else { self.active };
+                // A merge edits its result. In a comparison the last edit of both sides counts,
+                // and the edits come back in the order in which they were made.
+                let [left, right] = [0, 1].map(|side| &self.panes[side].editor);
+                let pane = match (&self.merge, command) {
+                    (Some(_), _) => 1,
+                    (None, Undo) => usize::from(right.undo_order() > left.undo_order()),
+                    (None, _) => match (left.redo_order(), right.redo_order()) {
+                        (Some(left), Some(right)) => usize::from(right < left),
+                        (left, _) => usize::from(left.is_none()),
+                    },
+                };
                 let editor = &mut self.panes[pane].editor;
                 let changed = if command == Undo {
                     editor.undo()
@@ -1734,7 +1833,7 @@ impl FileView {
 
     /// Takes the keys of [`FileView::take_current`]. On a Mac, Option and an arrow move by a word.
     fn take_change_keys(&mut self, ui: &Ui) {
-        if crate::app::dialog_is_open(ui.ctx()) {
+        if crate::app::dialog_is_open(ui.ctx()) || types_in_a_field(ui.ctx()) {
             return;
         }
         let keys = if cfg!(target_os = "macos") {
@@ -1892,9 +1991,7 @@ impl FileView {
         };
         let result = &mut self.panes[1].editor;
         let text_len = result.text().len();
-        for change in result.take_changes() {
-            merge.apply(change, text_len);
-        }
+        merge.apply_all(result.take_changes(), text_len);
         // A change is whole lines. An edit that joins its first line with the line before is an
         // edit of the change, and that line is outside it from then on.
         for (range, choices) in merge.ranges.iter_mut().zip(&mut merge.choices) {
@@ -2192,8 +2289,13 @@ impl FileView {
             }
             return;
         }
-        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G)) {
-            self.open_go_to();
+        if !crate::app::dialog_is_open(&ctx) {
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::G)) {
+                self.open_go_to();
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::H)) {
+                self.open_find(true);
+            }
         }
         self.take_change_keys(ui);
         for pane in &mut self.panes {
@@ -2328,7 +2430,10 @@ impl FileView {
                     .on_hover_text(Command::Find.hint("Find"))
                     .clicked()
                 {
-                    self.toggle_find();
+                    match finding {
+                        true => self.close_find(),
+                        false => self.open_find(false),
+                    }
                 }
                 ui.separator();
                 ui.with_layout(
@@ -2338,49 +2443,7 @@ impl FileView {
             });
         });
         let escape = self.dialog.is_none() && closes_a_bar(ui.ctx());
-        if let Some(find) = &mut self.find {
-            let mut close = false;
-            let mut search = None;
-            ui.horizontal(|ui| {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut find.query)
-                        .hint_text("Find")
-                        .desired_width(240.0),
-                );
-                if find.focus {
-                    edit.request_focus();
-                    find.focus = false;
-                }
-                if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    let back = ui.input(|i| i.modifiers.shift);
-                    search = Some(!back);
-                    find.focus = true;
-                }
-                close |= escape;
-                ui.checkbox(&mut find.match_case, "Match case");
-                if ui.button("Previous").on_hover_text("Shift+Enter").clicked() {
-                    search = Some(false);
-                }
-                if ui
-                    .button("Next")
-                    .on_hover_text(format!(
-                        "Enter, {}",
-                        Command::FindNext.keys().unwrap_or_default()
-                    ))
-                    .clicked()
-                {
-                    search = Some(true);
-                }
-                if ui.button("Close").clicked() {
-                    close = true;
-                }
-            });
-            if close {
-                self.find = None;
-            } else if let Some(forward) = search {
-                self.find_next(forward);
-            }
-        }
+        self.find_bar(ui, escape);
         self.go_to_bar(ui);
     }
 
@@ -2595,63 +2658,293 @@ impl FileView {
         editor.line_of(editor.selection.head)
     }
 
-    /// Opens the find bar with the selected text, or closes it.
-    fn toggle_find(&mut self) {
-        if self.find.is_some() {
-            self.find = None;
-            return;
-        }
+    /// Opens the find bar with the selected text, or gives it the focus.
+    fn open_find(&mut self, replace: bool) {
+        // While the user types in the bar, its query stays.
+        let take_selection = self.find.is_none() || self.text_focused;
         let editor = &self.panes[self.active].editor;
-        let query = if editor.selection.is_empty() || editor.selected_text().contains('\n') {
-            String::new()
-        } else {
-            editor.selected_text().to_string()
-        };
-        self.find = Some(FindBar {
-            query,
-            match_case: false,
-            focus: true,
-        });
+        let selected = Some(editor.selected_text())
+            .filter(|text| take_selection && !text.is_empty() && !text.contains(['\n', '\r']))
+            .map(str::to_string);
+        let options = self.find_options;
+        let find = self.find.get_or_insert_with(|| FindBar::new(options));
+        if let Some(selected) = selected {
+            find.query = match find.options.regex {
+                true => regex::escape(&selected),
+                false => selected,
+            };
+        }
+        find.replace |= replace;
+        // With a query there, Replace goes on with the replacement.
+        find.focus_replacement = replace && !find.query.is_empty();
+        find.focus = !find.focus_replacement;
+    }
+
+    fn close_find(&mut self) {
+        if let Some(find) = self.find.take() {
+            self.find_options = find.options;
+            self.focus_text = true;
+        }
     }
 
     fn find_regex(&self) -> Option<Regex> {
-        let find = self.find.as_ref()?;
-        if find.query.is_empty() {
-            return None;
-        }
-        RegexBuilder::new(&regex::escape(&find.query))
-            .case_insensitive(!find.match_case)
-            .build()
-            .ok()
+        self.find.as_ref()?.regex()?.ok()
     }
 
-    /// Selects the next or previous match in the active pane, wrapping at the ends.
+    /// The bar with the query and its options, and a row for the replacement.
+    fn find_bar(&mut self, ui: &mut Ui, escape: bool) {
+        use egui_phosphor::regular as icon;
+        let (position, count) = self.found_place();
+        let writable = self.panes[self.active].writable();
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        let (mut close, mut search) = (escape, None);
+        let (mut replace_one, mut replace_all) = (false, false);
+        let enter = |ui: &Ui, edit: &egui::Response| {
+            edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+        };
+        const FIELD: f32 = 240.0;
+        let caret = ui.spacing().interact_size.y;
+        ui.horizontal(|ui| {
+            let (glyph, hint) = match find.replace {
+                true => (icon::CARET_DOWN, "Hide replace"),
+                false => (icon::CARET_RIGHT, "Show replace"),
+            };
+            let button = egui::Button::new(glyph).frame(false);
+            let button = ui.add_sized([caret, caret], button).on_hover_text(hint);
+            button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+            if button.clicked() {
+                find.replace = !find.replace;
+            }
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut find.query)
+                    .hint_text("Find")
+                    .desired_width(FIELD),
+            );
+            if std::mem::take(&mut find.focus) {
+                edit.request_focus();
+            }
+            if enter(ui, &edit) {
+                search = Some(!ui.input(|i| i.modifiers.shift));
+                find.focus = true;
+            }
+            for (on, text, name) in [
+                (&mut find.options.match_case, "Aa", "Match case"),
+                (&mut find.options.whole_word, "ab", "Match whole word"),
+                (&mut find.options.regex, ".*", "Use regular expression"),
+            ] {
+                let option = ui.selectable_label(*on, text).on_hover_text(name);
+                option.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, name)
+                });
+                if option.clicked() {
+                    *on = !*on;
+                }
+            }
+            if ui.button("Previous").on_hover_text("Shift+Enter").clicked() {
+                search = Some(false);
+            }
+            let keys = Command::FindNext.keys().unwrap_or_default();
+            let next = ui.button("Next").on_hover_text(format!("Enter, {keys}"));
+            if next.clicked() {
+                search = Some(true);
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+            match find.regex() {
+                Some(Err(error)) => {
+                    let color = ui.visuals().error_fg_color;
+                    ui.colored_label(color, "Invalid regular expression")
+                        .on_hover_text(egui::RichText::new(error).monospace());
+                }
+                Some(Ok(_)) => {
+                    ui.weak(match (position, count) {
+                        (_, 0) => "No results".to_string(),
+                        (Some(position), _) => format!("{} of {count}", position + 1),
+                        (None, _) => count_text(count, "result", "results"),
+                    });
+                }
+                None => {}
+            }
+        });
+        if find.replace {
+            ui.horizontal(|ui| {
+                ui.add_space(caret + ui.spacing().item_spacing.x);
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut find.replacement)
+                        .hint_text("Replace")
+                        .desired_width(FIELD),
+                );
+                if std::mem::take(&mut find.focus_replacement) {
+                    edit.request_focus();
+                }
+                if enter(ui, &edit) {
+                    replace_one = true;
+                    find.focus_replacement = true;
+                }
+                let on = writable && count > 0;
+                let hint = if writable {
+                    ""
+                } else {
+                    "This side is read-only"
+                };
+                let button = |ui: &mut Ui, text: &str| {
+                    let button = ui.add_enabled(on, egui::Button::new(text));
+                    match hint {
+                        "" => button,
+                        hint => button.on_disabled_hover_text(hint),
+                    }
+                    .clicked()
+                };
+                replace_one |= button(ui, "Replace");
+                replace_all = button(ui, "Replace all");
+            });
+        }
+        if close {
+            self.close_find();
+        } else if let Some(forward) = search {
+            self.find_next(forward);
+        } else if replace_one {
+            self.replace_match(ui.ctx());
+        } else if replace_all {
+            self.replace_matches(ui.ctx());
+        }
+    }
+
+    /// The place of the selected match, and the number of matches: those of the active side, or
+    /// those of the lines of the unified view.
+    fn found_place(&self) -> (Option<usize>, usize) {
+        let (Some(find), Some(regex)) = (&self.find, self.find_regex()) else {
+            return (None, 0);
+        };
+        let unified = self.mode == ViewMode::Unified && self.merge.is_none();
+        let versions: Vec<u64> = self.panes.iter().map(|p| p.editor.version()).collect();
+        let mut found = self.found.borrow_mut();
+        let current = found.as_ref().is_some_and(|found| {
+            found.query == find.query
+                && found.options == find.options
+                && found.unified == unified
+                && found.active == self.active
+                && found.versions == versions
+                && found.diff_versions == self.diff_versions
+        });
+        if !current {
+            let matches = if unified {
+                let (rows, _) = self.rows_with(false);
+                let place = |m: UnifiedMatch| {
+                    let start = self.panes[m.side].editor.lines()[m.line].start;
+                    (m.side, start + m.range.start..start + m.range.end)
+                };
+                let matches = self.unified_matches(&rows, &regex);
+                matches.into_iter().map(place).collect()
+            } else {
+                regex
+                    .find_iter(self.panes[self.active].editor.text())
+                    .filter(|m| !m.is_empty())
+                    .map(|m| (self.active, m.range()))
+                    .collect()
+            };
+            *found = Some(Found {
+                query: find.query.clone(),
+                options: find.options,
+                unified,
+                active: self.active,
+                versions,
+                diff_versions: self.diff_versions,
+                matches,
+            });
+        }
+        let matches = &found.as_ref().expect("the matches").matches;
+        let selected = (
+            self.active,
+            self.panes[self.active].editor.selection.range(),
+        );
+        (matches.iter().position(|m| *m == selected), matches.len())
+    }
+
+    /// Replaces the selected match, and selects the next one.
+    fn replace_match(&mut self, ctx: &egui::Context) {
+        let selected = self.panes[self.active].editor.selection.range();
+        let replaced = self.replace_where(ctx, |range| *range == selected) > 0;
+        // Replace stays on its side, and the new text can have a match too.
+        let stays = replaced || self.panes[self.active].writable();
+        if stays && self.mode == ViewMode::Unified && self.merge.is_none() {
+            if let Some(regex) = self.find_regex() {
+                let end = self.panes[self.active].editor.selection.range().end;
+                self.find_next_unified(&regex, true, replaced.then_some(end), true);
+            }
+            return;
+        }
+        self.find_next(true);
+    }
+
+    /// Replaces every match of the active side, in one step of the undo history.
+    fn replace_matches(&mut self, ctx: &egui::Context) {
+        // The user did not look at each change of a merge that has a match: they stay open.
+        if let Some(merge) = &mut self.merge {
+            merge.reloading = true;
+        }
+        let count = self.replace_where(ctx, |_| true);
+        if let Some(merge) = &mut self.merge {
+            merge.reloading = false;
+        }
+        self.focus_text = true;
+        self.message = Some(format!(
+            "{} replaced",
+            count_text(count, "match", "matches")
+        ));
+        self.reveal_cursor = true;
+    }
+
+    fn replace_where(
+        &mut self,
+        ctx: &egui::Context,
+        places: impl Fn(&Range<usize>) -> bool,
+    ) -> usize {
+        let pane = &mut self.panes[self.active];
+        let Some(find) = self.find.as_ref().filter(|_| pane.writable()) else {
+            return 0;
+        };
+        let line_break = pane.editor.line_break();
+        let parts = find.replacements(pane.editor.text(), line_break, places);
+        if !parts.is_empty() {
+            pane.editor.replace_ranges(&parts);
+            self.refresh_diff(ctx);
+        }
+        parts.len()
+    }
+
     /// Selects the next match in the order of the rows of the unified view: removed lines are of
-    /// the left text, and added ones of the right text. An unchanged line counts once.
-    fn find_next_unified(&mut self, regex: &Regex, forward: bool) {
+    /// the left text, and added ones of the right text. An unchanged line counts once. With
+    /// `after` the search goes on from that place of the active side. With `one_side` it finds
+    /// only matches of that side.
+    fn find_next_unified(
+        &mut self,
+        regex: &Regex,
+        forward: bool,
+        after: Option<usize>,
+        one_side: bool,
+    ) {
         // Matches in folded lines count too.
         let (rows, _) = self.rows_with(false);
-        let line_of = |row: &Row, side: usize| [row.left, row.right][side].map(|l| l as usize);
-        // The side with the text of a row: the active one for an unchanged line
+        let mut matches = self.unified_matches(&rows, regex);
         let active = self.active;
-        let side_of = |row: &Row| match row.kind {
-            RowKind::Removed => 0,
-            RowKind::Added => 1,
-            RowKind::Context | RowKind::Fold(_) => active,
-        };
-        let mut matches = Vec::new();
-        for (index, row) in rows.iter().enumerate() {
-            let side = side_of(row);
-            let editor = &self.panes[side].editor;
-            if let Some(line) = line_of(row, side).filter(|&l| l < editor.lines().len()) {
-                let found = regex.find_iter(editor.line(line));
-                matches.extend(found.map(|m| (index, m.start(), side, line, m.range())));
-            }
+        if one_side {
+            matches.retain(|m| m.side == active);
         }
         // The selected match, or the place before the first row on the screen
         let editor = &self.panes[active].editor;
         let selected = editor.selection.range();
-        let from = if selected.is_empty() {
+        let from = if let Some(after) = after {
+            // A match that starts at this place counts.
+            let (line, col) = editor.line_col(after);
+            let row = rows
+                .iter()
+                .position(|row| row.side(active) == active && row.line(active) == Some(line));
+            (row.unwrap_or(0), col.checked_sub(1))
+        } else if selected.is_empty() {
             let top = self.rows.get(self.unified_top_row());
             let place = |row: &Row| (row.left, row.right);
             let row = top.and_then(|top| rows.iter().position(|row| place(row) == place(top)));
@@ -2660,10 +2953,10 @@ impl FileView {
             let (line, col) = editor.line_col(selected.start);
             let row = rows
                 .iter()
-                .position(|row| side_of(row) == active && line_of(row, active) == Some(line));
+                .position(|row| row.side(active) == active && row.line(active) == Some(line));
             (row.unwrap_or(0), Some(col))
         };
-        let place = |m: &(usize, usize, usize, usize, Range<usize>)| (m.0, Some(m.1));
+        let place = |m: &UnifiedMatch| (m.row, Some(m.range.start));
         let next = if forward {
             let next = matches.iter().find(|m| place(m) > from);
             next.or(matches.first())
@@ -2671,14 +2964,20 @@ impl FileView {
             let before = matches.iter().rev().find(|m| place(m) < from);
             before.or(matches.last())
         };
-        let Some((index, _, side, line, range)) = next else {
-            self.message = Some("No match".to_string());
+        let Some(UnifiedMatch {
+            row,
+            side,
+            line,
+            range,
+        }) = next.cloned()
+        else {
+            self.message = Some("No results".to_string());
             return;
         };
-        let row = rows[*index];
-        self.active = *side;
-        let editor = &mut self.panes[*side].editor;
-        let start = editor.lines()[*line].start;
+        let row = rows[row];
+        self.active = side;
+        let editor = &mut self.panes[side].editor;
+        let start = editor.lines()[line].start;
         editor.selection = Selection {
             anchor: start + range.start,
             head: start + range.end,
@@ -2703,6 +3002,25 @@ impl FileView {
         self.message = None;
     }
 
+    /// The matches in the rows of the unified view.
+    fn unified_matches(&self, rows: &[Row], regex: &Regex) -> Vec<UnifiedMatch> {
+        let mut matches = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            let side = row.side(self.active);
+            let editor = &self.panes[side].editor;
+            if let Some(line) = row.line(side).filter(|&l| l < editor.lines().len()) {
+                let found = regex.find_iter(editor.line(line)).filter(|m| !m.is_empty());
+                matches.extend(found.map(|m| UnifiedMatch {
+                    row: index,
+                    side,
+                    line,
+                    range: m.range(),
+                }));
+            }
+        }
+        matches
+    }
+
     /// The first row of the unified view on the screen.
     fn unified_top_row(&self) -> usize {
         let top = self.unified_offset.max(0.0).ceil();
@@ -2712,24 +3030,27 @@ impl FileView {
         }
     }
 
+    /// Selects the next or previous match in the active pane, wrapping at the ends.
     fn find_next(&mut self, forward: bool) {
         let Some(regex) = self.find_regex() else {
             return;
         };
         if self.mode == ViewMode::Unified && self.merge.is_none() {
-            self.find_next_unified(&regex, forward);
+            self.find_next_unified(&regex, forward, None, false);
             return;
         }
         let editor = &mut self.panes[self.active].editor;
         let text = editor.text();
         let range = editor.selection.range();
+        let full = |m: &regex::Match| !m.is_empty();
         let found = if forward {
-            regex
-                .find_at(text, range.end)
-                .or_else(|| regex.find(text))
-                .map(|m| m.range())
+            let after = regex.find_iter(text).filter(full);
+            let mut after = after.skip_while(|m| m.start() < range.end);
+            let next = after.next().or_else(|| regex.find_iter(text).find(full));
+            next.map(|m| m.range())
         } else {
-            let before: Vec<_> = regex.find_iter(text).map(|m| m.range()).collect();
+            let before = regex.find_iter(text).filter(full);
+            let before: Vec<_> = before.map(|m| m.range()).collect();
             before
                 .iter()
                 .rev()
@@ -2746,7 +3067,7 @@ impl FileView {
                 self.reveal_cursor = true;
                 self.message = None;
             }
-            None => self.message = Some("No match".to_string()),
+            None => self.message = Some("No results".to_string()),
         }
     }
 
@@ -2947,12 +3268,17 @@ impl FileView {
         let font = text_font(ui);
         let palette = Palette::new(ui.visuals().dark_mode);
         let dark = ui.visuals().dark_mode;
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        if std::mem::take(&mut self.focus_text) {
+        // A fixed id keeps the focus when a bar above the text opens or closes.
+        let (rect, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
+        let id = egui::Id::unique("anydiff text of the sides");
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        let takes_focus = std::mem::take(&mut self.focus_text);
+        if takes_focus {
             response.request_focus();
         }
         let geometry = self.geometry(ui, rect);
         self.update_rows(&geometry);
+        self.text_focused = response.has_focus();
         if response.has_focus() {
             ui.memory_mut(|m| {
                 m.set_focus_lock_filter(
@@ -2975,7 +3301,8 @@ impl FileView {
         self.handle_mouse(ui, &response, &geometry, &font);
         self.text_menu(ui, &response, &geometry, &font);
         self.handle_scroll(ui, &response, &geometry);
-        let edited = if response.has_focus() {
+        // The Enter that closed a bar or pressed a button is no key of the text.
+        let edited = if response.has_focus() && !takes_focus {
             self.handle_keys(ui, &geometry)
         } else {
             self.keys_without_cursor(ui);
@@ -3543,16 +3870,25 @@ impl FileView {
                 pressed(i, Key::F).is_some_and(|m| m.command),
             )
         });
+        if !types_in_a_field(ui.ctx()) {
+            let (undo, redo) = ui.input_mut(|i| {
+                let redo = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::COMMAND, Key::Y);
+                (i.consume_key(Modifiers::COMMAND, Key::Z), redo)
+            });
+            if undo || redo {
+                let command = if undo { Command::Undo } else { Command::Redo };
+                self.run(command, ui.ctx());
+            }
+        }
         if let Some(modifiers) = change {
             self.step(!modifiers.shift);
         }
         if let Some(modifiers) = found {
             self.find_next(!modifiers.shift);
         }
-        match &mut self.find {
-            Some(bar) if find => bar.focus = true,
-            None if find => self.toggle_find(),
-            _ => {}
+        if find {
+            self.open_find(false);
         }
     }
 
@@ -3680,21 +4016,7 @@ impl FileView {
                 return;
             }
             Key::F if command => {
-                let query = if editor.selection.is_empty() || editor.selected_text().contains('\n')
-                {
-                    self.find
-                        .as_ref()
-                        .map(|f| f.query.clone())
-                        .unwrap_or_default()
-                } else {
-                    editor.selected_text().to_string()
-                };
-                let match_case = self.find.as_ref().is_some_and(|f| f.match_case);
-                self.find = Some(FindBar {
-                    query,
-                    match_case,
-                    focus: true,
-                });
+                self.open_find(false);
                 return;
             }
             Key::F3 => {
@@ -4501,6 +4823,7 @@ impl FileView {
     }
 
     fn unified(&mut self, ui: &mut Ui) {
+        self.text_focused = false;
         let font = text_font(ui);
         let line_height = ui.fonts_mut(|f| f.row_height(&font));
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
@@ -4928,6 +5251,13 @@ fn closes_a_bar(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.key_pressed(Key::Escape))
         && !crate::app::dialog_is_open(ctx)
         && !egui::Popup::is_any_open(ctx)
+}
+
+/// True if a text field has the focus, such as that of the find bar. The keys of the text belong
+/// to it.
+fn types_in_a_field(ctx: &egui::Context) -> bool {
+    let focused = ctx.memory(|m| m.focused());
+    focused.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
 }
 
 /// Finds the rects of parts of a drawn line. The line is read once for all of them.
@@ -5751,6 +6081,59 @@ mod tests {
                     assert_eq!(lines(found), lines(merge.base_text(i)));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn many_edits_at_once_move_the_changes_as_one_by_one() {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut random = |limit: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % limit as u64) as usize
+        };
+        for _ in 0..3000 {
+            // Changes and edits at random places of a text, some of them next to each other
+            let mut ranges = Vec::new();
+            let mut at = random(4);
+            while ranges.len() < 8 {
+                let end = at + random(5);
+                ranges.push(at..end);
+                at = end + random(3) * random(4);
+            }
+            let text_len = at + 10;
+            let mut edits = Vec::new();
+            let mut at = 0;
+            while at < text_len {
+                let removed = random(4);
+                if at + removed <= text_len {
+                    edits.push(TrackedEdit {
+                        change: TextChange::Replace {
+                            at,
+                            removed,
+                            inserted: random(4),
+                        },
+                        at_line_start: random(2) == 0,
+                        ends_line: random(2) == 0,
+                    });
+                }
+                at += removed + 1 + random(6);
+            }
+            edits.reverse();
+            let merge = anydiff_core::merge::merge("", "", "", &DiffOptions::default());
+            let mut state = MergeState::new(merge, "");
+            state.choices = vec![[Choice::Open; 2]; ranges.len()];
+            state.ranges = ranges;
+            let mut expected = (state.ranges.clone(), state.choices.clone());
+            std::mem::swap(&mut state.ranges, &mut expected.0);
+            for edit in edits.clone() {
+                state.apply(edit, text_len, 0..8);
+            }
+            std::mem::swap(&mut state.ranges, &mut expected.0);
+            std::mem::swap(&mut state.choices, &mut expected.1);
+            state.apply_all(edits, text_len);
+            assert_eq!((state.ranges, state.choices), expected);
         }
     }
 }

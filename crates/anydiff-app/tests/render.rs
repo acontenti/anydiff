@@ -3848,6 +3848,235 @@ fn take_all_and_save(harness: &mut Harness<'_, App>, repo: &anydiff_testutil::Te
     repo.read("out")
 }
 
+#[test]
+fn matches_are_counted_and_replaced() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a", "cat\r\nx\r\n")
+        .write("b", "cat Cat\r\nx\r\nconcat cat\r\n");
+    let file = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    open_from_start(&mut harness, &file("a"), &file("b"));
+    click(&mut harness, egui::pos2(700.0, 122.0));
+    let text = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().file_view().unwrap();
+        view.text(Side::Right).to_string()
+    };
+    press(&mut harness, Modifiers::COMMAND, Key::H);
+    type_text(&mut harness, "cat");
+    assert!(harness.query_by_label("4 results").is_some());
+    harness.get_by_label("Match whole word").click();
+    harness.run();
+    assert!(harness.query_by_label("3 results").is_some());
+    harness.get_by_label("Match case").click();
+    harness.run();
+    assert!(harness.query_by_label("2 results").is_some());
+    // The cursor is after the first match.
+    for place in ["2 of 2", "1 of 2"] {
+        harness.get_by_label("Next").click();
+        harness.run();
+        assert!(harness.query_by_label(place).is_some());
+    }
+
+    // The replacement has the focus with a query there, and Enter replaces one match.
+    press(&mut harness, Modifiers::COMMAND, Key::H);
+    type_text(&mut harness, "dog");
+    save(&mut harness, "replace");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(text(&mut harness), "dog Cat\r\nx\r\nconcat cat\r\n");
+    assert!(harness.query_by_label("1 of 1").is_some());
+
+    // All matches of a regular expression at once, and undo in one step
+    harness.get_by_label("Match whole word").click();
+    harness.run();
+    harness.get_by_label("Use regular expression").click();
+    harness.run();
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.selected_text(Side::Right), "cat");
+    press(&mut harness, Modifiers::COMMAND, Key::F);
+    press(&mut harness, Modifiers::COMMAND, Key::A);
+    type_text(&mut harness, "(c)(.)t");
+    press(&mut harness, Modifiers::COMMAND, Key::H);
+    press(&mut harness, Modifiers::COMMAND, Key::A);
+    type_text(&mut harness, "$2$1\\n");
+    harness.get_by_label("Replace all").click();
+    harness.run();
+    assert_eq!(text(&mut harness), "dog Cat\r\nx\r\nconac\r\n ac\r\n\r\n");
+    assert!(harness.query_by_label("2 matches replaced").is_some());
+    assert!(harness.query_by_label("No results").is_some());
+    let ctx = harness.ctx.clone();
+    let view = harness.state_mut().file_view().unwrap();
+    view.run(anydiff_app::commands::Command::Undo, &ctx);
+    assert_eq!(text(&mut harness), "dog Cat\r\nx\r\nconcat cat\r\n");
+
+    // A wrong expression says so.
+    press(&mut harness, Modifiers::COMMAND, Key::F);
+    press(&mut harness, Modifiers::COMMAND, Key::A);
+    type_text(&mut harness, "(");
+    assert!(
+        harness
+            .query_by_label("Invalid regular expression")
+            .is_some()
+    );
+}
+
+#[test]
+fn a_replacement_in_a_merge_is_undone_in_one_step() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    let mut harness = open_merge(&repo, ["L\nx\na\n", "a\nx\na\n", "a\nx\na\n"]);
+    let state = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().file_view().unwrap();
+        (view.unresolved(), view.result_text().to_string())
+    };
+    press(&mut harness, Modifiers::COMMAND, Key::H);
+    type_text(&mut harness, "a");
+    press(&mut harness, Modifiers::COMMAND, Key::H);
+    type_text(&mut harness, "b");
+    harness.get_by_label("Replace all").click();
+    harness.run();
+    // The change that has a match still waits for a choice.
+    assert_eq!(state(&mut harness), (1, "b\nx\nb\n".to_string()));
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(state(&mut harness), (1, "a\nx\na\n".to_string()));
+}
+
+#[test]
+fn replace_goes_on_after_the_new_text_in_the_unified_view() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a", "foo 1\nfoo 2\n")
+        .write("b", "foo 1\nfoo 2\nfoo 3\n");
+    let file = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+    open_from_start(&mut harness, &file("a"), &file("b"));
+    click(&mut harness, egui::pos2(700.0, 122.0));
+    harness
+        .state_mut()
+        .set_view_mode(anydiff_app::ViewMode::Unified);
+    harness.run();
+    let text = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().file_view().unwrap();
+        view.text(Side::Right).to_string()
+    };
+    press(&mut harness, Modifiers::COMMAND, Key::H);
+    type_text(&mut harness, "foo");
+    press(&mut harness, Modifiers::COMMAND, Key::H);
+    type_text(&mut harness, "xfoo");
+    // The first Enter only selects.
+    for _ in 0..3 {
+        press(&mut harness, Modifiers::NONE, Key::Enter);
+    }
+    assert_eq!(text(&mut harness), "xfoo 1\nxfoo 2\nfoo 3\n");
+    // The field has the keys of the text while the user types in it.
+    press(&mut harness, take_modifiers(), Key::ArrowLeft);
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.text(Side::Left), "foo 1\nfoo 2\n");
+    // Without the bar, undo works in this view too.
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(text(&mut harness), "xfoo 1\nfoo 2\nfoo 3\n");
+    press(&mut harness, Modifiers::COMMAND, Key::Y);
+    assert_eq!(text(&mut harness), "xfoo 1\nxfoo 2\nfoo 3\n");
+    // A dialog has the keys.
+    press(&mut harness, Modifiers::COMMAND, Key::Comma);
+    press(&mut harness, Modifiers::COMMAND, Key::H);
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert!(harness.query_by_label("Match case").is_none());
+}
+
+#[test]
+fn the_keys_of_a_bar_do_not_edit_the_text() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    let old = "one\nfoo\nfoo\n";
+    repo.write("a", "x\n").write("b", old);
+    repo.commit("first");
+    let file = |name: &str| repo.path().join(name).display().to_string();
+    let open = |left: &str| {
+        let mut harness = start_harness(App::start(), [1000.0, 420.0]);
+        open_from_start(&mut harness, left, &file("b"));
+        click(&mut harness, egui::pos2(700.0, 122.0));
+        harness
+    };
+    let text = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().file_view().unwrap();
+        view.text(Side::Right).to_string()
+    };
+    for key in [Key::Enter, Key::Space] {
+        // The button has the focus, as after Tab.
+        let mut harness = open(&file("a"));
+        press(&mut harness, Modifiers::COMMAND, Key::H);
+        type_text(&mut harness, "foo");
+        press(&mut harness, Modifiers::COMMAND, Key::H);
+        type_text(&mut harness, "bar");
+        harness.get_by_label("Replace all").focus();
+        harness.run();
+        press(&mut harness, Modifiers::NONE, key);
+        assert_eq!(text(&mut harness), "one\nbar\nbar\n");
+        press(&mut harness, Modifiers::COMMAND, Key::Z);
+        assert_eq!(text(&mut harness), old);
+        // The first one is that of the window.
+        harness.get_all_by_label("Close").last().unwrap().focus();
+        harness.run();
+        press(&mut harness, Modifiers::NONE, key);
+        assert!(harness.query_by_label("Match case").is_none());
+        assert_eq!(text(&mut harness), old);
+    }
+    let mut harness = open(&file("a"));
+    press(&mut harness, Modifiers::COMMAND, Key::G);
+    type_text(&mut harness, "2");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(text(&mut harness), old);
+    // The text has the focus after the bar closes.
+    type_text(&mut harness, "Q");
+    assert_eq!(text(&mut harness), "one\nQfoo\nfoo\n");
+
+    // Undo without the cursor goes back through the edits of both sides, and redo forward.
+    let mut harness = open(&file("a"));
+    press(&mut harness, Modifiers::NONE, Key::F7);
+    press(&mut harness, take_modifiers(), Key::ArrowRight);
+    click(&mut harness, egui::pos2(200.0, 122.0));
+    type_text(&mut harness, "Q");
+    let sides = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().file_view().unwrap();
+        [Side::Left, Side::Right].map(|side| view.text(side).to_string())
+    };
+    let run = |harness: &mut Harness<'_, App>, command| {
+        let ctx = harness.ctx.clone();
+        harness.state_mut().file_view().unwrap().run(command, &ctx);
+        harness.run();
+    };
+    use anydiff_app::commands::Command::{Redo, Undo};
+    let edited = sides(&mut harness);
+    assert!(edited[0].contains('Q') && edited[1] == "x\n", "{edited:?}");
+    run(&mut harness, Undo);
+    assert_eq!(sides(&mut harness), ["x\n", "x\n"]);
+    run(&mut harness, Undo);
+    assert_eq!(sides(&mut harness), ["x\n", old]);
+    run(&mut harness, Redo);
+    assert_eq!(sides(&mut harness), ["x\n", "x\n"]);
+    run(&mut harness, Redo);
+    assert_eq!(sides(&mut harness), edited);
+
+    // The next match is on the removed line of the left side. Undo is for the side that changed.
+    let mut harness = open(&format!("{}@HEAD", file("b")));
+    harness
+        .state_mut()
+        .set_view_mode(anydiff_app::ViewMode::Unified);
+    harness.run();
+    press(&mut harness, Modifiers::COMMAND, Key::H);
+    type_text(&mut harness, "one");
+    press(&mut harness, Modifiers::COMMAND, Key::H);
+    type_text(&mut harness, "two");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(text(&mut harness), "two\nfoo\nfoo\n");
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    press(&mut harness, Modifiers::COMMAND, Key::Z);
+    assert_eq!(text(&mut harness), old);
+}
+
 /// The modifiers of the keys that take a change.
 fn take_modifiers() -> egui::Modifiers {
     if cfg!(target_os = "macos") {

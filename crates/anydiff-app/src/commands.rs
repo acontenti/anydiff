@@ -37,6 +37,7 @@ pub enum Command {
     AddRight,
     LeaveOut,
     Find,
+    Replace,
     FindNext,
     FindPrevious,
     GoToLine,
@@ -90,7 +91,7 @@ use Command::*;
 
 impl Command {
     /// Every command, in the order of the sheet.
-    pub const ALL: [Command; 57] = [
+    pub const ALL: [Command; 58] = [
         Palette,
         Shortcuts,
         NewTab,
@@ -124,6 +125,7 @@ impl Command {
         AddRight,
         LeaveOut,
         Find,
+        Replace,
         FindNext,
         FindPrevious,
         GoToLine,
@@ -186,6 +188,7 @@ impl Command {
             AddRight => "Append right change",
             LeaveOut => "Ignore change (merge)",
             Find => "Find",
+            Replace => "Replace",
             FindNext => "Next match",
             FindPrevious => "Previous match",
             GoToLine => "Go to line",
@@ -224,7 +227,7 @@ impl Command {
             FilesPanel | NextFile | PreviousFile | ShowFolders | Refresh | FilterFiles
             | ExpandFolders | CollapseFolders => "Folders",
             NextChange | PreviousChange | TakeLeft | TakeRight | AddLeft | AddRight | LeaveOut
-            | Find | FindNext | FindPrevious | GoToLine | Save | Undo | Redo
+            | Find | Replace | FindNext | FindPrevious | GoToLine | Save | Undo | Redo
             | ApplyNonConflicting => "Text",
             SideBySide | Unified | CollapseUnchanged | CompareWhitespace | TrimWhitespace
             | IgnoreWhitespace | IgnoreLineEndings | IgnoreCase | ShowWhitespace | WrapLines
@@ -246,6 +249,7 @@ impl Command {
             AddLeft => "Control+Ctrl+Shift+Right",
             AddRight => "Control+Ctrl+Shift+Left",
             LeaveOut => "Control+Ctrl+Delete",
+            Replace => "Ctrl+Alt+F",
             FindNext => "Ctrl+G",
             FindPrevious => "Ctrl+Shift+G",
             GoToLine => "Ctrl+L",
@@ -294,6 +298,7 @@ impl Command {
             AddRight => "Alt+Shift+Left",
             LeaveOut => "Alt+Delete",
             Find => "Ctrl+F",
+            Replace => "Ctrl+H",
             FindNext => "F3",
             FindPrevious => "Shift+F3",
             GoToLine => "Ctrl+G",
@@ -321,8 +326,10 @@ impl Command {
             Refresh | ExpandFolders | CollapseFolders => c.folders && !c.file,
             FilterFiles => c.folders && !c.file,
             NextChange | PreviousChange | TakeLeft | TakeRight | AddLeft | AddRight | Find
-            | FindNext | FindPrevious | GoToLine | Save | Undo | Redo | ShowWhitespace
-            | WrapLines | ScrollTogether | TabWidth2 | TabWidth4 | TabWidth8 => c.file && c.text,
+            | Replace | FindNext | FindPrevious | GoToLine | Save | Undo | Redo
+            | ShowWhitespace | WrapLines | ScrollTogether | TabWidth2 | TabWidth4 | TabWidth8 => {
+                c.file && c.text
+            }
             SideBySide | Unified | CollapseUnchanged | CompareWhitespace | TrimWhitespace
             | IgnoreWhitespace | IgnoreLineEndings | IgnoreCase | CopyPatch | SavePatch => {
                 c.file && c.text && !c.merge

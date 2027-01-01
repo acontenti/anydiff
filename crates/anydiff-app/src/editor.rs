@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::text::line_ranges;
 
@@ -26,6 +27,9 @@ impl Selection {
     }
 }
 
+/// How many edits were made in every text.
+static EDITS: AtomicU64 = AtomicU64::new(0);
+
 /// One change of the text, kept for undo and redo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Edit {
@@ -34,6 +38,8 @@ struct Edit {
     inserted: String,
     before: Selection,
     after: Selection,
+    /// Its place among the edits of every text.
+    order: u64,
 }
 
 /// A change of the text, in bytes: `removed` bytes at `at` were replaced by `inserted` bytes.
@@ -500,6 +506,7 @@ impl Editor {
             inserted: inserted.to_string(),
             before: self.selection,
             after,
+            order: EDITS.fetch_add(1, Ordering::Relaxed),
         };
         self.record(TextChange::Replace {
             at: range.start,
@@ -523,6 +530,7 @@ impl Editor {
             {
                 last.inserted.push_str(&edit.inserted);
                 last.after = edit.after;
+                last.order = edit.order;
             }
             _ => self.undo.push(vec![edit]),
         }
@@ -726,12 +734,55 @@ impl Editor {
         self.preferred_column = None;
     }
 
+    /// Replaces ranges of the text, in their order, in one step of the undo history. The last
+    /// text inserted is selected.
+    pub fn replace_ranges(&mut self, parts: &[(Range<usize>, String)]) {
+        let (Some((first, _)), Some((last, last_text))) = (parts.first(), parts.last()) else {
+            return;
+        };
+        let span = first.start..last.end;
+        let mut text = String::with_capacity(span.len());
+        let mut from = span.start;
+        for (range, new) in parts {
+            text.push_str(&self.text[from..range.start]);
+            text.push_str(new);
+            from = range.end;
+        }
+        let end = span.start + text.len();
+        let after = Selection {
+            anchor: end - last_text.len(),
+            head: end,
+        };
+        // From the last one to the first, so that each place is that of the text before.
+        for (range, new) in parts.iter().rev() {
+            self.track(range.start, range.len(), new);
+        }
+        self.replace_tracked(span, &text, after, false);
+        self.preferred_column = None;
+    }
+
     /// Replaces whole lines, with their line breaks, by `text`, and puts the cursor at the start.
     pub fn replace_lines(&mut self, lines: Range<u32>, text: &str) {
         let span = self.line_span(lines);
         let start = span.start;
         self.replace(span, text, Selection::cursor(start), false);
         self.preferred_column = None;
+    }
+
+    /// When the edit was made that undo takes back. Edits of every text count up together.
+    pub fn undo_order(&self) -> Option<u64> {
+        self.undo
+            .last()
+            .and_then(|step| step.last())
+            .map(|edit| edit.order)
+    }
+
+    /// When the edit was made that redo brings back.
+    pub fn redo_order(&self) -> Option<u64> {
+        self.redo
+            .last()
+            .and_then(|step| step.last())
+            .map(|edit| edit.order)
     }
 
     pub fn undo(&mut self) -> bool {
@@ -788,6 +839,7 @@ impl Editor {
             inserted: String::new(),
             before: self.selection,
             after: self.selection,
+            order: EDITS.fetch_add(1, Ordering::Relaxed),
         };
         self.redo.clear();
         self.undo.push(vec![edit]);

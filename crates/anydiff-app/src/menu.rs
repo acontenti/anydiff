@@ -126,6 +126,7 @@ fn menus() -> [(&'static str, Vec<Item>); 7] {
                 System("Select All", "a", CMD, sel!(selectAll:)),
                 Line,
                 Ours("Find…", "f", CMD, Press(C::Find, Key::F, CMD)),
+                Ours("Replace…", "f", ALT_CMD, Press(C::Replace, Key::H, CMD)),
                 Ours("Find Next", "g", CMD, Press(C::FindNext, Key::F3, NONE)),
                 Ours(
                     "Find Previous",
