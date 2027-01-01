@@ -94,6 +94,7 @@ impl StartScreen {
     }
 
     /// Draws the screen. Returns the sides to open, in the order of [`StartScreen::sides`].
+    /// A merge of the recent list has the file of the result after them.
     /// `restore_tabs` is the option to open the tabs of the last session.
     pub fn show(
         &mut self,
@@ -212,12 +213,30 @@ impl StartScreen {
                                     remove = Some(index);
                                 }
                                 let text = describe(sides);
+                                let hint = match sides.len() {
+                                    3 => format!("{}\nClick to fill the fields", sides.join("\n")),
+                                    _ => sides.join("\n"),
+                                };
                                 let row = ui
                                     .add(egui::Button::new(text.clone()).frame(false).truncate())
-                                    .on_hover_text(sides.join("\n"));
+                                    .on_hover_text(hint);
                                 if row.clicked() {
-                                    *self = StartScreen::with_sides(sides);
-                                    open = Some(sides.clone());
+                                    *self = match sides.as_slice() {
+                                        // The fields have no place for another output.
+                                        [_, base, _, output] if output != base => {
+                                            StartScreen::default()
+                                        }
+                                        [left, base, right, _] => StartScreen::with_sides(
+                                            &[left, base, right].map(String::clone),
+                                        ),
+                                        _ => StartScreen::with_sides(sides),
+                                    };
+                                    // A merge without its output can be one that was saved to
+                                    // another file than the base. The fields say where the
+                                    // result goes, and the user starts it.
+                                    if sides.len() != 3 {
+                                        open = Some(sides.clone());
+                                    }
                                 }
                             });
                         }
@@ -386,10 +405,20 @@ pub fn absolute(locator: &Locator) -> Locator {
     }
 }
 
+fn same_file(path: &Path, text: &str) -> bool {
+    let (one, other) = (path.canonicalize(), Path::new(text).canonicalize());
+    matches!((one, other), (Ok(one), Ok(other)) if one == other)
+}
+
 /// One line for a comparison of the recent list.
 fn describe(sides: &[String]) -> String {
     match sides {
-        [left, base, right] => format!("{left}  +  {right}  from  {base}"),
+        [left, base, right, output] if output != base => {
+            format!("{left}  +  {right}  from  {base}  into  {output}")
+        }
+        [left, base, right] | [left, base, right, _] => {
+            format!("{left}  +  {right}  from  {base}")
+        }
         _ => sides.join("  vs  "),
     }
 }
@@ -397,6 +426,8 @@ fn describe(sides: &[String]) -> String {
 /// The comparisons opened last, newest first, kept in a file, and the repositories chosen last.
 #[derive(Default)]
 pub struct Recents {
+    /// Left and right, or left, base, right and the file of the result for a merge. The merges
+    /// that versions before 0.2 wrote do not have the last one.
     pub list: Vec<Vec<String>>,
     file: Option<PathBuf>,
     pub repos: RecentRepos,
@@ -420,7 +451,7 @@ impl Recents {
             .map(|text| {
                 text.lines()
                     .map(|line| line.split('\t').map(str::to_string).collect::<Vec<_>>())
-                    .filter(|sides| sides.len() == 2 || sides.len() == 3)
+                    .filter(|sides| (2..=4).contains(&sides.len()))
                     .take(RECENT_LIMIT)
                     .collect()
             })
@@ -432,13 +463,26 @@ impl Recents {
         }
     }
 
-    /// Puts a comparison first.
-    pub fn add(&mut self, sides: &[Locator]) {
-        let sides: Vec<String> = sides.iter().map(|s| absolute(s).to_string()).collect();
+    /// Puts a comparison first. `output` is the file of the result of a merge, if it is not the
+    /// base.
+    pub fn add(&mut self, sides: &[Locator], output: Option<&Path>) {
+        let mut sides: Vec<String> = sides.iter().map(|s| absolute(s).to_string()).collect();
+        if sides.len() == 3 {
+            let output = match output {
+                // The same file can be written in two ways.
+                Some(output) if !same_file(output, &sides[1]) => {
+                    absolute(&Locator::disk(output)).to_string()
+                }
+                _ => sides[1].clone(),
+            };
+            sides.push(output);
+        }
         if sides.iter().any(|s| s.contains(['\t', '\n', '\r'])) {
             return;
         }
-        self.list.retain(|other| *other != sides);
+        self.list.retain(|other| {
+            *other != sides && (other.len() != 3 || other[..] != sides[..3.min(sides.len())])
+        });
         self.list.insert(0, sides);
         self.list.truncate(RECENT_LIMIT);
         self.save();
@@ -496,9 +540,9 @@ mod tests {
         let a = Locator::disk(dir.join("a"));
         let b = Locator::disk(dir.join("b"));
         let c = Locator::at_rev(dir.join("c"), "HEAD~1");
-        recents.add(&[a.clone(), b.clone()]);
-        recents.add(&[b.clone(), c.clone()]);
-        recents.add(&[a.clone(), b.clone()]);
+        recents.add(&[a.clone(), b.clone()], None);
+        recents.add(&[b.clone(), c.clone()], None);
+        recents.add(&[a.clone(), b.clone()], None);
         let again = Recents::load(file);
         assert_eq!(again.list.len(), 2);
         assert_eq!(again.list[0], vec![a.to_string(), b.to_string()]);

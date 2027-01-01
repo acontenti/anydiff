@@ -873,10 +873,13 @@ fn start_screen_opens_swaps_and_changes_sides() {
         repo.path().join("other.txt"),
     );
     let mut recents = anydiff_app::Recents::default();
-    recents.add(&[
-        anydiff_core::Locator::disk(repo.path().join("src")),
-        anydiff_core::Locator::at_rev(repo.path().join("src"), "HEAD~1"),
-    ]);
+    recents.add(
+        &[
+            anydiff_core::Locator::disk(repo.path().join("src")),
+            anydiff_core::Locator::at_rev(repo.path().join("src"), "HEAD~1"),
+        ],
+        None,
+    );
     let mut harness = start_harness(App::start().with_recents(recents), [1000.0, 520.0]);
     let start = harness
         .state_mut()
@@ -3698,20 +3701,72 @@ fn take_all_and_save(harness: &mut Harness<'_, App>, repo: &anydiff_testutil::Te
 }
 
 #[test]
-fn a_merge_with_its_own_output_is_not_a_recent_comparison() {
+fn a_recent_merge_is_saved_to_its_output() {
     let repo = anydiff_testutil::TestRepo::new();
-    let mut harness = open_merge(&repo, ["1\n", "0\n", "0\n2\n"]);
-    assert!(harness.state().recents().is_empty());
-    // Without an output the result goes to the base, as when it is opened from the list.
-    let file = |name: &str| anydiff_core::Locator::disk(repo.path().join(name));
-    let open = anydiff_app::Open {
-        sides: vec![file("left"), file("base"), file("right")],
-        ..Default::default()
-    };
-    let ctx = harness.ctx.clone();
-    harness.state_mut().open_tab(open, &ctx);
+    let mut harness = open_merge(&repo, ["1\nx\n", "0\nx\n", "0\nx\n2\n"]);
+    repo.write("out", "saved\n");
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    let recents = harness.state().recents();
+    assert_eq!(
+        recents,
+        [[path("left"), path("base"), path("right"), path("out")]]
+    );
+    // Opened from the list, the merge is saved to its output.
+    harness.get_by_label(egui_phosphor::regular::PLUS).click();
+    harness.run();
+    save(&mut harness, "recent_merge");
+    let row = format!(
+        "{}  +  {}  from  {}  into  {}",
+        path("left"),
+        path("right"),
+        path("base"),
+        path("out")
+    );
+    harness.get_by_label(&row).click();
+    harness.step();
     wait_until_loaded(&mut harness);
+    // The file has the result of the last time, with an edit.
+    repo.write("out", "edited\n");
+    assert_eq!(take_all_and_save(&mut harness, &repo), "edited\n");
+    save(&mut harness, "replace_result");
+    harness.get_by_label("Replace the file").click();
+    harness.run();
+    // The file also changed after the merge was opened.
+    harness.get_by_label("Overwrite the disk version").click();
+    harness.run();
+    assert_eq!(repo.read("out"), "1\nx\n2\n");
+    assert_eq!(repo.read("base"), "0\nx\n");
     assert_eq!(harness.state().recents().len(), 1);
+}
+
+#[test]
+fn a_recent_merge_without_an_output_fills_the_fields() {
+    let repo = anydiff_testutil::TestRepo::new();
+    for name in ["left", "base", "right"] {
+        repo.write(name, name);
+    }
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    let old = [path("left"), path("base"), path("right")];
+    let mut recents = anydiff_app::Recents::default();
+    recents.list.push(old.to_vec());
+    let mut harness = start_harness(App::start().with_recents(recents), [1400.0, 520.0]);
+    let row = format!("{}  +  {}  from  {}", old[0], old[2], old[1]);
+    harness.get_by_label(&row).click();
+    harness.run();
+    assert!(!harness.state().is_loading());
+    assert_eq!(harness.state_mut().start_screen().unwrap().sides(), old);
+    let merge = format!("{}  Merge", egui_phosphor::regular::ARROWS_LEFT_RIGHT);
+    harness.get_by_label(&merge).click();
+    harness.step();
+    wait_until_loaded(&mut harness);
+    // The entry has its output now, in the place of the old one.
+    let [left, base, right] = old;
+    assert_eq!(
+        harness.state().recents(),
+        [[left, base.clone(), right, base]]
+    );
+    // It is restored with the tabs of the next session, as any merge into its base.
+    assert!(harness.state().session_text().lines().count() > 1);
 }
 
 #[test]

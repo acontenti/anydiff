@@ -101,6 +101,8 @@ struct BarPress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Dialog {
     Conflict(usize),
+    /// The file of the result of a merge that is not the first one saved there.
+    Replace(usize),
     Lossy(usize),
     /// The encoding of the file does not have this character.
     Encoding(usize, char),
@@ -566,6 +568,8 @@ pub struct FileView {
     dialog: Option<Dialog>,
     /// The answers to the questions about saving that came before `dialog`.
     save_options: SaveOptions,
+    /// The next save asks first if it can replace the file of the result.
+    replaces_file: bool,
     pub message: Option<String>,
     /// A side to change, 0 for the left and 1 for the right, and whether to open the chooser
     /// of a Git point at once. The app takes it.
@@ -679,6 +683,11 @@ impl FileView {
         view
     }
 
+    /// Asks before the result of a merge replaces a file that exists.
+    pub(crate) fn ask_before_replacing(&mut self) {
+        self.replaces_file = self.merge.is_some() && !self.panes[1].is_new_file();
+    }
+
     fn with_panes(panes: Vec<Pane>, active: usize) -> FileView {
         let count = panes.len();
         let auto_wrap = panes
@@ -735,6 +744,7 @@ impl FileView {
             center_cursor: false,
             dialog: None,
             save_options: SaveOptions::default(),
+            replaces_file: false,
             message: None,
             change_request: None,
             tools: Tools::default(),
@@ -2010,6 +2020,10 @@ impl FileView {
 
     /// Saves one pane. If it needs an answer first, it opens a dialog and returns false.
     fn save(&mut self, side: usize, options: SaveOptions) -> bool {
+        if self.replaces_file {
+            self.ask_to_save(Dialog::Replace(side), options);
+            return false;
+        }
         match self.panes[side].save(options) {
             Ok(()) => {
                 self.message = None;
@@ -2121,6 +2135,13 @@ impl FileView {
                 "The file changed on disk after it was loaded.".to_string(),
                 "Overwrite the disk version",
             ),
+            Dialog::Replace(side) => (
+                side,
+                "This file exists already. The result starts from the base, without the \
+                 changes that the file has."
+                    .to_string(),
+                "Replace the file",
+            ),
             Dialog::Lossy(side) => (
                 side,
                 "Some bytes of this file could not be decoded. Saving will change them."
@@ -2151,6 +2172,7 @@ impl FileView {
             let mut options = self.save_options;
             match dialog {
                 Dialog::Conflict(_) => options.overwrite_changes = true,
+                Dialog::Replace(_) => self.replaces_file = false,
                 Dialog::Lossy(_) => options.allow_lossy = true,
                 Dialog::Encoding(..) => options.change_to_utf8 = true,
             }

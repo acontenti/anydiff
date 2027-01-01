@@ -95,6 +95,8 @@ struct Request {
     refresh: bool,
     /// The options of a folder comparison.
     compare: CompareOptions,
+    /// A merge of the recent list, whose output can have the result of the last time.
+    from_list: bool,
 }
 
 impl Request {
@@ -242,6 +244,7 @@ impl ClosedTab {
                 remember: false,
                 texts: Texts::default(),
                 refresh: false,
+                from_list: false,
             },
             files,
             shown,
@@ -415,6 +418,7 @@ impl Session {
                 remember: true,
                 texts: Texts::default(),
                 refresh: false,
+                from_list: false,
             },
             ctx,
         );
@@ -440,6 +444,7 @@ impl Session {
                 remember: true,
                 texts: Texts::default(),
                 refresh: false,
+                from_list: false,
             },
             ctx,
         );
@@ -778,12 +783,16 @@ impl Session {
             }
             self.shown_request = Some(request.clone());
             self.screen = screen_for(loaded, self.options, self.mode, self.collapse, self.display);
-            // The list has only the sides: a merge would open again without its output.
-            if request.remember
-                && request.saves_to_base()
-                && request.texts.iter().all(Option::is_none)
+            if request.from_list
+                && let Screen::Ready {
+                    file: Some(view), ..
+                } = &mut self.screen
             {
-                self.recents.borrow_mut().add(&request.sides);
+                view.ask_before_replacing();
+            }
+            if request.remember && request.texts.iter().all(Option::is_none) {
+                let output = request.output.as_deref();
+                self.recents.borrow_mut().add(&request.sides, output);
             }
             self.sides = request.sides;
             self.window_title = window_title(&self.sides);
@@ -950,6 +959,7 @@ impl Session {
                     remember: true,
                     texts: [right_text, left_text],
                     refresh: false,
+                    from_list: false,
                 },
                 ctx,
             );
@@ -987,6 +997,7 @@ impl Session {
                     remember: true,
                     texts,
                     refresh: false,
+                    from_list: false,
                 },
                 ctx,
             );
@@ -1160,6 +1171,7 @@ impl Session {
                     remember: false,
                     texts: Texts::default(),
                     refresh: true,
+                    from_list: false,
                 },
                 &ctx,
             );
@@ -1642,6 +1654,7 @@ impl Session {
                 remember: false,
                 texts: Texts::default(),
                 refresh: false,
+                from_list: false,
             },
             ctx,
         );
@@ -1860,6 +1873,7 @@ impl Session {
                 remember: true,
                 texts: Texts::default(),
                 refresh: false,
+                from_list: false,
             };
             tab.open(request, ctx);
         }
@@ -2078,9 +2092,17 @@ impl Session {
         self.zoom
     }
 
-    /// Opens the sides that the start screen gives.
+    /// Opens the sides that the start screen gives, with the file of the result after those of
+    /// a merge of the recent list.
     fn open_start_sides(&mut self, texts: &[String], ctx: &egui::Context) {
         self.open_after_load = None;
+        let (texts, output) = match texts {
+            // A merge into the base is the same as one without an output.
+            [sides @ .., output] if sides.len() == 3 => {
+                (sides, (*output != sides[1]).then(|| PathBuf::from(output)))
+            }
+            _ => (texts, None),
+        };
         let sides: Vec<Locator> = texts
             .iter()
             .map(|t| crate::start::parse_locator(t))
@@ -2092,7 +2114,8 @@ impl Session {
             Request {
                 compare: CompareOptions::default(),
                 sides,
-                output: None,
+                from_list: output.is_some(),
+                output,
                 over_folders: false,
                 missing_ok: false,
                 remember: true,
@@ -2140,6 +2163,7 @@ impl Session {
                             remember: true,
                             texts: Texts::default(),
                             refresh: false,
+                            from_list: false,
                         },
                         ctx,
                     );
@@ -3568,6 +3592,7 @@ mod tests {
             remember: false,
             texts: Texts::default(),
             refresh: false,
+            from_list: false,
             compare: CompareOptions::default(),
         };
         let open = |name: &str| file_input(&Source::open(&file(name)).unwrap()).unwrap();
@@ -3724,6 +3749,7 @@ mod tests {
             remember: false,
             texts: Texts::default(),
             refresh: false,
+            from_list: false,
             compare: options.clone(),
         };
         let open = |name: &str| Source::open(&side(name)).unwrap();
