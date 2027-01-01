@@ -19,6 +19,7 @@ use crate::history_panel::HistoryPanel;
 use crate::instance::{self, Open, Registration, Starting};
 use crate::palette::{self, Outcome, Palette, Sheet};
 use crate::settings::{STORAGE_KEY, Settings};
+use crate::settings_window::{self, SettingsWindow, Values};
 use crate::start::{Recents, StartScreen};
 use crate::theme;
 use crate::window;
@@ -39,6 +40,8 @@ pub struct App {
     sheet: bool,
     /// The About window, while it is open.
     about: Option<About>,
+    /// The settings window, while it is open.
+    settings: Option<SettingsWindow>,
     /// The comparisons that other anydiff commands send to this window.
     incoming: Option<Incoming>,
     /// The window had the focus in the last frame.
@@ -74,6 +77,7 @@ impl App {
             palette: None,
             sheet: false,
             about: None,
+            settings: None,
             incoming: None,
             focused: false,
             close_asked: false,
@@ -393,14 +397,18 @@ impl App {
             && about.take_keys(&ctx)
         {
             self.about = None;
+        } else if self.settings.is_some() && settings_window::take_keys(&ctx) {
+            self.settings = None;
         }
-        let (palette_key, sheet_key) = ctx.input_mut(|i| {
+        let (palette_key, sheet_key, settings_key) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::P),
                 i.consume_key(Modifiers::NONE, Key::F1),
+                i.consume_key(Modifiers::COMMAND, Key::Comma),
             )
         });
-        let overlay = self.palette.is_some() || self.sheet || self.about.is_some();
+        let overlay =
+            self.palette.is_some() || self.sheet || self.about.is_some() || self.settings.is_some();
         // A question of the tab, such as the one about unsaved edits, is answered first.
         let question = !overlay && crate::app::dialog_is_open(&ctx);
         if !overlay && !question {
@@ -410,6 +418,8 @@ impl App {
             command = Some(Command::Palette);
         } else if sheet_key && !question {
             command = Some(Command::Shortcuts);
+        } else if settings_key && !question {
+            command = Some(Command::Settings);
         }
         // A window that a merge tool waits for stays on its merge.
         let free = !self.tab().is_merge_tool();
@@ -466,6 +476,7 @@ impl App {
         {
             self.about = None;
         }
+        self.show_settings(&ctx);
         if let Some(command) = command.filter(|c| c.available(&context)) {
             event = event.or(self.run_command(command, &ctx));
         }
@@ -526,6 +537,37 @@ impl App {
         if now != drawn || self.shown_in_strip(&strip) != index {
             ctx.request_repaint();
         }
+    }
+
+    /// Draws the settings window, if it is open, and applies what it changes to every tab.
+    fn show_settings(&mut self, ctx: &egui::Context) {
+        let now = self.settings();
+        let Some(window) = &mut self.settings else {
+            return;
+        };
+        let old = Values {
+            theme: ctx.options(|o| o.theme_preference),
+            zoom: now.zoom,
+            display: now.display,
+            restore_tabs: now.restore_tabs,
+        };
+        let mut new = old;
+        if window.show(ctx, &mut new) {
+            self.settings = None;
+        }
+        if new.theme != old.theme {
+            ctx.set_theme(new.theme);
+        }
+        if new.zoom != old.zoom {
+            self.tab_mut().set_zoom(new.zoom, ctx);
+        }
+        if new.display != old.display {
+            for tab in &mut self.tabs {
+                tab.change_display(old.display, new.display);
+            }
+            crate::text::set_tab_width(new.display.tab_width);
+        }
+        self.tab().restore_tabs.set(new.restore_tabs);
     }
 
     /// The tabs that can be opened again in the next session, one line each, and the line of
@@ -595,6 +637,7 @@ impl App {
             Command::Palette => {
                 self.sheet = false;
                 self.about = None;
+                self.settings = None;
                 self.palette = match self.palette {
                     Some(_) => None,
                     None => Some(Palette::new()),
@@ -603,12 +646,23 @@ impl App {
             Command::Shortcuts => {
                 self.palette = None;
                 self.about = None;
+                self.settings = None;
                 self.sheet = !self.sheet;
             }
             Command::About => {
                 self.palette = None;
                 self.sheet = false;
+                self.settings = None;
                 self.about = Some(About::default());
+            }
+            Command::Settings => {
+                self.palette = None;
+                self.sheet = false;
+                self.about = None;
+                self.settings = match self.settings {
+                    Some(_) => None,
+                    None => Some(SettingsWindow::default()),
+                };
             }
             Command::NewTab => return Some(TabEvent::New),
             Command::CloseTab => return Some(TabEvent::Close(self.shown_target())),

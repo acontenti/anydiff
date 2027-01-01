@@ -14,8 +14,6 @@ The About window shows the version, the copyright, the link to the repository an
   - The point is the working tree on disk, the staged files, a branch, a remote branch, a tag or a commit. The commits are those of the branch chosen last, newest first. The field above the list filters it, and a revision such as `HEAD~3` typed there is offered too. A double click uses a point at once.
   - The path is the whole repository unless a folder or file is chosen with Browse.
   - On an empty field the dialog starts from the other side, with its repository and path.
-- "Open the tabs of the last session at start", at the bottom of the start screen or in the command palette, opens again the tabs of the window closed last when anydiff starts without files, with the file of the folders that was open. Tabs of pasted text and windows of a merge tool are not kept.
-- On Windows, the option `Show "Compare with anydiff" in the menu of Explorer` of the start screen adds anydiff to the menu of a right click on a file or folder. Windows 11 shows it under "Show more options". With two files or folders selected it compares them. With one, the start screen has it as the left side, and the next one chosen from the menu is the right side. The option is for the user, and it starts the executable that added it: after the executable moves, turn it on again.
 - The start screen lists the last 12 comparisons. Click one to open it again. A merge is saved to the same file as before, and asks first if that file exists and is not the base. A merge listed by version 0.1 has no such file, so a click only fills the fields. The list is kept in `recent.txt` in the `anydiff` folder of the data folder of the user: `%APPDATA%` on Windows, `~/Library/Application Support` on macOS and `~/.local/share` on Linux.
 - The last 12 repositories chosen in the Git dialog are kept in `repositories.txt` in the same folder.
 - The `+` button of the title bar, or Ctrl+T, opens a new tab with the start screen, filled with the sides of the comparison shown.
@@ -35,6 +33,11 @@ The About window shows the version, the copyright, the link to the repository an
 
 ## Preferences
 
+- The gear of the title bar, or Ctrl+Comma, opens the settings. They apply to every tab at once and are kept for the next time.
+  - The theme and the size of the text.
+  - Spaces and tabs as marks, the wrap of long lines, the sides that scroll together and the width of a tab. The sliders button of the toolbar changes the same for one comparison.
+  - "Open the tabs of the last session at start" opens again the tabs of the window closed last when anydiff starts without files, with the file of the folders that was open. Tabs of pasted text and windows of a merge tool are not kept.
+  - On Windows, `Show "Compare with anydiff" in the menu of Explorer` adds anydiff to the menu of a right click on a file or folder. Windows 11 shows it under "Show more options". With two files or folders selected it compares them. With one, the start screen has it as the left side, and the next one chosen from the menu is the right side. The option is for the user, and it starts the executable that added it: after the executable moves, turn it on again.
 - Ctrl+Plus and Ctrl+Minus make the text larger and smaller, and Ctrl+0 sets the normal size.
 - F1, or the question mark of the title bar, shows the keyboard shortcuts. Ctrl+Shift+P opens the command palette: type words of the name of a command, or its keys, choose it with the arrows and run it with Enter or a click. It lists only the commands that work on the screen, also those without keys, such as the view options. On macOS, Cmd takes the place of Ctrl, except for the keys below.
 - The window keeps its size, position, theme, text size, view mode, the hiding of unchanged lines and comparison options, including the pattern of ignored lines, for the next time, in `app.ron` in the same `anydiff` folder as the recent list. On Windows that file is in `anydiff\data`.

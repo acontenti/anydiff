@@ -66,6 +66,8 @@ fn menus() -> [(&'static str, Vec<Item>); 7] {
             vec![
                 run("About anydiff", C::About),
                 Line,
+                Ours("Settings…", ",", CMD, Press(C::Settings, Key::Comma, CMD)),
+                Line,
                 System("Hide anydiff", "h", CMD, sel!(hide:)),
                 System("Hide Others", "h", ALT_CMD, sel!(hideOtherApplications:)),
                 System("Show All", "", NONE, sel!(unhideAllApplications:)),

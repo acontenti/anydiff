@@ -2728,6 +2728,54 @@ fn a_patch_of_a_link_and_of_a_new_file_of_a_folder() {
     assert_eq!(repo.read("old/sub/add.txt"), "new\n");
 }
 
+#[test]
+fn settings_apply_to_every_tab() {
+    use egui::{Key, Modifiers};
+    use egui_phosphor::regular as icon;
+    let text = |name: &str| input(name, "one\ttab\n");
+    let app = App::from_loaded(Loaded::Files(text("a.txt"), text("b.txt")));
+    let mut harness = start_harness(app, [1000.0, 640.0]);
+    press(&mut harness, Modifiers::COMMAND, Key::T);
+    press(&mut harness, Modifiers::COMMAND, Key::Comma);
+    harness.get_by_label("Show spaces and tabs").click();
+    harness.run();
+    harness.get_by_label("8").click();
+    harness.run();
+    harness
+        .get_by_label("Open the tabs of the last session at start")
+        .click();
+    harness.run();
+    harness.get_by_label("Dark").click();
+    harness.run();
+    // The window has the Larger text button, and the title bar another plus.
+    let larger = harness.get_all_by_label(icon::PLUS).last().unwrap();
+    larger.click();
+    harness.run();
+    save(&mut harness, "settings_dark");
+    harness.get_by_label("Light").click();
+    harness.run();
+    save(&mut harness, "settings_light");
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    assert!(harness.query_by_label("Show spaces and tabs").is_none());
+    let settings = harness.state().settings();
+    assert_eq!(settings.theme, egui::ThemePreference::Light);
+    assert_eq!(settings.zoom, 1.1);
+    assert!(settings.restore_tabs);
+
+    // The first tab was open before the change.
+    press(&mut harness, Modifiers::COMMAND, Key::Tab);
+    let display = harness.state_mut().file_view().unwrap().display();
+    assert!(display.whitespace);
+    assert_eq!(display.tab_width, 8);
+    assert!(display.sync_scroll);
+    // The gear opens the settings, and the same keys close them.
+    harness.get_by_label(icon::GEAR).click();
+    harness.run();
+    assert!(harness.query_by_label("Show spaces and tabs").is_some());
+    press(&mut harness, Modifiers::COMMAND, Key::Comma);
+    assert!(harness.query_by_label("Show spaces and tabs").is_none());
+}
+
 /// Types in the field that has the keyboard.
 fn type_text(harness: &mut Harness<'_, App>, text: &str) {
     harness.event(egui::Event::Text(text.to_string()));

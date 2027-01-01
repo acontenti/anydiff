@@ -144,6 +144,11 @@ struct Load {
     request: Request,
 }
 
+/// The value of an option now if it is not the one that was given, or else the saved one.
+fn choose<T: PartialEq>(now: T, given: T, saved: T) -> T {
+    if now == given { saved } else { now }
+}
+
 /// True if a question or a dialog is above the rest of the window. The keys belong to it.
 pub(crate) fn dialog_is_open(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.top_modal_layer().is_some())
@@ -487,9 +492,6 @@ impl Session {
     /// The options for the next time. Those of the command line are for its comparison, except the
     /// ones that the user changed.
     fn saved_options(&self) -> DiffOptions {
-        fn choose<T: PartialEq>(now: T, given: T, saved: T) -> T {
-            if now == given { saved } else { now }
-        }
         let (now, Some([given, saved])) = (self.options, self.given_options) else {
             return self.options;
         };
@@ -518,6 +520,28 @@ impl Session {
             files_panel_width: self.files_panel_width,
             history_details: self.history_details,
             restore_tabs: self.restore_tabs.get(),
+        }
+    }
+
+    /// Changes how the text of every file of the tab is shown, where `new` is not as `old`.
+    pub(crate) fn change_display(&mut self, old: Display, new: Display) {
+        let change = |display: Display| Display {
+            whitespace: choose(new.whitespace, old.whitespace, display.whitespace),
+            tab_width: choose(new.tab_width, old.tab_width, display.tab_width),
+            wrap: choose(new.wrap, old.wrap, display.wrap),
+            sync_scroll: choose(new.sync_scroll, old.sync_scroll, display.sync_scroll),
+        };
+        self.display = change(self.display);
+        let shown = match &mut self.screen {
+            Screen::Ready { file, .. } => file.as_mut(),
+            Screen::Start(_) => None,
+        };
+        let parked = self
+            .file_tabs
+            .iter_mut()
+            .filter_map(|tab| tab.view.as_mut());
+        for view in shown.into_iter().chain(parked) {
+            view.set_display(change(view.display()));
         }
     }
 
@@ -1107,9 +1131,7 @@ impl Session {
                     ui.colored_label(ui.visuals().error_fg_color, error);
                 }
                 Screen::Start(start) => {
-                    let mut restore = self.restore_tabs.get();
-                    open = start.show(ui, &mut self.recents.borrow_mut(), &mut restore);
-                    self.restore_tabs.set(restore);
+                    open = start.show(ui, &mut self.recents.borrow_mut());
                     if std::mem::take(&mut start.about) {
                         self.command = Some(Command::About);
                     }
@@ -1944,7 +1966,7 @@ impl Session {
         self.zoom = zoom;
     }
 
-    fn set_zoom(&mut self, zoom: f32, ctx: &egui::Context) {
+    pub(crate) fn set_zoom(&mut self, zoom: f32, ctx: &egui::Context) {
         if zoom != self.zoom {
             self.zoom = zoom;
             theme::set_zoom(ctx, zoom);
@@ -2400,6 +2422,13 @@ impl Session {
                         .clicked()
                     {
                         action = TitleAction::Command(Command::Shortcuts);
+                    }
+                    if ui
+                        .button(icon::GEAR)
+                        .on_hover_text(Command::Settings.hint("Settings"))
+                        .clicked()
+                    {
+                        action = TitleAction::Command(Command::Settings);
                     }
                     if !on_start
                         && ui

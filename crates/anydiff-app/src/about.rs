@@ -128,7 +128,7 @@ impl About {
 }
 
 /// The X at the right of the header of the window. Returns true when clicked.
-fn close_button(ui: &mut egui::Ui) -> bool {
+pub fn close_button(ui: &mut egui::Ui) -> bool {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.add(egui::Button::new(egui_phosphor::regular::X).frame(false))
             .on_hover_text("Close (Esc)")

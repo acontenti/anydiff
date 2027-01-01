@@ -25,6 +25,7 @@ pub mod point_picker;
 mod quit;
 mod ref_names;
 mod settings;
+mod settings_window;
 mod start;
 #[cfg(target_os = "macos")]
 mod system_buttons;

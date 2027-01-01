@@ -33,7 +33,7 @@ Download the archive for your system from the [releases](https://github.com/acon
 
 Each release also has a `SHA256SUMS` file.
 
-- On Windows, `anydiff --explorer-menu add` adds "Compare with anydiff" to the menu of a right click on files and folders. The start screen has an option for it too.
+- On Windows, `anydiff --explorer-menu add` adds "Compare with anydiff" to the menu of a right click on files and folders. The settings have an option for it too.
 - On Linux the window needs `libxkbcommon-x11` for X11, or `libwayland-client` for Wayland, and OpenGL. Desktop installations have them. On Debian and Ubuntu the packages are `libxkbcommon-x11-0` and `libgl1`.
 - On macOS the app is not signed by a developer that Apple knows, so macOS does not open it the first time. Then click Open Anyway in System Settings, under Privacy & Security, as [Apple describes](https://support.apple.com/en-us/102445).
 - To use the `anydiff` command in a macOS terminal, run `sudo ln -s /Applications/anydiff.app/Contents/MacOS/anydiff /usr/local/bin/anydiff`.

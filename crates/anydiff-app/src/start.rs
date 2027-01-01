@@ -25,9 +25,6 @@ pub struct StartScreen {
     pub about: bool,
     /// When the command started that gave the left side.
     pub(crate) left_started: Option<std::time::SystemTime>,
-    /// The menu of Explorer has the item of anydiff. None until the registry is read.
-    #[cfg(windows)]
-    in_explorer: Option<bool>,
 }
 
 impl StartScreen {
@@ -95,13 +92,7 @@ impl StartScreen {
 
     /// Draws the screen. Returns the sides to open, in the order of [`StartScreen::sides`].
     /// A merge of the recent list has the file of the result after them.
-    /// `restore_tabs` is the option to open the tabs of the last session.
-    pub fn show(
-        &mut self,
-        ui: &mut Ui,
-        recents: &mut Recents,
-        restore_tabs: &mut bool,
-    ) -> Option<Vec<String>> {
+    pub fn show(&mut self, ui: &mut Ui, recents: &mut Recents) -> Option<Vec<String>> {
         use egui_phosphor::regular as icon;
         let mut open = None;
         let width = ui.available_width().min(720.0);
@@ -244,14 +235,6 @@ impl StartScreen {
                             recents.remove(index);
                         }
                     }
-                    ui.add_space(16.0);
-                    ui.checkbox(restore_tabs, "Open the tabs of the last session at start")
-                        .on_hover_text(
-                            "When anydiff starts without files to compare, \
-                             it opens again the tabs that were open when it was closed",
-                        );
-                    #[cfg(windows)]
-                    self.explorer_option(ui);
                     ui.add_space(32.0);
                     self.about |= crate::about::footer(ui);
                 });
@@ -270,33 +253,6 @@ impl StartScreen {
             }
         }
         open
-    }
-
-    /// The option that adds anydiff to the menu of Explorer, and removes it.
-    #[cfg(windows)]
-    fn explorer_option(&mut self, ui: &mut Ui) {
-        use crate::explorer;
-        let on = self.in_explorer.get_or_insert_with(explorer::is_added);
-        let label = format!("Show \"{}\" in the menu of Explorer", explorer::ITEM);
-        let changed = ui
-            .checkbox(on, label)
-            .on_hover_text(
-                "A right click on a file or folder has the item. On Windows 11 it is under \
-                 \"Show more options\". With two files selected it compares them. With one \
-                 file it waits for the other one.",
-            )
-            .changed();
-        if changed {
-            let result = if *on {
-                explorer::add()
-            } else {
-                explorer::remove()
-            };
-            if let Err(error) = result {
-                self.error = Some(format!("Cannot change the menu of Explorer: {error}"));
-                self.in_explorer = None;
-            }
-        }
     }
 
     /// The text of a field: 0 left, 1 base, 2 right.

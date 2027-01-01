@@ -15,6 +15,7 @@ pub enum Command {
     ZoomOut,
     ZoomReset,
     Theme,
+    Settings,
     About,
     SwapSides,
     ChangeLeft,
@@ -84,7 +85,7 @@ use Command::*;
 
 impl Command {
     /// Every command, in the order of the sheet.
-    pub const ALL: [Command; 51] = [
+    pub const ALL: [Command; 52] = [
         Palette,
         Shortcuts,
         NewTab,
@@ -96,6 +97,7 @@ impl Command {
         ZoomOut,
         ZoomReset,
         Theme,
+        Settings,
         About,
         SwapSides,
         ChangeLeft,
@@ -152,6 +154,7 @@ impl Command {
             ZoomOut => "Smaller text",
             ZoomReset => "Normal size of the text",
             Theme => "Next theme: system, light, dark",
+            Settings => "Settings",
             About => "About anydiff",
             SwapSides => "Swap the left and right sides",
             ChangeLeft => "Compare another file or folder as the left side",
@@ -198,7 +201,9 @@ impl Command {
     /// The group of the command in the sheet.
     pub fn group(self) -> &'static str {
         match self {
-            Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme | About => "Window",
+            Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme | Settings | About => {
+                "Window"
+            }
             NewTab | CloseTab | ReopenTab | NextTab | PreviousTab | RestoreTabs => "Tabs",
             SwapSides | ChangeLeft | ChangeRight | History | CopyPatch | SavePatch => "Comparison",
             FilesPanel | NextFile | PreviousFile | ShowFolders | Refresh | FilterFiles
@@ -254,6 +259,7 @@ impl Command {
             ZoomIn => "Ctrl+Plus",
             ZoomOut => "Ctrl+Minus",
             ZoomReset => "Ctrl+0",
+            Settings => "Ctrl+,",
             FilesPanel => "Ctrl+B",
             NextFile => "Alt+Down",
             PreviousFile => "Alt+Up",
@@ -277,7 +283,7 @@ impl Command {
     pub fn available(self, c: &Context) -> bool {
         let free = !c.merge_tool;
         match self {
-            Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme | About => true,
+            Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme | Settings | About => true,
             NewTab | RestoreTabs => free,
             CloseTab => free,
             ReopenTab => free && c.closed_tabs,
