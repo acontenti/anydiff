@@ -666,8 +666,9 @@ fn open_window() -> Result<()> {
     let program = program.canonicalize()?;
     let mut command = Command::new(program);
     command
-        .args(std::env::args_os().skip(1))
+        // After `--` it would be a path.
         .arg("--window-process")
+        .args(std::env::args_os().skip(1))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

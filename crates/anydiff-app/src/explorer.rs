@@ -1,6 +1,6 @@
 //! The item of anydiff in the menu that Explorer shows for a file or a folder.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use windows_registry::{CURRENT_USER, Key};
 
@@ -33,7 +33,14 @@ pub fn is_added() -> bool {
 
 fn program() -> Result<String, String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
-    Ok(program.display().to_string())
+    Ok(without_console(program).display().to_string())
+}
+
+/// The `anydiffw.exe` in the folder of this program, if it is there: Windows opens no console
+/// for it.
+fn without_console(program: PathBuf) -> PathBuf {
+    let other = program.with_file_name("anydiffw.exe");
+    if other.is_file() { other } else { program }
 }
 
 fn command(program: &str) -> String {
@@ -71,6 +78,17 @@ fn is_in(root: &Key, program: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_program_without_a_console_is_used_if_it_is_there() {
+        let dir = std::env::temp_dir().join(format!("anydiff-explorer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (program, other) = (dir.join("anydiff.exe"), dir.join("anydiffw.exe"));
+        assert_eq!(without_console(program.clone()), program);
+        std::fs::write(&other, "").unwrap();
+        assert_eq!(without_console(program), other);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_item_is_added_changed_and_removed() {

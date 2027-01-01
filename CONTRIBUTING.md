@@ -52,3 +52,4 @@ Each window takes comparisons on a named pipe on Windows, and on a socket in the
 | `anydiff-app` | Window, with egui |
 | `anydiff-core` | Sources, diff, folder matching and history |
 | `anydiff-testutil` | Temporary Git repositories for tests |
+| `anydiffw` | Starts `anydiff` without a console on Windows |
