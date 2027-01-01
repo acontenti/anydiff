@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use anydiff_core::content::{encode, missing_character};
-use anydiff_core::diff::diff;
+use anydiff_core::diff::diff_aligned;
 use anydiff_core::{
     ChunkKind, DiffOptions, Merge, MergeChunk, MovedBlock, TextDiff, TextFormat, Whitespace,
     moved_blocks,
@@ -224,8 +224,9 @@ struct Compared {
 }
 
 impl Compared {
-    fn new(left: &str, right: &str, options: &DiffOptions) -> Compared {
-        let diff = diff(left, right, options);
+    /// Compares two texts, with the pairs of `aligned` lines side by side.
+    fn new(left: &str, right: &str, options: &DiffOptions, aligned: &[(u32, u32)]) -> Compared {
+        let diff = diff_aligned(left, right, options, aligned);
         Compared {
             moved: moved_blocks(left, right, &diff.hunks, options),
             diff,
@@ -657,6 +658,12 @@ pub struct FileView {
     auto_wrap: bool,
     /// Left lines that stay visible when unchanged lines are collapsed, in order and apart.
     opened: Vec<Range<u32>>,
+    /// Left and right lines that the user put side by side, in order.
+    aligned: Vec<(u32, u32)>,
+    /// The pane and the line that wait for a line of the other pane to go with.
+    aligning: Option<(usize, u32)>,
+    /// The version and the count of lines of each text that `opened` and `aligned` are of.
+    lines_of: [(u64, u32); 2],
     /// The collapsed lines of the side by side view.
     folds: Vec<Fold>,
     /// The pointer pressed a collapsed run and still holds the button.
@@ -873,6 +880,9 @@ impl FileView {
             menu_line: None,
             auto_wrap,
             opened: Vec::new(),
+            aligned: Vec::new(),
+            aligning: None,
+            lines_of: [(u64::MAX, 0); 2],
             folds: Vec::new(),
             fold_press: false,
             heads: vec![0; count],
@@ -966,28 +976,84 @@ impl FileView {
         self.build_rows();
     }
 
-    /// Moves the opened lines with the edits of the left text since the last comparison.
-    fn move_opened_lines(&mut self) {
-        let editor = &self.panes[0].editor;
-        let Some(changes) = editor.changes_since(self.diff_versions[0]) else {
-            return;
-        };
-        let first = changes.iter().filter_map(|change| match change {
-            TextChange::Replace { at, .. } => Some(*at),
-            TextChange::Reset => None,
+    /// Moves the opened and the aligned lines with the edits of the texts.
+    fn follow_edits(&mut self) {
+        let edits = [0, 1].map(|pane| {
+            let editor = &self.panes[pane].editor;
+            let (version, lines) = self.lines_of[pane];
+            self.lines_of[pane] = (editor.version(), editor.lines().len() as u32);
+            let changes = editor.changes_since(version).unwrap_or_default();
+            let first = changes.iter().filter_map(|change| match change {
+                TextChange::Replace { at, .. } => Some(*at),
+                TextChange::Reset => None,
+            });
+            let line = first.min().map(|at| editor.line_of(at) as u32)?;
+            Some((line, editor.lines().len() as i64 - i64::from(lines)))
         });
-        let Some(line) = first.min().map(|at| editor.line_of(at) as u32) else {
-            return;
-        };
-        let added = editor.lines().len() as i64 - i64::from(self.links[0].blocks.left_len);
-        let moved = |at: u32| match at > line {
-            true => (i64::from(at) + added).max(i64::from(line)) as u32,
-            false => at,
+        let moved = |pane: usize, at: u32| match edits[pane] {
+            Some((line, added)) if at > line => (i64::from(at) + added).max(i64::from(line)) as u32,
+            _ => at,
         };
         for opened in &mut self.opened {
-            *opened = moved(opened.start)..moved(opened.end);
+            *opened = moved(0, opened.start)..moved(0, opened.end);
         }
         self.opened.retain(|opened| !opened.is_empty());
+        for (left, right) in &mut self.aligned {
+            (*left, *right) = (moved(0, *left), moved(1, *right));
+        }
+        // Lines that the edits removed can leave two pairs at one line.
+        self.aligned
+            .dedup_by(|next, pair| next.0 <= pair.0 || next.1 <= pair.1);
+    }
+
+    /// Puts a left and a right line side by side. The pairs that cross them go away.
+    pub fn align(&mut self, left: u32, right: u32) {
+        let before = |a: &(u32, u32), b: &(u32, u32)| a.0 < b.0 && a.1 < b.1;
+        let pair = (left, right);
+        self.aligned
+            .retain(|other| before(other, &pair) || before(&pair, other));
+        let at = self.aligned.partition_point(|other| other.0 < left);
+        self.aligned.insert(at, pair);
+        self.recompute_now();
+    }
+
+    /// The pairs of lines that the user put side by side.
+    pub fn aligned_lines(&self) -> &[(u32, u32)] {
+        &self.aligned
+    }
+
+    /// The items of the menu of the text that put its line side by side with another.
+    fn align_items(&mut self, ui: &mut Ui) {
+        use egui_phosphor::regular as icon;
+        let Some((pane, line)) = self.menu_line else {
+            return;
+        };
+        let pair = self
+            .aligned
+            .iter()
+            .position(|&(left, right)| [left, right][pane] == line);
+        let before = self.aligned.len();
+        let item = |ui: &mut Ui, icon: &str, text: &str| {
+            let clicked = ui.button(format!("{icon}  {text}")).clicked();
+            if clicked {
+                ui.close();
+            }
+            clicked
+        };
+        if item(ui, icon::ARROWS_HORIZONTAL, "Align line with...") {
+            self.aligning = Some((pane, line));
+        }
+        if let Some(pair) = pair
+            && item(ui, icon::X, "Remove alignment")
+        {
+            self.aligned.remove(pair);
+        }
+        if before > 1 && item(ui, icon::X, "Remove all alignments") {
+            self.aligned.clear();
+        }
+        if self.aligned.len() != before {
+            self.recompute_now();
+        }
     }
 
     /// The collapsed run with a line of a pane.
@@ -1207,7 +1273,7 @@ impl FileView {
             return None;
         }
         let texts = [0, 1].map(|side| self.panes[side].editor.text());
-        let mut result = diff(texts[0], texts[1], &self.options);
+        let mut result = diff_aligned(texts[0], texts[1], &self.options, &self.aligned);
         if result.is_empty() {
             return None;
         }
@@ -1226,7 +1292,7 @@ impl FileView {
                 && hunk.left.is_empty() != hunk.right.is_empty()
         });
         if bom && moved {
-            result = diff(&left, &right, &self.options);
+            result = diff_aligned(&left, &right, &self.options, &self.aligned);
         }
         let name = self.patch_name();
         // As Git does, a tab after a name with spaces marks its end.
@@ -2347,8 +2413,14 @@ impl FileView {
     }
 
     fn recompute_now(&mut self) {
+        self.follow_edits();
         let (left, right) = (&self.panes[0], &self.panes[1]);
-        let result = Compared::new(left.editor.text(), right.editor.text(), &self.options);
+        let result = Compared::new(
+            left.editor.text(),
+            right.editor.text(),
+            &self.options,
+            &self.aligned,
+        );
         self.diff_job = None;
         self.apply_diff([left.editor.version(), right.editor.version()], result);
     }
@@ -2378,6 +2450,8 @@ impl FileView {
             self.recompute_now();
             return;
         }
+        self.follow_edits();
+        let aligned = self.aligned.clone();
         let (sender, receiver) = channel();
         let texts = [
             self.panes[0].editor.text().to_string(),
@@ -2386,7 +2460,7 @@ impl FileView {
         let options = self.options;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let result = Compared::new(&texts[0], &texts[1], &options);
+            let result = Compared::new(&texts[0], &texts[1], &options, &aligned);
             let _ = sender.send((versions, result));
             ctx.request_repaint();
         });
@@ -2394,7 +2468,6 @@ impl FileView {
     }
 
     fn apply_diff(&mut self, versions: [u64; 2], result: Compared) {
-        self.move_opened_lines();
         self.diff_versions = versions;
         self.diff = result.diff;
         self.moved = result.moved;
@@ -2737,7 +2810,11 @@ impl FileView {
                 );
             });
         });
-        let escape = self.dialog.is_none() && closes_a_bar(ui.ctx());
+        let mut escape = self.dialog.is_none() && closes_a_bar(ui.ctx());
+        if escape && self.aligning.take().is_some() {
+            ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            escape = false;
+        }
         self.find_bar(ui, escape);
         self.go_to_bar(ui);
     }
@@ -3661,6 +3738,7 @@ impl FileView {
             self.draw_connectors(&painter, &geometry, link, &palette);
         }
         self.draw_current_outline(&painter, &geometry, &palette);
+        self.draw_aligned(&painter, &geometry, &palette);
         for link in 0..self.links.len() {
             self.draw_transfer_buttons(ui, &geometry, link, &palette);
         }
@@ -4015,6 +4093,21 @@ impl FileView {
             }
             return;
         }
+        if let Some((pane, line)) = self.aligning {
+            if ui.input(|i| i.pointer.primary_pressed()) && response.hovered() {
+                self.aligning = None;
+                let other = self.panes[side]
+                    .editor
+                    .line_of(self.hit(ui, side, geometry, font, point));
+                match pane {
+                    _ if pane == side => {}
+                    0 => self.align(line, other as u32),
+                    _ => self.align(other as u32, line),
+                }
+                self.update_rows(geometry);
+            }
+            return;
+        }
         let shift = ui.input(|i| i.modifiers.shift);
         if response.clicked() || response.drag_started() {
             response.request_focus();
@@ -4118,6 +4211,8 @@ impl FileView {
                 }
             }
             if self.merge.is_none() {
+                ui.separator();
+                self.align_items(ui);
                 ui.separator();
                 self.patch_items(ui);
             }
@@ -4866,6 +4961,35 @@ impl FileView {
         ));
     }
 
+    /// Draws a line above each pair of lines that the user put side by side, and an outline
+    /// around the line that waits for the other one.
+    fn draw_aligned(&self, painter: &egui::Painter, geometry: &Geometry, palette: &Palette) {
+        let y = |pane: usize, line: u32| {
+            let row = self.row_of(pane, line) - self.offsets[pane];
+            let top = geometry.panes[pane].top() + row * geometry.line_height;
+            snap_line(top, 1.0, painter.pixels_per_point())
+        };
+        let body = geometry.panes[0].union(geometry.panes[self.panes.len() - 1]);
+        let painter = painter.with_clip_rect(body);
+        let stroke = Stroke::new(1.0, palette.current);
+        for &(left, right) in &self.aligned {
+            if self.fold_with(0, left).is_some() || self.fold_with(1, right).is_some() {
+                continue;
+            }
+            let (from, to) = (y(0, left), y(1, right));
+            painter.hline(geometry.panes[0].x_range(), from, stroke);
+            let curve = band_curve(geometry.middles[0], from, to, self.band_flats(0));
+            painter.add(Shape::line(curve.collect(), stroke));
+            painter.hline(geometry.panes[1].x_range(), to, stroke);
+        }
+        if let Some((pane, line)) = self.aligning {
+            let rows = y(pane, line)..=y(pane, line + 1);
+            let area = Rect::from_x_y_ranges(geometry.panes[pane].x_range(), rows);
+            let stroke = Stroke::new(2.0, palette.current);
+            painter.rect_stroke(area, 2.0, stroke, egui::StrokeKind::Inside);
+        }
+    }
+
     /// Draws `>>` and `<<` buttons that copy a block to a side that can be edited.
     fn draw_transfer_buttons(
         &mut self,
@@ -5182,7 +5306,17 @@ impl FileView {
             if selected > 0 {
                 ui.weak(format!("{selected} selected"));
             }
-            if let Some(message) = &self.message {
+            if let Some((pane, line)) = self.aligning {
+                let [name, other] = match pane {
+                    0 => ["left", "right"],
+                    _ => ["right", "left"],
+                };
+                let text = format!(
+                    "Select the {other} line to align with {name} line {}",
+                    line + 1
+                );
+                ui.colored_label(ui.visuals().warn_fg_color, text);
+            } else if let Some(message) = &self.message {
                 ui.colored_label(ui.visuals().warn_fg_color, message);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -5859,6 +5993,28 @@ mod tests {
             disk_path: disk.then(|| std::env::temp_dir().join("anydiff-never-written.txt")),
             disk_bytes: None,
         }
+    }
+
+    #[test]
+    fn aligned_lines_follow_edits() {
+        let mut view = FileView::new(input("a\nb\nc\nd\n", true), input("a\nB\nC\nd\n", true));
+        view.align(2, 1);
+        view.align(3, 3);
+        assert_eq!(view.aligned_lines(), [(2, 1), (3, 3)]);
+        let type_at = |view: &mut FileView, pane: usize, pos: usize, text: &str| {
+            view.panes[pane].editor.click(pos, false);
+            view.panes[pane].editor.insert(text);
+            view.recompute_now();
+        };
+        type_at(&mut view, 0, 1, "\nx");
+        assert_eq!(view.aligned_lines(), [(3, 1), (4, 3)]);
+        type_at(&mut view, 1, 3, "\ny\nz");
+        assert_eq!(view.aligned_lines(), [(3, 1), (4, 5)]);
+        // A pair that crosses others takes their place.
+        view.align(1, 4);
+        assert_eq!(view.aligned_lines(), [(1, 4), (4, 5)]);
+        view.align(0, 5);
+        assert_eq!(view.aligned_lines(), [(0, 5)]);
     }
 
     #[test]

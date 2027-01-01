@@ -1788,19 +1788,7 @@ fn moved_lines_have_their_own_color() {
     let mut harness = start_harness(app, [1000.0, 480.0]);
     save(&mut harness, "moved_lines");
     // The menu of a moved line goes to its other place.
-    let at = egui::pos2(100.0, 140.0);
-    harness.hover_at(at);
-    harness.run();
-    for pressed in [true, false] {
-        harness.event(egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Secondary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        });
-        harness.step();
-    }
-    harness.run();
+    right_click(&mut harness, egui::pos2(100.0, 140.0));
     save(&mut harness, "moved_lines_menu");
     harness.get_by_label_contains("Go to right line 14").click();
     harness.run();
@@ -1809,6 +1797,45 @@ fn moved_lines_have_their_own_color() {
     view.mode = anydiff_app::ViewMode::Unified;
     harness.run();
     save(&mut harness, "moved_lines_unified");
+}
+
+#[test]
+fn two_lines_aligned_by_hand() {
+    let left = "start\nlet a = 1;\nlet b = 2;\nend\n";
+    let right = "start\nlet b = 2;\nlet total = 0;\nend\n";
+    let app = App::from_loaded(Loaded::Files(
+        input("a.rs@HEAD", left),
+        input("a.rs", right),
+    ));
+    let mut harness = start_harness(app, [900.0, 420.0]);
+    let (first, second) = (139.0, 154.0);
+    right_click(&mut harness, egui::pos2(100.0, first));
+    save(&mut harness, "align_menu");
+    harness.get_by_label_contains("Align line with").click();
+    harness.run();
+    harness.get_by_label("Select the right line to align with left line 2");
+    save(&mut harness, "align_waits");
+    // Esc leaves it.
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    click(&mut harness, egui::pos2(700.0, second));
+    let aligned = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().file_view().unwrap();
+        view.aligned_lines().to_vec()
+    };
+    assert!(aligned(&mut harness).is_empty());
+
+    right_click(&mut harness, egui::pos2(100.0, first));
+    harness.get_by_label_contains("Align line with").click();
+    harness.run();
+    click(&mut harness, egui::pos2(700.0, second));
+    assert_eq!(aligned(&mut harness), [(1, 2)]);
+    save(&mut harness, "aligned");
+
+    right_click(&mut harness, egui::pos2(100.0, first));
+    harness.get_by_label_contains("Remove alignment").click();
+    harness.run();
+    assert!(aligned(&mut harness).is_empty());
 }
 
 #[test]
@@ -1883,21 +1910,7 @@ fn f5_compares_the_folders_again_and_keeps_the_filter() {
 /// Opens the menu of a row of the folder view with a right click.
 fn row_menu(harness: &mut Harness<'_, App>, label: &str) {
     let center = harness.get_by_label(label).rect().center();
-    harness.hover_at(center);
-    harness.run();
-    harness.event(egui::Event::PointerButton {
-        pos: center,
-        button: egui::PointerButton::Secondary,
-        pressed: true,
-        modifiers: egui::Modifiers::NONE,
-    });
-    harness.event(egui::Event::PointerButton {
-        pos: center,
-        button: egui::PointerButton::Secondary,
-        pressed: false,
-        modifiers: egui::Modifiers::NONE,
-    });
-    harness.run();
+    right_click(harness, center);
 }
 
 #[test]

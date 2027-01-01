@@ -210,25 +210,50 @@ fn line_diff(left_lines: &[&str], right_lines: &[&str], options: &DiffOptions) -
 
 /// Compares two texts line by line, then word by word inside each changed block.
 pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
+    diff_aligned(left, right, options, &[])
+}
+
+/// As [`diff`], with pairs of a left and a right line that stay side by side. The lines before a
+/// pair are compared only with each other, and so are those from the pair on. A pair that is not
+/// after the one before it on both sides does not count.
+pub fn diff_aligned(
+    left: &str,
+    right: &str,
+    options: &DiffOptions,
+    aligned: &[(u32, u32)],
+) -> TextDiff {
     let left_lines = split_lines(left);
     let right_lines = split_lines(right);
-    let line_diff = line_diff(&left_lines, &right_lines, options);
+    let mut blocks = Vec::new();
+    let (mut l, mut r) = (0, 0);
+    let (left_end, right_end) = (left_lines.len() as u32, right_lines.len() as u32);
+    for &(a, b) in aligned.iter().chain([&(left_end, right_end)]) {
+        if !(l..=left_end).contains(&a) || !(r..=right_end).contains(&b) {
+            continue;
+        }
+        let part = line_hunks(
+            &left_lines[l as usize..a as usize],
+            &right_lines[r as usize..b as usize],
+            options,
+        );
+        let moved = |range: Range<u32>, by: u32| range.start + by..range.end + by;
+        blocks.extend(
+            part.into_iter()
+                .map(|(before, after)| (moved(before, l), moved(after, r))),
+        );
+        (l, r) = (a, b);
+    }
 
-    let (hunks, ignored) = line_diff
-        .hunks()
-        .map(|hunk| {
-            let left_part = &left_lines[hunk.before.start as usize..hunk.before.end as usize];
-            let right_part = &right_lines[hunk.after.start as usize..hunk.after.end as usize];
-            let (left_spans, right_spans) = word_diff(
-                left_part,
-                hunk.before.start,
-                right_part,
-                hunk.after.start,
-                options,
-            );
+    let (hunks, ignored) = blocks
+        .into_iter()
+        .map(|(left, right)| {
+            let left_part = &left_lines[left.start as usize..left.end as usize];
+            let right_part = &right_lines[right.start as usize..right.end as usize];
+            let (left_spans, right_spans) =
+                word_diff(left_part, left.start, right_part, right.start, options);
             Hunk {
-                left: hunk.before,
-                right: hunk.after,
+                left,
+                right,
                 left_spans,
                 right_spans,
             }
@@ -537,6 +562,25 @@ mod tests {
             ranges(&diff("a\nb\nc\n", "a\nB\nc\n", &options)),
             [(1..2, 1..2)]
         );
+    }
+
+    #[test]
+    fn aligned_lines_stay_side_by_side() {
+        let options = DiffOptions::default();
+        let (left, right) = ("x\na\nb\nend\n", "a\ny\nb\nend\n");
+        assert_eq!(
+            ranges(&diff(left, right, &options)),
+            [(0..1, 0..0), (2..2, 1..2)]
+        );
+        // The first lines are side by side, and then `a` is no equal line.
+        let aligned = diff_aligned(left, right, &options, &[(1, 1)]);
+        assert_eq!(ranges(&aligned), [(0..1, 0..1), (1..2, 1..2)]);
+        // A pair out of order or past the end does not count.
+        let aligned = diff_aligned(left, right, &options, &[(1, 1), (2, 0), (9, 9)]);
+        assert_eq!(ranges(&aligned), [(0..1, 0..1), (1..2, 1..2)]);
+        // A patch of it is complete.
+        let text = crate::unified::unified(left, right, &aligned, 1, "a", "b");
+        assert_eq!(text, "--- a\n+++ b\n@@ -1,3 +1,3 @@\n-x\n+a\n-a\n+y\n b\n");
     }
 
     #[test]
