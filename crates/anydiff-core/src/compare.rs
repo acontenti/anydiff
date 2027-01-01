@@ -3,9 +3,10 @@ use std::collections::{HashMap, HashSet};
 use gix::{ObjectId, ThreadSafeRepository};
 use rayon::prelude::*;
 
+use crate::locator::Locator;
 use crate::rules::{CompiledRules, PathRules, is_under};
 use crate::similarity::{Fingerprint, normalize};
-use crate::source::{Entry, EntryReader, Source};
+use crate::source::{Entry, EntryReader, NodeKind, Source};
 use crate::treediff::{EqualFolder, diff_trees};
 use crate::{Error, Result};
 
@@ -591,9 +592,76 @@ fn collect_commit_index(commit: &Source, index: &Source) -> Result<Option<Collec
     }))
 }
 
+/// Puts one entry in the place of the files of each submodule on disk that is a submodule on the
+/// other side too, in a commit or in the index. Git has only the commit of a submodule.
+fn fold_submodules(
+    disk: &Source,
+    entries: &mut Vec<Entry>,
+    metadata: &mut Vec<Option<std::fs::Metadata>>,
+    other: &[Entry],
+) {
+    let Some(root) = disk.disk_path() else {
+        return;
+    };
+    // From the last, so that the entries before the place of each are still sorted
+    let submodules = other.iter().rev();
+    for submodule in submodules.filter(|e| e.kind == NodeKind::Submodule) {
+        let path = root.join(&submodule.path);
+        let prefix = format!("{}/", submodule.path);
+        // The entries are sorted by path, so the files of a folder are together.
+        let start = entries.partition_point(|e| e.path < prefix);
+        let count = entries[start..]
+            .iter()
+            .take_while(|e| e.path.starts_with(&prefix))
+            .count();
+        let id = match submodule_state(&path) {
+            Some((head, clean)) => clean.then_some(head),
+            // The folder of a submodule that is not checked out is empty.
+            None if count == 0 && path.is_dir() => submodule.id,
+            None => continue,
+        };
+        let entry = Entry {
+            path: submodule.path.clone(),
+            kind: NodeKind::Submodule,
+            id,
+            executable: false,
+        };
+        entries.splice(start..start + count, [entry]);
+        metadata.splice(start..start + count, [None]);
+    }
+    // A name such as `m-x` is between `m` and `m/`.
+    let mut both: Vec<_> = entries.drain(..).zip(metadata.drain(..)).collect();
+    both.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+    (*entries, *metadata) = both.into_iter().unzip();
+}
+
+/// The commit that is checked out in a submodule, and whether its files are those of the commit.
+/// None if the folder is not a repository with a commit.
+pub(crate) fn submodule_state(path: &std::path::Path) -> Option<(ObjectId, bool)> {
+    if !path.join(".git").exists() {
+        return None;
+    }
+    let head = Source::open(&Locator::at_rev(path, "HEAD")).ok()?;
+    let id = head.commit_id()?;
+    let disk = Source::open(&Locator::disk(path)).ok()?;
+    let options = CompareOptions {
+        detect_moves: false,
+        ..CompareOptions::default()
+    };
+    let clean = compare(&head, &disk, &options).is_ok_and(|result| result.is_equal());
+    Some((id, clean))
+}
+
 fn collect_lists(left: &Source, right: &Source) -> Result<Collected> {
-    let (left_entries, left_metadata) = left.list_with_metadata()?;
-    let (right_entries, right_metadata) = right.list_with_metadata()?;
+    let (mut left_entries, mut left_metadata) = left.list_with_metadata()?;
+    let (mut right_entries, mut right_metadata) = right.list_with_metadata()?;
+    fold_submodules(left, &mut left_entries, &mut left_metadata, &right_entries);
+    fold_submodules(
+        right,
+        &mut right_entries,
+        &mut right_metadata,
+        &left_entries,
+    );
     let hash_kind = if left.disk_path().is_none() {
         left.hash_kind()
     } else {

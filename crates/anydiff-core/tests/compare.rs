@@ -618,3 +618,56 @@ fn maps_and_pairs_pair_files_at_other_paths() {
         ["map Plugins/Sim=Nothing: no file of the right folder is under Nothing"]
     );
 }
+
+#[test]
+fn a_submodule_on_disk_is_its_commit() {
+    let repo = TestRepo::new();
+    repo.write("x.txt", "x\n").write("m-x.txt", "x\n");
+    repo.git(&["init", "-q", "m"]);
+    repo.write("m/a.txt", "a\n").write("m/b/c.txt", "c\n");
+    let commit = |message: &str| {
+        repo.git(&["-C", "m", "add", "."]);
+        let user = ["-c", "user.name=t", "-c", "user.email=t@t.invalid"];
+        repo.git(&[&["-C", "m"][..], &user, &["commit", "-q", "-m", message]].concat());
+    };
+    commit("one");
+    // git add stores the folder of a repository as a submodule.
+    repo.git(&["add", "."]);
+    repo.git(&["commit", "-q", "-m", "first"]);
+    let changed = || -> Vec<(Status, String)> {
+        ["HEAD", "index"]
+            .iter()
+            .map(|rev| {
+                let git = Source::open(&Locator::at_rev(repo.path(), rev)).unwrap();
+                let disk = Source::open(&Locator::disk(repo.path())).unwrap();
+                let there = compare(&git, &disk, &CompareOptions::default()).unwrap();
+                let back = compare(&disk, &git, &CompareOptions::default()).unwrap();
+                assert_eq!(there.is_equal(), back.is_equal());
+                let pairs = there.pairs.iter().filter(|p| p.status != Status::Equal);
+                pairs
+                    .map(|p| (p.status, p.path().to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .reduce(|head, index| {
+                assert_eq!(head, index);
+                head
+            })
+            .unwrap()
+    };
+    assert!(changed().is_empty());
+    let modified = [(Status::Modified, "m".to_string())];
+    // A change in its files, then another commit
+    repo.write("m/a.txt", "b\n");
+    assert_eq!(changed(), modified);
+    commit("two");
+    assert_eq!(changed(), modified);
+    repo.git(&["add", "m"]);
+    repo.git(&["commit", "-q", "-m", "second"]);
+    assert!(changed().is_empty());
+    // A submodule that is not checked out is an empty folder.
+    std::fs::rename(repo.path().join("m"), repo.path().join("../away")).unwrap();
+    std::fs::create_dir(repo.path().join("m")).unwrap();
+    assert!(changed().is_empty());
+    std::fs::remove_dir(repo.path().join("m")).unwrap();
+    assert_eq!(changed(), [(Status::OnlyLeft, "m".to_string())]);
+}

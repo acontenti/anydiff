@@ -358,6 +358,15 @@ impl EntryReader<'_> {
                     path: path.clone(),
                     source,
                 };
+                if entry.kind == NodeKind::Submodule {
+                    // The same text as in `git diff`
+                    let text = match (entry.id, crate::compare::submodule_state(&path)) {
+                        (Some(id), _) => id.to_string(),
+                        (None, Some((id, _))) => format!("{id}-dirty"),
+                        (None, None) => String::new(),
+                    };
+                    return Ok(format!("Subproject commit {text}\n").into_bytes());
+                }
                 if entry.kind == NodeKind::Symlink {
                     let target = fs::read_link(&path).map_err(io_err)?;
                     Ok(target.to_string_lossy().replace('\\', "/").into_bytes())

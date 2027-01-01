@@ -3086,6 +3086,10 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
             let side_root = root(*side)?;
             for pair in pairs {
                 if let Some(entry) = [&pair.left, &pair.right][*side] {
+                    // It is a whole repository, and the question names a file.
+                    if entry.kind == NodeKind::Submodule {
+                        return Err(format!("not deleted, as it is a submodule: {}", entry.path));
+                    }
                     let path = side_root.join(&entry.path);
                     to_trash(&path)?;
                 }
