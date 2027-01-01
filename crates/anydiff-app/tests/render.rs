@@ -42,6 +42,12 @@ fn main() {
 }
 "#;
 
+/// No view collapses the unchanged lines.
+const SHOW_ALL: anydiff_app::Collapse = anydiff_app::Collapse {
+    side_by_side: false,
+    unified: false,
+};
+
 fn input(label: &str, text: &str) -> FileInput {
     FileInput {
         link: false,
@@ -1667,6 +1673,104 @@ fn unified_view_folds_unchanged_lines() {
 }
 
 #[test]
+fn side_by_side_collapses_unchanged_lines() {
+    let left: String = (1..=300).map(|i| format!("line {i}\n")).collect();
+    let right = left
+        .replace("line 50\n", "line fifty\nand one more\n")
+        .replace("line 250\n", "line two hundred fifty\n");
+    let app = App::from_loaded(Loaded::Files(
+        input("long.txt@HEAD", &left),
+        input("long.txt", &right),
+    ));
+    let mut harness = start_harness(app, [900.0, 520.0]);
+    let folds = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().file_view().unwrap();
+        view.collapsed_lines()
+    };
+    assert!(folds(&mut harness).is_empty());
+    harness
+        .get_by_label(egui_phosphor::regular::ARROWS_IN_LINE_VERTICAL)
+        .click();
+    harness.run();
+    assert_eq!(folds(&mut harness), [(0, 46), (53, 193), (253, 47)]);
+    save(&mut harness, "side_by_side_folded");
+
+    // Down goes past the collapsed lines, and Up back over them.
+    click(&mut harness, egui::pos2(700.0, 138.0));
+    let line = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().file_view().unwrap();
+        view.cursor_line()
+    };
+    let first = line(&mut harness);
+    assert!((46..52).contains(&first), "{first}");
+    for _ in first..54 {
+        harness.key_press(egui::Key::ArrowDown);
+        harness.run();
+    }
+    assert_eq!(line(&mut harness), 247);
+    harness.key_press(egui::Key::ArrowUp);
+    harness.run();
+    assert_eq!(line(&mut harness), 53);
+    assert_eq!(folds(&mut harness).len(), 3);
+
+    // Go to line opens the lines around it.
+    let view = harness.state_mut().file_view().unwrap();
+    view.go_to_line(100, 0);
+    harness.run();
+    assert_eq!(
+        folds(&mut harness),
+        [(0, 46), (53, 43), (103, 143), (253, 47)]
+    );
+
+    // A click on a collapsed run opens it.
+    click(&mut harness, egui::pos2(300.0, 201.0));
+    assert_eq!(folds(&mut harness), [(0, 46), (103, 143), (253, 47)]);
+    save(&mut harness, "side_by_side_folds_opened");
+}
+
+#[test]
+fn collapsed_lines_follow_edits() {
+    let left: String = (1..=100).map(|i| format!("line {i}\n")).collect();
+    let right = left.replace("line 50\n", "changed\n");
+    let folder = anydiff_testutil::TestRepo::new();
+    folder.write("a.txt", &left);
+    let mut disk = input("a.txt", &left);
+    disk.disk_path = Some(folder.path().join("a.txt"));
+    disk.disk_bytes = Some(left.clone().into_bytes());
+    let app = App::from_loaded(Loaded::Files(disk, input("b.txt", &right)));
+    let mut harness = start_harness(app, [900.0, 520.0]);
+    let view = harness.state_mut().file_view().unwrap();
+    view.set_collapse(anydiff_app::Collapse {
+        side_by_side: true,
+        unified: true,
+    });
+    view.go_to_line(20, 0);
+    harness.run();
+    let folds = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().file_view().unwrap();
+        view.collapsed_lines()
+    };
+    assert_eq!(folds(&mut harness), [(0, 17), (24, 22), (53, 47)]);
+    // The opened lines go down with a new line above them, and the change opens its own.
+    harness.state_mut().file_view().unwrap().go_to_line(2, 0);
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!(folds(&mut harness), [(7, 11), (25, 22), (54, 47)]);
+    for (width, wrap) in [(900.0, false), (600.0, true)] {
+        harness.set_size(egui::vec2(width, 520.0));
+        let view = harness.state_mut().file_view().unwrap();
+        let display = anydiff_app::Display {
+            wrap,
+            ..view.display()
+        };
+        view.set_display(display);
+        harness.run();
+        save(&mut harness, if wrap { "folded_wrapped" } else { "folded" });
+    }
+}
+
+#[test]
 fn folder_name_filter() {
     let (_repo, app) = folder_app();
     let mut harness = start_harness(app, [900.0, 300.0]);
@@ -1807,7 +1911,7 @@ fn a_question_about_a_file_is_about_no_other_file() {
         Key::Tab,
     );
     assert!(harness.state().shows_file());
-    click(&mut harness, egui::pos2(950.0, 122.0));
+    click(&mut harness, egui::pos2(950.0, 180.0));
     type_text(&mut harness, "x");
     let tabs = harness.state().tabs();
     press(&mut harness, Modifiers::COMMAND, Key::W);
@@ -2284,7 +2388,7 @@ fn files_panel_asks_about_unsaved_edits() {
     harness.key_press(egui::Key::Enter);
     harness.run();
     assert!(shown_file(&mut harness).ends_with("one.txt"));
-    click(&mut harness, egui::pos2(1000.0, 130.0));
+    click(&mut harness, egui::pos2(1000.0, 180.0));
     harness.event(egui::Event::Text("x".to_string()));
     harness.run();
     assert!(harness.state().has_unsaved_edits());
@@ -2532,7 +2636,7 @@ fn long_lines_wrap() {
     let view = harness.state_mut().file_view().unwrap();
     view.set_display(display);
     view.mode = anydiff_app::ViewMode::Unified;
-    view.set_collapse(false);
+    view.set_collapse(SHOW_ALL);
     harness.run();
     harness.key_press(egui::Key::F7);
     harness.run();
@@ -4498,7 +4602,7 @@ fn a_dragged_scroll_bar_scrolls_also_away_from_it() {
     let mut harness = start_harness(app, [1000.0, 400.0]);
     let view = harness.state_mut().file_view().unwrap();
     view.mode = anydiff_app::ViewMode::Unified;
-    view.set_collapse(false);
+    view.set_collapse(SHOW_ALL);
     harness.run();
     save(&mut harness, "scroll_bar_unified");
     button(&mut harness, below, true);
@@ -4566,7 +4670,11 @@ fn the_wheel_scrolls_by_whole_lines() {
 
     // The unified view moves by whole rows too.
     harness.state_mut().file_view().unwrap().mode = anydiff_app::ViewMode::Unified;
-    harness.state_mut().file_view().unwrap().set_collapse(false);
+    harness
+        .state_mut()
+        .file_view()
+        .unwrap()
+        .set_collapse(SHOW_ALL);
     harness.run();
     let before = harness.state_mut().file_view().unwrap().unified_top();
     wheel(&mut harness, Line, -1.0);
@@ -4978,7 +5086,7 @@ fn the_first_change_after_the_unified_view() {
     let mut harness = start_harness(app, [1000.0, 420.0]);
     let state = harness.state_mut();
     state.set_view_mode(anydiff_app::ViewMode::Unified);
-    state.file_view().unwrap().set_collapse(false);
+    state.file_view().unwrap().set_collapse(SHOW_ALL);
     harness.run();
     while harness.state_mut().file_view().unwrap().unified_top() < 100.0 {
         harness.event(egui::Event::PointerMoved(egui::pos2(400.0, 250.0)));

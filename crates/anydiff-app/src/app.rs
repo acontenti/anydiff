@@ -15,7 +15,7 @@ use anydiff_core::{
 use egui::{Key, Ui};
 
 use crate::commands::{Command, Context};
-use crate::file_view::{Display, FileView, ViewMode};
+use crate::file_view::{Collapse, Display, FileView, ViewMode};
 use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
 use crate::instance::Open;
@@ -310,8 +310,7 @@ pub struct Session {
     /// The options that the command line gave, and the saved ones that they replaced.
     given_options: Option<[DiffOptions; 2]>,
     mode: ViewMode,
-    /// Hide unchanged lines of the unified view away from changes.
-    collapse: bool,
+    collapse: Collapse,
     /// Whitespace marks, tab width, line wrap and scrolling together of the file views.
     display: Display,
     /// Set every frame to whether the merge succeeded, for the process that waits for the window.
@@ -378,7 +377,7 @@ impl Session {
             options: DiffOptions::default(),
             given_options: None,
             mode: ViewMode::SideBySide,
-            collapse: true,
+            collapse: Collapse::default(),
             display: Display::default(),
             merge_outcome: None,
             late_side: None,
@@ -3284,7 +3283,7 @@ fn screen_for(
     loaded: Loaded,
     options: DiffOptions,
     mode: ViewMode,
-    collapse: bool,
+    collapse: Collapse,
     display: Display,
 ) -> Screen {
     match loaded {

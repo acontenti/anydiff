@@ -199,7 +199,7 @@ impl Command {
             Redo => "Redo",
             SideBySide => "Side-by-side view",
             Unified => "Unified view",
-            CollapseUnchanged => "Toggle collapsed unchanged lines (unified view)",
+            CollapseUnchanged => "Toggle collapsed unchanged lines",
             CompareWhitespace => "Whitespace: compare all",
             TrimWhitespace => "Whitespace: ignore leading and trailing",
             IgnoreWhitespace => "Whitespace: ignore all",

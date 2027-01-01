@@ -40,7 +40,7 @@ The About window shows the version, the copyright, the link to the repository an
   - On Windows, "Add "Compare with anydiff" to the Explorer context menu" works for files and folders. On Windows 11 the item is under "Show more options". Select two files or folders to compare them. With one selected, it becomes the left side, and the next one becomes the right side. The menu starts the executable that added it. If you move the executable, turn the option off and on again.
 - Ctrl+Plus and Ctrl+Minus make the text larger and smaller, and Ctrl+0 sets the normal size.
 - F1, or the question mark of the title bar, shows the keyboard shortcuts. Ctrl+Shift+P opens the command palette: type words of the name of a command, or its keys, choose it with the arrows and run it with Enter or a click. It lists only the commands that work on the screen, also those without keys, such as the view options. On macOS, Cmd takes the place of Ctrl, except for the keys below.
-- The window keeps its size, position, theme, text size, view mode, the hiding of unchanged lines and comparison options, including the pattern of ignored lines, for the next time, in `app.ron` in the same `anydiff` folder as the recent list. On Windows that file is in `anydiff\data`.
+- The window keeps its size, position, theme, text size, view mode, collapsed unchanged lines and comparison options, including the pattern of ignored lines, for the next time, in `app.ron` in the same `anydiff` folder as the recent list. On Windows that file is in `anydiff\data`.
 - `--trim-whitespace`, `-w`, `--strict-eol`, `-i` and `-I` on the command line replace the saved comparison options for that window. Only the options that you change in the window are saved.
 
 ## macOS
@@ -73,7 +73,7 @@ The menu bar has the commands of the window with their keys. These are different
 - A file that is not text is shown as an image or as bytes. PNG, JPEG, GIF, BMP, ICO, WebP and TIFF images are shown side by side, with their format, size in pixels and size in bytes. Two images of the same size can also be shown as one image with the pixels that differ in red. Any other file, and any image with the Hex button, is shown in hexadecimal, 16 bytes a row, with the bytes that differ at the same offset marked. The bytes are compared offset by offset, so an inserted byte marks every byte after it.
 - F7 and Shift+F7 go to the next and previous change. Page Up, Page Down, Ctrl+Home and Ctrl+End scroll.
 - The toolbar sets whitespace comparison, letter case, and side by side or unified view. The whitespace menu also turns the comparison of line endings on and off. The `Aa` button ignores letter case, and the menu of the funnel button takes a regular expression of lines to ignore, as `-I` does.
-- The unified view hides unchanged lines that are more than 3 lines away from a change, as one row that says how many they are. Click the row to show them. The button next to the view buttons turns this off and on.
+- The button next to the view buttons collapses the unchanged lines that are more than 3 lines away from a change into one row, which says how many they are. Click the row to show them. The side by side view and the unified view have each its own setting, and only the unified view collapses lines at first. Up and Down go past a collapsed row. A search or a jump to a collapsed line shows the lines around it.
 
 ## Merge
 

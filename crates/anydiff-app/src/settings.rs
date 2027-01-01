@@ -3,7 +3,7 @@
 use anydiff_core::{DiffOptions, Whitespace};
 use egui::ThemePreference;
 
-use crate::file_view::{Display, ViewMode};
+use crate::file_view::{Collapse, Display, ViewMode};
 
 /// Key of the preferences in the storage of eframe.
 pub const STORAGE_KEY: &str = "anydiff settings";
@@ -19,8 +19,7 @@ pub struct Settings {
     pub theme: ThemePreference,
     pub options: DiffOptions,
     pub mode: ViewMode,
-    /// Hide unchanged lines of the unified view away from changes.
-    pub collapse: bool,
+    pub collapse: Collapse,
     pub zoom: f32,
     /// Whitespace marks, tab width, line wrap and scrolling together of the file views.
     pub display: Display,
@@ -39,7 +38,7 @@ impl Default for Settings {
             theme: ThemePreference::System,
             options: DiffOptions::default(),
             mode: ViewMode::SideBySide,
-            collapse: true,
+            collapse: Collapse::default(),
             zoom: 1.0,
             display: Display::default(),
             files_panel: true,
@@ -68,8 +67,12 @@ impl Settings {
             ViewMode::Unified => "unified",
         };
         format!(
-            "theme={theme}\nwhitespace={whitespace}\nignore_line_endings={}\nview={mode}\ncollapse_unchanged={}\nzoom={}\n",
-            self.options.ignore_line_endings, self.collapse, self.zoom
+            "theme={theme}\nwhitespace={whitespace}\nignore_line_endings={}\nview={mode}\ncollapse_unchanged={}\n\
+             collapse_side_by_side={}\nzoom={}\n",
+            self.options.ignore_line_endings,
+            self.collapse.unified,
+            self.collapse.side_by_side,
+            self.zoom
         ) + &format!(
             "restore_tabs={}\nshow_whitespace={}\ntab_width={}\nwrap_lines={}\nsync_scroll={}\n\
              files_panel={}\nfiles_panel_width={}\nhistory_details={}\nignore_case={}\nignore_lines={}\n",
@@ -118,7 +121,12 @@ impl Settings {
                 }
                 ("collapse_unchanged", value) => {
                     if let Ok(value) = value.parse() {
-                        settings.collapse = value;
+                        settings.collapse.unified = value;
+                    }
+                }
+                ("collapse_side_by_side", value) => {
+                    if let Ok(value) = value.parse() {
+                        settings.collapse.side_by_side = value;
                     }
                 }
                 ("restore_tabs", value) => {
@@ -201,7 +209,10 @@ mod tests {
                 ignore_lines: Some(anydiff_core::LinePattern::new(" ^\\s*// a=b").unwrap()),
             },
             mode: ViewMode::Unified,
-            collapse: false,
+            collapse: Collapse {
+                side_by_side: true,
+                unified: false,
+            },
             zoom: 1.25,
             display: Display {
                 whitespace: true,

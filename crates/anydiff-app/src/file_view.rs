@@ -43,8 +43,40 @@ enum RowKind {
 /// Background of the matches of the search.
 const MATCH_COLOR: Color32 = Color32::from_rgba_unmultiplied_const(0xd0, 0xa0, 0x20, 0x70);
 
-/// Unchanged lines that the unified view keeps around each change when it hides the others.
+/// Unchanged lines that stay around each change when the others are collapsed.
 const FOLD_CONTEXT: u32 = 3;
+
+/// Which views collapse the unchanged lines away from changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Collapse {
+    pub side_by_side: bool,
+    pub unified: bool,
+}
+
+impl Default for Collapse {
+    fn default() -> Self {
+        Collapse {
+            side_by_side: false,
+            unified: true,
+        }
+    }
+}
+
+/// A run of unchanged lines that is collapsed: its first line on each side and its length.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fold {
+    left: u32,
+    right: u32,
+    lines: u32,
+}
+
+impl Fold {
+    /// The lines of the fold in a pane.
+    fn range(&self, pane: usize) -> Range<u32> {
+        let start = [self.left, self.right][pane];
+        start..start + self.lines
+    }
+}
 
 /// A line of the unified view.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -591,8 +623,7 @@ pub struct FileView {
     /// What `unified_starts` was worked out for: `rows_built`, the versions of the texts,
     /// the columns and the tab width.
     unified_key: (u64, u64, u64, usize, usize),
-    /// Hide unchanged lines of the unified view, except the ones around changes.
-    pub collapse: bool,
+    pub collapse: Collapse,
     /// Whitespace marks, width of a tab, line wrap and scrolling together.
     display: Display,
     /// Align the other sides with the active one in the next frame.
@@ -600,8 +631,14 @@ pub struct FileView {
     /// Lines wrap without the option, as a line is longer than `AUTO_WRAP_COLUMNS`.
     /// The option of the menu turns it off for this view.
     auto_wrap: bool,
-    /// Hidden runs that the user opened, by their first left line.
-    unfolded: std::collections::HashSet<u32>,
+    /// Left lines that stay visible when unchanged lines are collapsed, in order and apart.
+    opened: Vec<Range<u32>>,
+    /// The collapsed lines of the side by side view.
+    folds: Vec<Fold>,
+    /// The pointer pressed a collapsed run and still holds the button.
+    fold_press: bool,
+    /// The cursor of each pane in the last frame.
+    heads: Vec<usize>,
     /// Row of the unified view where each hunk starts.
     hunk_rows: Vec<usize>,
     pub mode: ViewMode,
@@ -614,12 +651,15 @@ pub struct FileView {
     bar_press: Option<BarPress>,
     /// Points that the wheel scrolled and that do not make a whole line yet, down if positive.
     wheel_rest: f32,
-    /// With line wrap: the first row of each line of each pane, and the count of rows at the end.
+    /// With line wrap or collapsed lines: the first row of each line of each pane, and the count
+    /// of rows at the end. The first line of a collapsed run has one row and the others have none.
     row_starts: Vec<Option<Vec<u32>>>,
     /// With line wrap: the rows of each line of each pane.
     row_counts: Vec<Option<Vec<u32>>>,
-    /// What `row_starts` was worked out for: the version of each text, the columns, the tab width.
+    /// What `row_counts` was worked out for: the version of each text, the columns, the tab width.
     rows_key: Vec<(u64, usize, usize)>,
+    /// The `rows_built` that `row_starts` was worked out for, if lines are collapsed.
+    folds_key: Option<u64>,
     unified_offset: f32,
     /// A row of the unified view to bring on the screen, with the match selected in it.
     unified_reveal: Option<usize>,
@@ -799,12 +839,15 @@ impl FileView {
             rows_built: 0,
             unified_starts: None,
             unified_key: (u64::MAX, 0, 0, 0, 0),
-            collapse: true,
+            collapse: Collapse::default(),
             display: Display::default(),
             align_sides: false,
             menu_change: None,
             auto_wrap,
-            unfolded: std::collections::HashSet::new(),
+            opened: Vec::new(),
+            folds: Vec::new(),
+            fold_press: false,
+            heads: vec![0; count],
             hunk_rows: Vec::new(),
             mode: ViewMode::SideBySide,
             offsets: vec![0.0; count],
@@ -814,6 +857,7 @@ impl FileView {
             row_starts: vec![None; count],
             row_counts: vec![None; count],
             rows_key: vec![(u64::MAX, 0, 0); count],
+            folds_key: None,
             unified_offset: 0.0,
             unified_reveal: None,
             horizontal: 0.0,
@@ -846,11 +890,140 @@ impl FileView {
         }
     }
 
-    /// Hides or shows the unchanged lines of the unified view that are away from changes.
-    pub fn set_collapse(&mut self, collapse: bool) {
+    /// Collapses or shows the unchanged lines away from changes.
+    pub fn set_collapse(&mut self, collapse: Collapse) {
         self.collapse = collapse;
-        self.unfolded.clear();
+        self.opened.clear();
         self.build_rows();
+    }
+
+    /// True if the view on the screen collapses unchanged lines.
+    fn collapses(&self) -> bool {
+        match self.mode {
+            ViewMode::SideBySide => self.collapse.side_by_side,
+            ViewMode::Unified => self.collapse.unified,
+        }
+    }
+
+    fn toggle_collapse(&mut self) {
+        let mut collapse = self.collapse;
+        match self.mode {
+            ViewMode::SideBySide => collapse.side_by_side = !collapse.side_by_side,
+            ViewMode::Unified => collapse.unified = !collapse.unified,
+        }
+        self.set_collapse(collapse);
+    }
+
+    /// The collapsed runs of the side by side view, as their first left line and their length.
+    pub fn collapsed_lines(&self) -> Vec<(u32, u32)> {
+        self.folds
+            .iter()
+            .map(|fold| (fold.left, fold.lines))
+            .collect()
+    }
+
+    /// Keeps left lines visible when unchanged lines are collapsed.
+    fn open_lines(&mut self, lines: Range<u32>) {
+        let (mut start, mut end) = (lines.start, lines.end);
+        self.opened.retain(|opened| {
+            let apart = opened.end < start || opened.start > end;
+            if !apart {
+                start = start.min(opened.start);
+                end = end.max(opened.end);
+            }
+            apart
+        });
+        let at = self.opened.partition_point(|opened| opened.start < start);
+        self.opened.insert(at, start..end);
+        self.build_rows();
+    }
+
+    /// Moves the opened lines with the edits of the left text since the last comparison.
+    fn move_opened_lines(&mut self) {
+        let editor = &self.panes[0].editor;
+        let Some(changes) = editor.changes_since(self.diff_versions[0]) else {
+            return;
+        };
+        let first = changes.iter().filter_map(|change| match change {
+            TextChange::Replace { at, .. } => Some(*at),
+            TextChange::Reset => None,
+        });
+        let Some(line) = first.min().map(|at| editor.line_of(at) as u32) else {
+            return;
+        };
+        let added = editor.lines().len() as i64 - i64::from(self.links[0].blocks.left_len);
+        let moved = |at: u32| match at > line {
+            true => (i64::from(at) + added).max(i64::from(line)) as u32,
+            false => at,
+        };
+        for opened in &mut self.opened {
+            *opened = moved(opened.start)..moved(opened.end);
+        }
+        self.opened.retain(|opened| !opened.is_empty());
+    }
+
+    /// The collapsed run with a line of a pane.
+    fn fold_with(&self, pane: usize, line: u32) -> Option<Fold> {
+        let next = self
+            .folds
+            .partition_point(|fold| fold.range(pane).end <= line);
+        let fold = self.folds.get(next)?;
+        fold.range(pane).contains(&line).then_some(*fold)
+    }
+
+    /// Opens the lines around the cursor if it moved to a collapsed line.
+    fn open_at_cursor(&mut self, geometry: &Geometry) {
+        let head = self.panes[self.active].editor.selection.head;
+        if std::mem::replace(&mut self.heads[self.active], head) == head {
+            return;
+        }
+        let editor = &self.panes[self.active].editor;
+        if editor.after_last_line(head) {
+            return;
+        }
+        let line = editor.line_of(head) as u32;
+        if let Some(fold) = self.fold_with(self.active, line) {
+            let left = fold.left + line - fold.range(self.active).start;
+            let range = fold.range(0);
+            let start = left.saturating_sub(FOLD_CONTEXT).max(range.start);
+            self.open_lines(start..(left + FOLD_CONTEXT + 1).min(range.end));
+            self.update_rows(geometry);
+        }
+    }
+
+    /// The lines that the cursor moves for `rows` rows, if collapsed lines are on the way.
+    /// A collapsed run is one row, and the cursor goes past it.
+    fn lines_over_folds(&self, rows: isize) -> Option<isize> {
+        let pane = self.active;
+        let editor = &self.panes[pane].editor;
+        if self.folds.is_empty() || editor.after_last_line(editor.selection.head) {
+            return None;
+        }
+        let line = editor.line_of(editor.selection.head);
+        let row = self.cursor_row(pane) + rows as f32;
+        if row < 0.0 || row >= self.total_rows(pane) as f32 {
+            return None;
+        }
+        let target = self.line_at_row(pane, row).0;
+        let (from, to) = (line.min(target) as u32, line.max(target) as u32);
+        let on_the_way = |fold: &Fold| fold.range(pane).start <= to && fold.range(pane).end > from;
+        if !self.folds.iter().any(on_the_way) {
+            return None;
+        }
+        let target = match self.fold_with(pane, target as u32) {
+            None => target,
+            Some(fold) => {
+                let range = fold.range(pane);
+                let past = if rows > 0 {
+                    Some(range.end as usize).filter(|&end| end < editor.lines().len())
+                } else {
+                    (range.start as usize).checked_sub(1)
+                };
+                // No line is past a run at an end of the text.
+                past.unwrap_or(line)
+            }
+        };
+        Some(target as isize - line as isize)
     }
 
     /// The number of rows of the unified view, and how many of them are folds of unchanged lines.
@@ -966,7 +1139,7 @@ impl FileView {
             }
             SideBySide => self.mode = ViewMode::SideBySide,
             Unified => self.mode = ViewMode::Unified,
-            CollapseUnchanged => self.set_collapse(!self.collapse),
+            CollapseUnchanged => self.toggle_collapse(),
             CompareWhitespace => self.options.whitespace = Whitespace::Exact,
             TrimWhitespace => self.options.whitespace = Whitespace::Trim,
             IgnoreWhitespace => self.options.whitespace = Whitespace::Ignore,
@@ -1368,24 +1541,32 @@ impl FileView {
         let tops: Vec<(usize, u32)> = (0..self.panes.len())
             .map(|pane| self.line_at_row(pane, self.offsets[pane]))
             .collect();
-        let mut moved = cols != self.wrap_cols;
+        let folds_key = (!self.folds.is_empty()).then_some(self.rows_built);
+        let folds_changed = folds_key != self.folds_key;
+        self.folds_key = folds_key;
+        let mut moved = cols != self.wrap_cols || folds_changed;
         self.wrap_cols = cols;
         if cols.is_some() {
             self.horizontal = 0.0;
         }
         for (i, pane) in self.panes.iter().enumerate() {
-            let Some(cols) = cols else {
+            if cols.is_none() && self.folds.is_empty() {
                 self.row_starts[i] = None;
                 self.row_counts[i] = None;
                 continue;
-            };
-            let key = (pane.editor.version(), cols, crate::text::tab_width());
-            if self.rows_key[i] == key && self.row_starts[i].is_some() {
+            }
+            // Without wrap every line has one row.
+            let key = (
+                pane.editor.version(),
+                cols.unwrap_or(0),
+                crate::text::tab_width(),
+            );
+            if self.rows_key[i] == key && self.row_starts[i].is_some() && !folds_changed {
                 continue;
             }
             // After one change of the text, only the rows of the lines around it are counted again.
             let (version, old_cols, old_tab) = self.rows_key[i];
-            let rows = |line: &str| crate::text::wrapped_rows(line, Some(cols));
+            let rows = |line: &str| crate::text::wrapped_rows(line, cols);
             let counts = self.row_counts[i]
                 .as_deref()
                 .filter(|_| (old_cols, old_tab) == (key.1, key.2))
@@ -1395,7 +1576,21 @@ impl FileView {
                         .map(|line| rows(pane.editor.line(line)))
                         .collect()
                 });
-            let starts = row_starts(&counts);
+            let starts = if self.folds.is_empty() {
+                row_starts(&counts)
+            } else {
+                let mut shown = counts.clone();
+                for fold in &self.folds {
+                    let range = fold.range(i);
+                    let end = (range.end as usize).min(shown.len());
+                    let start = (range.start as usize).min(end);
+                    shown[start..end].fill(0);
+                    if start < end {
+                        shown[start] = 1;
+                    }
+                }
+                row_starts(&shown)
+            };
             self.row_counts[i] = Some(counts);
             self.row_starts[i] = Some(starts);
             self.rows_key[i] = key;
@@ -1490,12 +1685,13 @@ impl FileView {
         }
     }
 
-    /// The blocks of a link in rows instead of lines, to keep the panes aligned while lines wrap.
+    /// The blocks of a link in rows instead of lines, to keep the panes aligned while lines wrap
+    /// or are collapsed.
     /// Lines that count as equal can wrap into other counts of rows, as when whitespace is
     /// ignored: each such pair of lines is a block too, so that the lines after it align.
     fn row_blocks(&self, link: usize) -> Blocks {
         let blocks = &self.links[link].blocks;
-        if self.wrap_cols.is_none() {
+        if self.row_starts[link].is_none() {
             return blocks.clone();
         }
         let (left, right) = (link, link + 1);
@@ -2128,6 +2324,7 @@ impl FileView {
     }
 
     fn apply_diff(&mut self, versions: [u64; 2], result: TextDiff) {
+        self.move_opened_lines();
         self.diff_versions = versions;
         self.diff = result;
         let [left, right] = &mut self.panes[..] else {
@@ -2165,12 +2362,49 @@ impl FileView {
     /// With `collapse`, a long run of unchanged lines is one fold row, except the lines next to changes.
     fn build_rows(&mut self) {
         self.rows_built += 1;
-        (self.rows, self.hunk_rows) = self.rows_with(self.collapse);
+        (self.rows, self.hunk_rows) = self.rows_with(self.collapse.unified);
+        let collapse = self.collapse.side_by_side && self.merge.is_none();
+        self.folds = if collapse { self.folds() } else { Vec::new() };
+    }
+
+    /// The runs of unchanged lines that are away from the changes and not opened.
+    fn folds(&self) -> Vec<Fold> {
+        let blocks = &self.links[0].blocks;
+        let mut folds = Vec::new();
+        let (mut i, mut j) = (0, 0);
+        let end = (blocks.left_len..blocks.left_len, 0..0);
+        for (index, (left, right)) in blocks.hunks.iter().chain([&end]).enumerate() {
+            let before = if index == 0 { 0 } else { FOLD_CONTEXT };
+            let after = if index == blocks.hunks.len() {
+                0
+            } else {
+                FOLD_CONTEXT
+            };
+            let hidden = i + before..left.start.saturating_sub(after);
+            let mut start = hidden.start;
+            let opened = self.opened.iter().filter(|o| o.end > hidden.start);
+            let opened = opened.take_while(|o| o.start < hidden.end).cloned();
+            for shown in opened.chain(std::iter::once(hidden.end..hidden.end)) {
+                // Folding fewer than two lines saves nothing.
+                if shown.start >= start + 2 {
+                    folds.push(Fold {
+                        left: start,
+                        right: start - i + j,
+                        lines: shown.start - start,
+                    });
+                }
+                start = start.max(shown.end);
+            }
+            (i, j) = (left.end, right.end);
+        }
+        folds
     }
 
     /// The rows of the unified view, and the first row of each change. With `collapse`, unchanged
     /// lines away from the changes are folded.
     fn rows_with(&self, collapse: bool) -> (Vec<Row>, Vec<usize>) {
+        let folds = if collapse { self.folds() } else { Vec::new() };
+        let mut folds = folds.iter().peekable();
         let (mut all, mut hunk_rows) = (Vec::new(), Vec::new());
         let (mut i, mut j) = (0, 0);
         let context = |i: u32, j: u32| Row {
@@ -2180,41 +2414,26 @@ impl FileView {
         };
         let hunks = &self.links[0].blocks.hunks;
         let left_len = self.links[0].blocks.left_len;
-        // Unchanged lines from `i` and `j` up to the left line `end`, folded in their middle.
-        let unfolded = &self.unfolded;
-        let push_context =
-            |rows: &mut Vec<Row>, i: &mut u32, j: &mut u32, end: u32, first: bool, last: bool| {
-                let keep_before = if first { 0 } else { FOLD_CONTEXT };
-                let keep_after = if last { 0 } else { FOLD_CONTEXT };
-                let hidden = (end - *i).saturating_sub(keep_before + keep_after);
-                let fold_at = *i + keep_before;
-                // Folding fewer than two lines saves nothing.
-                let fold = collapse && hidden >= 2 && !unfolded.contains(&fold_at);
-                while *i < end {
-                    if fold && *i == fold_at {
-                        rows.push(Row {
-                            kind: RowKind::Fold(hidden),
-                            left: Some(*i),
-                            right: Some(*j),
-                        });
-                        *i += hidden;
-                        *j += hidden;
-                        continue;
-                    }
-                    rows.push(context(*i, *j));
-                    *i += 1;
-                    *j += 1;
+        // Unchanged lines from `i` and `j` up to the left line `end`.
+        let mut push_context = |rows: &mut Vec<Row>, i: &mut u32, j: &mut u32, end: u32| {
+            while *i < end {
+                if let Some(fold) = folds.next_if(|fold| fold.left == *i) {
+                    rows.push(Row {
+                        kind: RowKind::Fold(fold.lines),
+                        left: Some(*i),
+                        right: Some(*j),
+                    });
+                    *i += fold.lines;
+                    *j += fold.lines;
+                    continue;
                 }
-            };
-        for (index, (left_range, right_range)) in hunks.iter().enumerate() {
-            push_context(
-                &mut all,
-                &mut i,
-                &mut j,
-                left_range.start,
-                index == 0,
-                false,
-            );
+                rows.push(context(*i, *j));
+                *i += 1;
+                *j += 1;
+            }
+        };
+        for (left_range, right_range) in hunks {
+            push_context(&mut all, &mut i, &mut j, left_range.start);
             hunk_rows.push(all.len());
             all.extend(left_range.clone().map(|l| Row {
                 kind: RowKind::Removed,
@@ -2229,7 +2448,7 @@ impl FileView {
             i = left_range.end;
             j = right_range.end;
         }
-        push_context(&mut all, &mut i, &mut j, left_len, hunks.is_empty(), true);
+        push_context(&mut all, &mut i, &mut j, left_len);
         (all, hunk_rows)
     }
 
@@ -2571,13 +2790,12 @@ impl FileView {
             ui.selectable_value(&mut self.mode, ViewMode::Unified, icon::ROWS)
                 .on_hover_text("Unified");
         });
-        if self.mode == ViewMode::Unified
-            && ui
-                .selectable_label(self.collapse, icon::ARROWS_IN_LINE_VERTICAL)
-                .on_hover_text("Collapse unchanged lines")
-                .clicked()
+        if ui
+            .selectable_label(self.collapses(), icon::ARROWS_IN_LINE_VERTICAL)
+            .on_hover_text("Collapse unchanged lines")
+            .clicked()
         {
-            self.set_collapse(!self.collapse);
+            self.toggle_collapse();
         }
         if self.diff.line_endings_differ && self.options.ignore_line_endings {
             ui.separator();
@@ -2990,15 +3208,13 @@ impl FileView {
         let fold = self.rows.iter().find_map(|fold| match fold.kind {
             RowKind::Fold(hidden) => {
                 let first = fold.left?;
-                (first..first + hidden)
-                    .contains(&row.left?)
-                    .then_some(first)
+                Some(first..first + hidden)
+                    .filter(|lines| row.left.is_some_and(|l| lines.contains(&l)))
             }
             _ => None,
         });
-        if let Some(first) = fold.filter(|_| row.kind == RowKind::Context) {
-            self.unfolded.insert(first);
-            self.build_rows();
+        if let Some(lines) = fold.filter(|_| row.kind == RowKind::Context) {
+            self.open_lines(lines);
         }
         self.unified_reveal = self.rows.iter().position(|shown| *shown == row);
         // The same match is in view if the sides are shown next to each other after this.
@@ -3283,6 +3499,7 @@ impl FileView {
         }
         let geometry = self.geometry(ui, rect);
         self.update_rows(&geometry);
+        self.open_at_cursor(&geometry);
         self.text_focused = response.has_focus();
         if response.has_focus() {
             ui.memory_mut(|m| {
@@ -3316,6 +3533,7 @@ impl FileView {
         if edited {
             self.refresh_diff(ui.ctx());
         }
+        self.open_at_cursor(&geometry);
         self.apply_scroll(ui, &geometry, &font);
         let editor = &self.panes[self.active].editor;
         let head = editor.selection.head;
@@ -3512,6 +3730,16 @@ impl FileView {
         (change, pick, external)
     }
 
+    /// The collapsed run under a point of a pane.
+    fn fold_at(&self, side: usize, geometry: &Geometry, point: egui::Pos2) -> Option<Fold> {
+        let row = (point.y - geometry.texts[side].top()) / geometry.line_height;
+        let row = row + self.offsets[side];
+        if self.folds.is_empty() || row >= self.total_rows(side) as f32 {
+            return None;
+        }
+        self.fold_with(side, self.line_at_row(side, row).0 as u32)
+    }
+
     /// Byte under a point of a pane, as a position in the editor text.
     fn hit(
         &self,
@@ -3584,6 +3812,10 @@ impl FileView {
         } else {
             self.row_of(side, line as u32)
         };
+        // The cursor of a collapsed line is not on the screen.
+        if self.fold_with(side, line as u32).is_some() {
+            return None;
+        }
         let text_rect = geometry.texts[side];
         let y = text_rect.top() + (line_row - self.offsets[side]) * geometry.line_height;
         let in_line = self.cursor_in_line(ui, side, font);
@@ -3698,6 +3930,20 @@ impl FileView {
         let Some(side) = side else {
             return;
         };
+        let fold = self.fold_at(side, geometry, point);
+        if fold.is_some() && response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if ui.input(|i| i.pointer.primary_pressed()) && response.hovered() {
+            self.fold_press = fold.is_some();
+        }
+        if self.fold_press {
+            if let Some(fold) = fold.filter(|_| response.clicked()) {
+                self.open_lines(fold.range(0));
+                self.update_rows(geometry);
+            }
+            return;
+        }
         let shift = ui.input(|i| i.modifiers.shift);
         if response.clicked() || response.drag_started() {
             response.request_focus();
@@ -3959,21 +4205,29 @@ impl FileView {
         };
         let command = modifiers.command;
         let shift = modifiers.shift;
+        let rows = match key {
+            Key::ArrowUp if !modifiers.alt && !command => Some(-1),
+            Key::ArrowDown if !modifiers.alt && !command => Some(1),
+            Key::PageUp => Some(-(page as isize)),
+            Key::PageDown => Some(page as isize),
+            _ => None,
+        };
+        let over_folds = rows.and_then(|rows| self.lines_over_folds(rows));
         let editor = &mut self.panes[self.active].editor;
-        // Lines that wrap: up and down go by rows of the screen.
-        if let Some(cols) = self.wrap_cols {
-            let rows = match key {
-                Key::ArrowUp if !modifiers.alt && !command => Some(-1),
-                Key::ArrowDown if !modifiers.alt && !command => Some(1),
-                Key::PageUp => Some(-(page as isize)),
-                Key::PageDown => Some(page as isize),
-                _ => None,
+        if let Some(lines) = over_folds {
+            let motion = match lines < 0 {
+                true => Motion::PageUp(lines.unsigned_abs()),
+                false => Motion::PageDown(lines.unsigned_abs()),
             };
-            if let Some(rows) = rows {
-                editor.move_rows(rows, cols, shift);
-                self.reveal_cursor = true;
-                return;
-            }
+            editor.move_cursor(motion, shift);
+            self.reveal_cursor = true;
+            return;
+        }
+        // Lines that wrap: up and down go by rows of the screen.
+        if let (Some(cols), Some(rows)) = (self.wrap_cols, rows) {
+            editor.move_rows(rows, cols, shift);
+            self.reveal_cursor = true;
+            return;
         }
         let motion = match key {
             Key::ArrowLeft if command => Some(Motion::WordLeft),
@@ -4201,6 +4455,16 @@ impl FileView {
             let y = y_of(line as u32);
             if y > rect.bottom() {
                 break;
+            }
+            if let Some(fold) = self.fold_with(side, line as u32) {
+                if line as u32 == fold.range(side).start {
+                    let band =
+                        Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), line_height));
+                    let hover = ui.input(|i| i.pointer.hover_pos());
+                    let hovered = hover.is_some_and(|point| band.contains(point));
+                    paint_fold(ui, &painter, band, text_rect.left(), fold.lines, hovered);
+                }
+                continue;
             }
             let text = editor.line(line);
             let height = crate::text::wrapped_rows(text, wrap) as f32 * line_height;
@@ -4886,7 +5150,10 @@ impl FileView {
         let fold_under = |rows: &[Row], offset: f32, pos: Option<egui::Pos2>| {
             let pos = pos.filter(|pos| rect.contains(*pos))?;
             let row = rows.get(row_at(offset, pos.y))?;
-            matches!(row.kind, RowKind::Fold(_)).then_some(row.left?)
+            match (row.kind, row.left) {
+                (RowKind::Fold(hidden), Some(first)) => Some(first..first + hidden),
+                _ => None,
+            }
         };
         let horizontal_bar = Rect::from_min_max(
             pos2(text_rect.left(), rect.bottom()),
@@ -4921,14 +5188,13 @@ impl FileView {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if response.clicked()
-            && let Some(left) = fold_under(
+            && let Some(lines) = fold_under(
                 &self.rows,
                 self.unified_offset,
                 response.interact_pointer_pos(),
             )
         {
-            self.unfolded.insert(left);
-            self.build_rows();
+            self.open_lines(lines);
             // The screen rows of the view are worked out again in the next frame.
             ui.ctx().request_repaint();
             return;
@@ -5016,26 +5282,7 @@ impl FileView {
                 let band =
                     Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), line_height));
                 let hovered = response.hover_pos().is_some_and(|p| band.contains(p));
-                painter.rect_filled(
-                    band,
-                    0.0,
-                    if hovered {
-                        ui.visuals().widgets.hovered.weak_bg_fill
-                    } else {
-                        palette.gutter
-                    },
-                );
-                let lines = if hidden == 1 { "line" } else { "lines" };
-                text_painter.text(
-                    pos2(text_rect.left(), y),
-                    Align2::LEFT_TOP,
-                    format!(
-                        "{}  {hidden} unchanged {lines}",
-                        egui_phosphor::regular::DOTS_THREE
-                    ),
-                    egui::FontId::proportional(font.size),
-                    palette.line_number,
-                );
+                paint_fold(ui, &painter, band, text_rect.left(), hidden, hovered);
                 continue;
             }
             let (background, word_color) = match row.kind {
@@ -5168,6 +5415,26 @@ impl FileView {
             painter.rect_filled(thumb, 3.0, frame_color.gamma_multiply(0.3));
         }
     }
+}
+
+/// Draws the row of a collapsed run of unchanged lines. `x` is the left edge of the text.
+fn paint_fold(ui: &Ui, painter: &egui::Painter, band: Rect, x: f32, lines: u32, hovered: bool) {
+    let palette = Palette::new(ui.visuals().dark_mode);
+    let fill = match hovered {
+        true => ui.visuals().widgets.hovered.weak_bg_fill,
+        false => palette.gutter,
+    };
+    painter.rect_filled(band, 0.0, fill);
+    painter.text(
+        pos2(x, band.center().y),
+        Align2::LEFT_CENTER,
+        format!(
+            "{}  {lines} unchanged lines",
+            egui_phosphor::regular::DOTS_THREE
+        ),
+        FontId::proportional(text_font(ui).size),
+        palette.line_number,
+    );
 }
 
 /// Number of points that `band_curve` gives for the links `first ..= last`.
