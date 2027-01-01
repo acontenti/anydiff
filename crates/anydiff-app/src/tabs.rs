@@ -16,7 +16,7 @@ use crate::commands::{Command, Context};
 use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
 use crate::history_panel::HistoryPanel;
-use crate::instance::{self, Open, Registration};
+use crate::instance::{self, Open, Registration, Starting};
 use crate::palette::{self, Outcome, Palette, Sheet};
 use crate::settings::{STORAGE_KEY, Settings};
 use crate::start::{Recents, StartScreen};
@@ -97,10 +97,40 @@ impl App {
     }
 
     /// Opens a comparison in a new tab and shows it. An empty start screen gives its place to it.
+    /// A single side goes to the start screen on the screen if that has no right side yet, and
+    /// to a new one otherwise.
     pub fn open_tab(&mut self, open: Open, ctx: &egui::Context) {
         // A window that is about to close stays open for it, and asks about every tab again.
         for tab in &mut self.tabs {
             tab.closing = false;
+        }
+        if let [side] = open.sides.as_slice() {
+            // The first of two files selected together went to an older left side. That one gets
+            // its start screen back, and the two are compared in a new tab.
+            if let Some(late) = self.tab_mut().take_late_side(open.started) {
+                // The same file chosen twice changes nothing.
+                if late.side == *side {
+                    return;
+                }
+                if late.new_to_list {
+                    let left = crate::start::parse_locator(&late.left);
+                    self.recents.borrow_mut().forget(&[left, late.side.clone()]);
+                }
+                let (mut waiting, mut pair) = (self.tab().new_start(), self.tab().new_start());
+                if let Some(start) = waiting.start_screen() {
+                    start.left = late.left;
+                }
+                pair.take_side(&late.side, late.started, ctx);
+                self.tabs[self.active] = waiting;
+                self.tabs.push(pair);
+                self.select(self.tabs.len() - 1, ctx);
+            }
+            if !self.tab().waits_for_a_side() {
+                self.tabs.push(self.tab().new_start());
+                self.select(self.tabs.len() - 1, ctx);
+            }
+            self.tab_mut().take_side(side, open.started, ctx);
+            return;
         }
         let tab = self.tab().incoming(open, ctx);
         if self.tabs.len() == 1 && self.tab().is_empty_start() {
@@ -613,11 +643,7 @@ impl App {
             self.closed.push(reopen);
         }
         if self.tabs.is_empty() {
-            let mut tab = closed.new_tab();
-            if let Some(start) = tab.start_screen() {
-                *start = StartScreen::default();
-            }
-            self.tabs.push(tab);
+            self.tabs.push(closed.new_start());
         }
         self.active = if index < self.active || self.active >= self.tabs.len() {
             self.active.saturating_sub(1)
@@ -707,8 +733,10 @@ impl eframe::App for App {
 /// With two sides the window compares them, with three sides and an output it merges them,
 /// and without sides it shows the start screen.
 /// Without options the window uses the options saved by its last run.
+/// With one side the start screen has it as the left side.
 /// With `listen` the window also opens the comparisons that later anydiff commands send.
-pub fn run(open: Open, listen: bool) -> Result<(), String> {
+/// The lock `starting` ends when the window takes them.
+pub fn run(open: Open, listen: bool, starting: Option<Starting>) -> Result<(), String> {
     let title = match (open.sides.as_slice(), &open.output) {
         ([left, right], _) => format!("{left}  vs  {right}  - anydiff"),
         ([_, _, _], Some(output)) => format!("Merge into {}  - anydiff", output.display()),
@@ -750,9 +778,13 @@ pub fn run(open: Open, listen: bool) -> Result<(), String> {
             {
                 app = app.with_session(&text, ctx);
             }
+            if let [side] = open.sides.as_slice() {
+                app.tab_mut().take_side(side, open.started, ctx);
+            }
             if listen {
                 app = app.with_listener(ctx);
             }
+            drop(starting);
             Ok(Box::new(app))
         }),
     )

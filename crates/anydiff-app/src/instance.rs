@@ -1,6 +1,8 @@
+use std::fs::TryLockError;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant, SystemTime};
 
 use anydiff_core::{CompareOptions, DiffOptions, LinePattern, Locator, PathRules, Whitespace};
 use interprocess::local_socket::{ListenerOptions, Name, Stream, prelude::*};
@@ -9,6 +11,7 @@ use interprocess::local_socket::{ListenerOptions, Name, Stream, prelude::*};
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Open {
     /// Left and right, or left, base and right for a merge. Empty for the start screen.
+    /// One side goes to a start screen that has no right side.
     pub sides: Vec<Locator>,
     /// The file to save a merge to.
     pub output: Option<PathBuf>,
@@ -16,6 +19,8 @@ pub struct Open {
     pub options: Option<DiffOptions>,
     /// The options of a folder comparison from the command line. Without them the defaults.
     pub compare: Option<CompareOptions>,
+    /// When the command of a single side started.
+    pub started: Option<SystemTime>,
 }
 
 /// Separates the left and the right path of a map or a pair in a word of [`compare_words`].
@@ -90,6 +95,11 @@ impl Open {
         for side in &self.sides {
             fields.push(("side", crate::start::absolute(side).to_string()));
         }
+        if let Some(started) = self.started
+            && let Ok(time) = started.duration_since(SystemTime::UNIX_EPOCH)
+        {
+            fields.push(("started", time.as_millis().to_string()));
+        }
         if let Some(output) = &self.output {
             fields.push(("output", output.to_string_lossy().into_owned()));
         }
@@ -143,6 +153,10 @@ impl Open {
             match key {
                 "side" => open.sides.push(Locator::parse(value)),
                 "output" => open.output = Some(PathBuf::from(value)),
+                "started" => {
+                    let time = Duration::from_millis(value.parse().ok()?);
+                    open.started = SystemTime::UNIX_EPOCH.checked_add(time);
+                }
                 "whitespace" => {
                     has_options = true;
                     options.whitespace = match value {
@@ -159,9 +173,7 @@ impl Open {
                 _ => {}
             }
         }
-        if !matches!(open.sides.len(), 0 | 2 | 3)
-            || (open.output.is_some() != (open.sides.len() == 3))
-        {
+        if open.sides.len() > 3 || (open.output.is_some() != (open.sides.len() == 3)) {
             return None;
         }
         open.options = has_options.then_some(options);
@@ -196,6 +208,38 @@ fn write_registry(file: &Path, ids: &[u32]) -> std::io::Result<()> {
     let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&temporary, text)?;
     std::fs::rename(&temporary, file)
+}
+
+/// The lock that a process has from before it looks for a window until its own window takes
+/// comparisons. A command that runs at the same time waits for that window, as when Explorer
+/// starts one process for each selected file.
+pub struct Starting {
+    _file: std::fs::File,
+}
+
+/// Waits for the lock. None without a data folder, or if another process keeps it too long.
+pub fn starting() -> Option<Starting> {
+    starting_in(&registry_of_user()?, Duration::from_secs(10))
+}
+
+fn starting_in(registry: &Path, limit: Duration) -> Option<Starting> {
+    std::fs::create_dir_all(registry.parent()?).ok()?;
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(registry.with_file_name("starting.lock"))
+        .ok()?;
+    let end = Instant::now() + limit;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(Starting { _file: file }),
+            Err(TryLockError::WouldBlock) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 /// Puts `id` first in the registry file.
@@ -376,7 +420,6 @@ fn allow_to_come_to_front(_id: u32) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn temporary_registry(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("anydiff-test-{}-{name}", std::process::id()));
@@ -410,6 +453,7 @@ mod tests {
                 },
                 ..CompareOptions::default()
             }),
+            started: Some(SystemTime::UNIX_EPOCH + Duration::from_millis(1_234_567)),
         };
         let message = open.to_message().unwrap();
         assert!(message.ends_with("\n\n"));
@@ -417,6 +461,7 @@ mod tests {
         assert_eq!(back.output, open.output);
         assert_eq!(back.options, open.options);
         assert_eq!(back.compare, open.compare);
+        assert_eq!(back.started, open.started);
         assert_eq!(back.sides.len(), 3);
         assert_eq!(back.sides[0].rev, open.sides[0].rev);
 
@@ -430,7 +475,8 @@ mod tests {
     #[test]
     fn bad_messages_are_refused() {
         assert_eq!(Open::from_message("hello\n"), None);
-        assert_eq!(Open::from_message(&format!("{HEADER}\nside\t/a\n")), None);
+        let four = format!("{HEADER}\n{}output\t/o\n", "side\t/a\n".repeat(4));
+        assert_eq!(Open::from_message(&four), None);
         let merge_without_output = format!("{HEADER}\nside\t/a\nside\t/b\nside\t/c\n");
         assert_eq!(Open::from_message(&merge_without_output), None);
         let tab = Open {
@@ -438,6 +484,17 @@ mod tests {
             ..Open::default()
         };
         assert_eq!(tab.to_message(), None);
+    }
+
+    #[test]
+    fn one_process_at_a_time_looks_for_a_window() {
+        let file = temporary_registry("starting");
+        let first = starting_in(&file, Duration::ZERO);
+        assert!(first.is_some());
+        assert!(starting_in(&file, Duration::from_millis(50)).is_none());
+        drop(first);
+        assert!(starting_in(&file, Duration::ZERO).is_some());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
     #[test]

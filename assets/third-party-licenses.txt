@@ -5639,7 +5639,10 @@ Used by:
 - windows-link 0.101.0
 - windows-link 0.2.1
 - windows-numerics 0.3.1
+- windows-registry 0.101.0
+- windows-result 0.101.0
 - windows-result 0.4.1
+- windows-strings 0.101.0
 - windows-strings 0.5.1
 - windows-sys 0.101.0
 - windows-sys 0.52.0

@@ -23,6 +23,11 @@ pub struct StartScreen {
     picker: Option<(usize, Box<PointPicker>)>,
     /// The link to the About window was clicked.
     pub about: bool,
+    /// When the command started that gave the left side.
+    pub(crate) left_started: Option<std::time::SystemTime>,
+    /// The menu of Explorer has the item of anydiff. None until the registry is read.
+    #[cfg(windows)]
+    in_explorer: Option<bool>,
 }
 
 impl StartScreen {
@@ -226,6 +231,8 @@ impl StartScreen {
                             "When anydiff starts without files to compare, \
                              it opens again the tabs that were open when it was closed",
                         );
+                    #[cfg(windows)]
+                    self.explorer_option(ui);
                     ui.add_space(32.0);
                     self.about |= crate::about::footer(ui);
                 });
@@ -244,6 +251,33 @@ impl StartScreen {
             }
         }
         open
+    }
+
+    /// The option that adds anydiff to the menu of Explorer, and removes it.
+    #[cfg(windows)]
+    fn explorer_option(&mut self, ui: &mut Ui) {
+        use crate::explorer;
+        let on = self.in_explorer.get_or_insert_with(explorer::is_added);
+        let label = format!("Show \"{}\" in the menu of Explorer", explorer::ITEM);
+        let changed = ui
+            .checkbox(on, label)
+            .on_hover_text(
+                "A right click on a file or folder has the item. On Windows 11 it is under \
+                 \"Show more options\". With two files selected it compares them. With one \
+                 file it waits for the other one.",
+            )
+            .changed();
+        if changed {
+            let result = if *on {
+                explorer::add()
+            } else {
+                explorer::remove()
+            };
+            if let Err(error) = result {
+                self.error = Some(format!("Cannot change the menu of Explorer: {error}"));
+                self.in_explorer = None;
+            }
+        }
     }
 
     /// The text of a field: 0 left, 1 base, 2 right.
@@ -408,6 +442,20 @@ impl Recents {
         self.list.insert(0, sides);
         self.list.truncate(RECENT_LIMIT);
         self.save();
+    }
+
+    /// True if the list has the comparison of two sides.
+    pub(crate) fn has(&self, sides: &[Locator; 2]) -> bool {
+        let sides = sides.each_ref().map(|s| absolute(s).to_string());
+        self.list.iter().any(|other| *other == sides)
+    }
+
+    /// Removes the comparison of two sides.
+    pub(crate) fn forget(&mut self, sides: &[Locator; 2]) {
+        let sides = sides.each_ref().map(|s| absolute(s).to_string());
+        if let Some(index) = self.list.iter().position(|other| *other == sides) {
+            self.remove(index);
+        }
     }
 
     pub fn remove(&mut self, index: usize) {

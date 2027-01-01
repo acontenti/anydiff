@@ -33,6 +33,9 @@ objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSButton", "NSCell", "NSControl", "NSEvent", "NSMenu", "NSMenuItem", "NSResponder", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSGeometry", "NSString"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.101.0"
+
 [dev-dependencies]
 egui_kittest = { version = "0.38", features = ["snapshot", "wgpu"] }
 egui_system_font_provider = "0.38"

@@ -6,6 +6,8 @@ pub mod binary_view;
 mod colors;
 pub mod commands;
 mod editor;
+#[cfg(windows)]
+pub mod explorer;
 mod external;
 mod file_view;
 mod folder_view;

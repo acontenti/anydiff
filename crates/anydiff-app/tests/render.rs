@@ -952,6 +952,84 @@ fn start_screen_opens_swaps_and_changes_sides() {
     assert_eq!(start.sides(), [new, other]);
 }
 
+#[test]
+fn single_sides_meet_on_the_start_screen() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a.txt", "1\n")
+        .write("b.txt", "2\n")
+        .write("c.txt", "3\n")
+        .write("Z.txt", "4\n");
+    let path = |name: &str| repo.path().join(name).display().to_string();
+    let send = |harness: &mut Harness<'_, App>, name: &str, second: u64| {
+        let started = std::time::UNIX_EPOCH + std::time::Duration::from_secs(second);
+        let open = anydiff_app::Open {
+            sides: vec![anydiff_core::Locator::disk(repo.path().join(name))],
+            started: Some(started),
+            ..Default::default()
+        };
+        let ctx = harness.ctx.clone();
+        harness.state_mut().open_tab(open, &ctx);
+        harness.step();
+    };
+    let mut harness = start_harness(App::start(), [1000.0, 520.0]);
+    send(&mut harness, "b.txt", 10);
+    // The same file again is not a comparison.
+    send(&mut harness, "b.txt", 20);
+    let sides = harness.state_mut().start_screen().unwrap().sides();
+    assert_eq!(sides, [path("b.txt"), String::new()]);
+    send(&mut harness, "a.txt", 30);
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        labels(&mut harness),
+        format!("{}  vs  {}", path("b.txt"), path("a.txt"))
+    );
+    assert_eq!(harness.state().tabs().0.len(), 1);
+
+    // A comparison on the screen stays, and the next side goes to a new tab.
+    send(&mut harness, "c.txt", 40);
+    assert_eq!(harness.state().tabs().0.len(), 2);
+    let sides = harness.state_mut().start_screen().unwrap().sides();
+    assert_eq!(sides, [path("c.txt"), String::new()]);
+    harness.run();
+    save(&mut harness, "one_side");
+    // Sides of commands that started together are compared, in the order of their paths, and
+    // the older side waits again.
+    send(&mut harness, "Z.txt", 50);
+    wait_until_loaded(&mut harness);
+    assert_eq!(harness.state().recents()[0], [path("c.txt"), path("Z.txt")]);
+    send(&mut harness, "a.txt", 50);
+    wait_until_loaded(&mut harness);
+    // The comparison that the user did not ask for is not in the recent list.
+    assert_eq!(
+        harness.state().recents(),
+        [
+            [path("a.txt"), path("Z.txt")],
+            [path("b.txt"), path("a.txt")]
+        ]
+    );
+    assert_eq!(
+        labels(&mut harness),
+        format!("{}  vs  {}", path("a.txt"), path("Z.txt"))
+    );
+    assert_eq!(harness.state().tabs().0.len(), 3);
+    harness.key_press_modifiers(
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::Tab,
+    );
+    harness.run();
+    let sides = harness.state_mut().start_screen().unwrap().sides();
+    assert_eq!(sides, [path("c.txt"), String::new()]);
+    // The same file chosen twice is compared once.
+    send(&mut harness, "b.txt", 60);
+    send(&mut harness, "b.txt", 61);
+    wait_until_loaded(&mut harness);
+    assert_eq!(
+        labels(&mut harness),
+        format!("{}  vs  {}", path("c.txt"), path("b.txt"))
+    );
+    assert_eq!(harness.state().tabs().0.len(), 3);
+}
+
 #[derive(Debug)]
 struct Dropped(std::path::PathBuf);
 

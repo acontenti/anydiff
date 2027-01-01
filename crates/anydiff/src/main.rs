@@ -73,6 +73,14 @@ struct Cli {
     /// Run the window in this process. open_window starts the window process with it.
     #[arg(long, hide = true)]
     window_process: bool,
+    /// The file or folder of the menu of Explorer. The window waits for the other side.
+    #[cfg(windows)]
+    #[arg(long, hide = true, value_name = "PATH", conflicts_with = "left")]
+    from_explorer: Option<std::path::PathBuf>,
+    /// Add "Compare with anydiff" to the menu of Explorer for files and folders, or remove it
+    #[cfg(windows)]
+    #[arg(long, value_enum, value_name = "ACTION", exclusive = true)]
+    explorer_menu: Option<MenuAction>,
     /// Print the commits that changed LEFT, newest first, following renames
     #[arg(long)]
     history: bool,
@@ -137,6 +145,13 @@ struct Cli {
 
     #[arg(long, value_enum, default_value_t = ColorWhen::Auto)]
     color: ColorWhen,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, ValueEnum)]
+enum MenuAction {
+    Add,
+    Remove,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -233,6 +248,27 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<ExitCode> {
+    #[cfg(windows)]
+    {
+        use anydiff_app::explorer;
+        if let Some(action) = cli.explorer_menu {
+            match action {
+                MenuAction::Add => explorer::add(),
+                MenuAction::Remove => explorer::remove(),
+            }
+            .map_err(anyhow::Error::msg)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        if let Some(path) = &cli.from_explorer {
+            let open = Open {
+                sides: vec![Locator::disk(path)],
+                started: Some(std::time::SystemTime::now()),
+                ..Open::default()
+            };
+            show(&cli, open)?;
+            return Ok(ExitCode::SUCCESS);
+        }
+    }
     cli.compare_options().rules.check()?;
     let Some(left) = cli.left.as_deref() else {
         if cli.history {
@@ -285,9 +321,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             &cli,
             Open {
                 sides: vec![left.locator().clone(), right.locator().clone()],
-                output: None,
                 options: cli.window_options(),
                 compare: cli.window_compare_options(),
+                ..Open::default()
             },
         )?;
         return Ok(ExitCode::SUCCESS);
@@ -361,7 +397,7 @@ fn merge(cli: &Cli, left: &str, base: &str, right: &str) -> Result<ExitCode> {
                 sides: vec![left, base, right],
                 output: Some(output),
                 options: cli.window_options(),
-                compare: None,
+                ..Open::default()
             },
         )?;
         return Ok(ExitCode::SUCCESS);
@@ -581,19 +617,33 @@ fn eol_name(line_ending: LineEnding) -> &'static str {
 /// Only a window opened without `--wait` takes the comparisons of later commands.
 fn show(cli: &Cli, open: Open) -> Result<()> {
     if cli.wait {
-        return anydiff_app::run(open, false).map_err(anyhow::Error::msg);
+        return anydiff_app::run(open, false, None).map_err(anyhow::Error::msg);
     }
     if cli.window_process {
-        return anydiff_app::run(open, true).map_err(anyhow::Error::msg);
+        return run_window(cli, open);
     }
     if !cli.new_window && anydiff_app::instance::send(&open) {
         return Ok(());
     }
     // There is no terminal to return to, so the window opens in this process
     if started_from_desktop() {
-        return anydiff_app::run(open, true).map_err(anyhow::Error::msg);
+        return run_window(cli, open);
     }
     open_window()
+}
+
+/// Runs the window in this process. A window that another process just opened takes the
+/// comparison instead, except with `--new-window`.
+fn run_window(cli: &Cli, open: Open) -> Result<()> {
+    let starting = if cli.new_window {
+        None
+    } else {
+        anydiff_app::instance::starting()
+    };
+    if starting.is_some() && anydiff_app::instance::send(&open) {
+        return Ok(());
+    }
+    anydiff_app::run(open, true, starting).map_err(anyhow::Error::msg)
 }
 
 /// Starts this command again as the window process, which outlives this one and its terminal.

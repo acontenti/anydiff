@@ -15,6 +15,7 @@ The About window shows the version, the copyright, the link to the repository an
   - The path is the whole repository unless a folder or file is chosen with Browse.
   - On an empty field the dialog starts from the other side, with its repository and path.
 - "Open the tabs of the last session at start", at the bottom of the start screen or in the command palette, opens again the tabs of the window closed last when anydiff starts without files, with the file of the folders that was open. Tabs of pasted text and windows of a merge tool are not kept.
+- On Windows, the option `Show "Compare with anydiff" in the menu of Explorer` of the start screen adds anydiff to the menu of a right click on a file or folder. Windows 11 shows it under "Show more options". With two files or folders selected it compares them. With one, the start screen has it as the left side, and the next one chosen from the menu is the right side. The option is for the user, and it starts the executable that added it: after the executable moves, turn it on again.
 - The start screen lists the last 12 comparisons. Click one to open it again. The list is kept in `recent.txt` in the `anydiff` folder of the data folder of the user: `%APPDATA%` on Windows, `~/Library/Application Support` on macOS and `~/.local/share` on Linux.
 - The last 12 repositories chosen in the Git dialog are kept in `repositories.txt` in the same folder.
 - The `+` button of the title bar, or Ctrl+T, opens a new tab with the start screen, filled with the sides of the comparison shown.

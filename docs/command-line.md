@@ -23,6 +23,8 @@ anydiff --history [OPTIONS] PATH
 | `anydiff L BASE R` | Opens a tab that merges the changes from `BASE` to `L` and to `R` |
 | `anydiff --print L BASE R` | Prints the merge, with conflict markers |
 
+On Windows, `anydiff --explorer-menu add` adds "Compare with anydiff" to the menu that Explorer shows for files and folders, and `--explorer-menu remove` takes it away.
+
 ```
 anydiff src/main.rs@HEAD~3 src/main.rs
 anydiff --print src@main C:\work\other-repo\src@feature/x

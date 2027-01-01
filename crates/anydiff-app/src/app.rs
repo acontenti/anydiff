@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, SystemTime};
 
 use anydiff_core::compare::compare;
 use anydiff_core::content::decode;
@@ -108,6 +109,25 @@ impl Request {
             _ => true,
         }
     }
+}
+
+/// True if two commands started so close that Explorer started them for two selected files.
+fn started_together(one: Option<SystemTime>, other: Option<SystemTime>) -> bool {
+    let (Some(one), Some(other)) = (one, other) else {
+        return false;
+    };
+    let apart = one.max(other).duration_since(one.min(other));
+    apart.is_ok_and(|apart| apart < Duration::from_secs(2))
+}
+
+/// A side that came from another command after the left side was there.
+pub(crate) struct LateSide {
+    /// The left side that was there.
+    pub left: String,
+    pub side: Locator,
+    pub started: Option<SystemTime>,
+    /// The recent list did not have the comparison of the two.
+    pub new_to_list: bool,
 }
 
 /// Pasted texts of the left and right side of a file comparison.
@@ -248,6 +268,8 @@ struct ChangeSide {
 }
 
 pub struct Session {
+    /// The side that arrived last for an older left side.
+    late_side: Option<LateSide>,
     screen: Screen,
     /// A comparison that is loading. The screen stays until it is loaded.
     loading: Option<Load>,
@@ -348,6 +370,7 @@ impl Session {
             collapse: true,
             display: Display::default(),
             merge_outcome: None,
+            late_side: None,
             recents: Rc::new(RefCell::new(Recents::default())),
             restore_tabs: Rc::new(std::cell::Cell::new(false)),
             sides: Vec::new(),
@@ -1707,6 +1730,69 @@ impl Session {
         tab.recents = Rc::clone(&self.recents);
         tab.restore_tabs = Rc::clone(&self.restore_tabs);
         tab
+    }
+
+    /// A new tab with an empty start screen and the preferences of this one.
+    pub(crate) fn new_start(&self) -> Session {
+        let mut tab = self.new_tab();
+        tab.screen = Screen::Start(StartScreen::default());
+        tab
+    }
+
+    /// True if the tab shows the start screen of a comparison without a right side.
+    pub(crate) fn waits_for_a_side(&self) -> bool {
+        self.loading.is_none()
+            && !self.is_merge_tool()
+            && matches!(&self.screen, Screen::Start(start)
+                if !start.merge && start.right.trim().is_empty())
+    }
+
+    /// Puts a side in the first empty field of the start screen, and compares the two sides
+    /// once both are there. `started` is when the command of the side started.
+    pub(crate) fn take_side(
+        &mut self,
+        side: &Locator,
+        started: Option<SystemTime>,
+        ctx: &egui::Context,
+    ) {
+        let Screen::Start(start) = &mut self.screen else {
+            return;
+        };
+        let text = side.to_string();
+        start.error = None;
+        if start.left.trim().is_empty() {
+            start.left = text;
+            start.left_started = started;
+        } else if start.left != text {
+            // Explorer starts the commands of two selected files at the same time and they
+            // arrive in any order, so these sides are in the order of their paths.
+            if started_together(start.left_started, started) {
+                if text.to_lowercase() < start.left.to_lowercase() {
+                    start.right = std::mem::replace(&mut start.left, text);
+                } else {
+                    start.right = text;
+                }
+            } else {
+                let old = crate::start::parse_locator(&start.left);
+                let listed = self.recents.borrow().has(&[old, side.clone()]);
+                self.late_side = Some(LateSide {
+                    new_to_list: !listed,
+                    left: start.left.clone(),
+                    side: side.clone(),
+                    started,
+                });
+                start.right = text;
+            }
+            let sides = start.sides();
+            self.open_start_sides(&sides, ctx);
+        }
+    }
+
+    /// The side that this tab compares with an older left side, if the command of another side
+    /// started together with that of this side. Then the two are the files selected in Explorer.
+    pub(crate) fn take_late_side(&mut self, started: Option<SystemTime>) -> Option<LateSide> {
+        self.late_side
+            .take_if(|late| started_together(late.started, started))
     }
 
     /// What this tab shows, to open it again after it is closed. None for the start screen.
