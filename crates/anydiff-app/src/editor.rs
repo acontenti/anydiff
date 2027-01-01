@@ -538,10 +538,26 @@ impl Editor {
         self.preferred_column = None;
     }
 
-    /// Inserts the line break of the text.
+    /// Inserts the line break of the text, and the indentation of the line before the cursor.
+    /// A line of spaces alone is left empty, so that no spaces stay at the end of a line.
     pub fn newline(&mut self) {
         let line_break = self.line_break;
-        self.insert(line_break);
+        let mut range = self.selection.range();
+        let mut indent = String::new();
+        if !self.after_last_line(range.start) && !self.lines.is_empty() {
+            let (line, col) = self.line_col(range.start);
+            let line = self.lines[line].clone();
+            let before = &self.text[line.start..line.start + col];
+            let width = before.len() - before.trim_start_matches([' ', '\t']).len();
+            indent.push_str(&before[..width]);
+            if width == col && range.end == line.end {
+                range.start = line.start;
+            }
+        }
+        let text = format!("{line_break}{indent}");
+        let end = range.start + text.len();
+        self.replace(range, &text, Selection::cursor(end), false);
+        self.preferred_column = None;
     }
 
     /// What Tab inserts. Without indented lines, spaces of the width of a tab.
@@ -1382,6 +1398,29 @@ mod tests {
         assert_eq!(stops, [4, 10, 12, 14, 16, 19]);
         e.move_cursor(Motion::WordLeft, false);
         assert_eq!(e.selection.head, 16);
+    }
+
+    #[test]
+    fn a_new_line_keeps_the_indentation() {
+        let after = |text: &str, pos: usize| {
+            let mut editor = Editor::new(text.to_string());
+            editor.click(pos, false);
+            editor.newline();
+            let head = editor.selection.head;
+            let text = editor.text().to_string();
+            assert!(editor.undo());
+            (text, head)
+        };
+        assert_eq!(after("    a\nb\n", 5), ("    a\n    \nb\n".into(), 10));
+        assert_eq!(after("\t a b", 4), ("\t a \n\t b".into(), 7));
+        assert_eq!(after("  a\r\n", 3), ("  a\r\n  \r\n".into(), 7));
+        // In the indentation the line keeps its place.
+        assert_eq!(after("    a", 2), ("  \n    a".into(), 5));
+        assert_eq!(after("    a", 0), ("\n    a".into(), 1));
+        // A line of spaces alone is left empty.
+        assert_eq!(after("  a\n  \nb", 6), ("  a\n\n  \nb".into(), 7));
+        assert_eq!(after("  a\n", 4), ("  a\n\n".into(), 5));
+        assert_eq!(after("", 0), ("\n".into(), 1));
     }
 
     #[test]
