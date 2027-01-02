@@ -1147,7 +1147,7 @@ impl Session {
             let list = self.conflicts.as_ref();
             let conflict = list.and_then(|list| list.unresolved(&path)).cloned();
             if let Some(conflict) = conflict {
-                self.accept_deletion(&conflict, false, ctx);
+                self.accept_deletion(&conflict, None, ctx);
             }
         }
     }
@@ -1165,9 +1165,14 @@ impl Session {
         Some(list)
     }
 
-    /// Moves the file of a conflict to the Trash and its deletion to the index, for a file that a
-    /// side deleted. Asks first if the file is on disk, unless `confirmed`.
-    fn accept_deletion(&mut self, conflict: &Conflict, confirmed: bool, ctx: &egui::Context) {
+    /// Deletes the file of a conflict and adds its deletion to the index, for a file that a side
+    /// deleted. Without `deletion`, asks first how to delete the file if it is on disk.
+    fn accept_deletion(
+        &mut self,
+        conflict: &Conflict,
+        deletion: Option<Deletion>,
+        ctx: &egui::Context,
+    ) {
         let Some(list) = self.current_conflict(conflict) else {
             return;
         };
@@ -1175,16 +1180,16 @@ impl Session {
             return;
         }
         if let Some(file) = list.on_disk(conflict) {
-            if !confirmed {
+            let Some(deletion) = deletion else {
                 let state = crate::conflicts::state_text(conflict);
                 self.resolve_question = Some(ResolveQuestion {
                     conflict: conflict.clone(),
-                    text: format!("{state}. The file in the working tree will be moved to Trash."),
+                    text: format!("{state}. The file in the working tree will be deleted."),
                     deletion: true,
                 });
                 return;
-            }
-            if let Err(error) = to_trash(&file) {
+            };
+            if let Err(error) = delete(list.root(), &file, deletion) {
                 self.message = Some(error);
                 return;
             }
@@ -1266,27 +1271,29 @@ impl Session {
         let Some(question) = &self.resolve_question else {
             return;
         };
-        let deletion = question.deletion;
-        let (title, verb) = match deletion {
-            true => ("Accept deletion?", "Move to Trash"),
-            false => ("Mark as resolved?", "Mark as resolved"),
+        let title = match question.deletion {
+            true => "Accept deletion?",
+            false => "Mark as resolved?",
         };
-        let (mut confirm, mut cancel) = (false, false);
+        let (mut confirm, mut cancel, mut deletion) = (false, false, None);
         let modal = egui::Modal::new(egui::Id::unique("anydiff resolve dialog")).show(ctx, |ui| {
             ui.strong(title);
             ui.label(&question.conflict.path);
             ui.label(&question.text);
             ui.horizontal(|ui| {
-                confirm = ui.button(verb).clicked();
+                match question.deletion {
+                    true => deletion = deletion_buttons(ui),
+                    false => confirm = ui.button("Mark as resolved").clicked(),
+                }
                 cancel = ui.button("Cancel").clicked();
             });
         });
-        if confirm {
+        if confirm || deletion.is_some() {
             let conflict = question.conflict.clone();
             self.resolve_question = None;
             match deletion {
-                true => self.accept_deletion(&conflict, true, ctx),
-                false => self.mark_resolved(&conflict, true, ctx),
+                Some(_) => self.accept_deletion(&conflict, deletion, ctx),
+                None => self.mark_resolved(&conflict, true, ctx),
             }
         } else if cancel || modal.should_close() {
             self.resolve_question = None;
@@ -1647,7 +1654,7 @@ impl Session {
             }
             Some(Tool::AcceptDeletion) => {
                 if let Some(conflict) = self.shown_conflict().cloned() {
-                    self.accept_deletion(&conflict, false, &ctx);
+                    self.accept_deletion(&conflict, None, &ctx);
                 }
             }
             None => {}
@@ -3072,20 +3079,18 @@ impl Session {
         let Some((action, question)) = &self.folder_action else {
             return false;
         };
-        let (mut confirm, mut cancel) = (false, false);
-        let (verb, title) = match action {
-            FolderAction::Copy { .. } => ("Copy", "Copy files"),
-            FolderAction::Delete { .. } | FolderAction::Open { .. } => {
-                ("Move to Trash", "Move files to Trash")
-            }
-        };
+        let (mut copy, mut cancel, mut deletion) = (false, false, None);
+        let copies = matches!(action, FolderAction::Copy { .. });
         egui::Modal::new(egui::Id::unique("anydiff folder action")).show(ctx, |ui| {
             ui.set_max_width(520.0);
-            ui.strong(title);
+            ui.strong(if copies { "Copy files" } else { "Delete files" });
             ui.label(question.as_str());
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                confirm = ui.button(verb).clicked();
+                match copies {
+                    true => copy = ui.button("Copy").clicked(),
+                    false => deletion = deletion_buttons(ui),
+                }
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
             });
         });
@@ -3093,7 +3098,7 @@ impl Session {
             self.folder_action = None;
             return false;
         }
-        if !confirm {
+        if !copy && deletion.is_none() {
             return false;
         }
         let (action, _) = self.folder_action.take().expect("an action");
@@ -3101,7 +3106,7 @@ impl Session {
             folders: Some(folders),
             ..
         } = &self.screen
-            && let Err(error) = apply_action(folders, &action)
+            && let Err(error) = apply_action(folders, &action, deletion.unwrap_or(Deletion::Trash))
         {
             self.message = Some(error);
         }
@@ -3781,11 +3786,11 @@ fn describe_action(action: &FolderAction) -> String {
             folder: Some(folder),
             ..
         } => format!(
-            "Move folder {folder}/ ({} side) and all its files to Trash?",
+            "Delete folder {folder}/ ({} side) and all its files?",
             SIDE_NAMES[*side]
         ),
         FolderAction::Delete { side, pairs, .. } => format!(
-            "Move {} ({} side) to Trash?",
+            "Delete {} ({} side)?",
             what(&files(pairs, *side)),
             SIDE_NAMES[*side]
         ),
@@ -3828,9 +3833,46 @@ fn compare_folders(
     })))
 }
 
-/// Moves a file or folder to the Trash or Recycle Bin of the system.
-fn to_trash(path: &Path) -> Result<(), String> {
-    trash::delete(path).map_err(|e| format!("Cannot move {} to Trash: {e}", path.display()))
+/// Where a deleted file goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Deletion {
+    /// The Trash or Recycle Bin of the system.
+    Trash,
+    Permanent,
+}
+
+/// Deletes a file or a folder under `root`. A link is deleted without what it points to, and nothing
+/// is deleted through a linked folder.
+fn delete(root: &Path, path: &Path, deletion: Deletion) -> Result<(), String> {
+    if let Some(link) = linked_folder(root, path) {
+        return Err(format!(
+            "{}: not deleted, the parent folder is a symbolic link",
+            link.display()
+        ));
+    }
+    if deletion == Deletion::Trash {
+        return trash::delete(path)
+            .map_err(|e| format!("Cannot move {} to Trash: {e}", path.display()));
+    }
+    let deleted = path
+        .symlink_metadata()
+        .and_then(|file| match file.is_dir() {
+            true => std::fs::remove_dir_all(path),
+            false => remove_link(path),
+        });
+    deleted.map_err(|e| format!("Cannot delete {}: {e}", path.display()))
+}
+
+/// The buttons of a question before files are deleted. Returns the one that was clicked.
+fn deletion_buttons(ui: &mut Ui) -> Option<Deletion> {
+    let trash = ui.button("Move to Trash").clicked();
+    let text = egui::RichText::new("Delete permanently").color(ui.visuals().error_fg_color);
+    let permanent = ui.button(text).clicked();
+    match (trash, permanent) {
+        (true, _) => Some(Deletion::Trash),
+        (_, true) => Some(Deletion::Permanent),
+        _ => None,
+    }
 }
 
 /// Writes a copy of a file or of a symbolic link, whose `bytes` are the path it points to.
@@ -3924,8 +3966,12 @@ fn make_link(target: &str, path: &Path) -> std::io::Result<()> {
     made.or_else(|_| std::fs::write(path, target))
 }
 
-/// Copies files of the folder view on disk, or moves them to the Trash.
-fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> {
+/// Copies files of the folder view on disk, or deletes them as `deletion` says.
+fn apply_action(
+    folders: &Folders,
+    action: &FolderAction,
+    deletion: Deletion,
+) -> Result<(), String> {
     let sources = [&folders.left, &folders.right];
     let root = |side: usize| {
         sources[side]
@@ -3986,8 +4032,8 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
             if folder.is_empty() {
                 return Err("Cannot delete the compared folder".to_string());
             }
-            let path = root(*side)?.join(folder);
-            to_trash(&path)?;
+            let side_root = root(*side)?;
+            delete(&side_root, &side_root.join(folder), deletion)?;
         }
         FolderAction::Delete { side, pairs, .. } => {
             let side_root = root(*side)?;
@@ -3997,8 +4043,7 @@ fn apply_action(folders: &Folders, action: &FolderAction) -> Result<(), String> 
                     if entry.kind == NodeKind::Submodule {
                         return Err(format!("Submodules are not deleted: {}", entry.path));
                     }
-                    let path = side_root.join(&entry.path);
-                    to_trash(&path)?;
+                    delete(&side_root, &side_root.join(&entry.path), deletion)?;
                 }
             }
         }
@@ -4506,7 +4551,7 @@ mod tests {
             from: 0,
             pairs: shown.view.comparison.pairs.clone(),
         };
-        apply_action(shown, &action).unwrap();
+        apply_action(shown, &action, Deletion::Trash).unwrap();
         for name in ["b/link", "b/new"] {
             assert_eq!(
                 std::fs::read_link(path(name)).unwrap(),
@@ -4539,7 +4584,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_copied_through_a_linked_folder() {
+    fn nothing_is_copied_or_deleted_through_a_linked_folder() {
         let repo = TestRepo::new();
         repo.write("a/dir/x.txt", "from a\n")
             .write("b/one.txt", "one\n")
@@ -4564,9 +4609,16 @@ mod tests {
         else {
             panic!("folders");
         };
-        let error = apply_action(folders, &action).unwrap_err();
+        let error = apply_action(folders, &action, Deletion::Trash).unwrap_err();
         assert!(error.contains("is a symbolic link"), "{error}");
         assert_eq!(repo.read("outside/x.txt"), "outside\n");
+        // Nothing is deleted through the link. The link is deleted alone.
+        let root = path("b");
+        delete(&root, &root.join("dir/x.txt"), Deletion::Permanent).unwrap_err();
+        delete(&root, &root.join("dir"), Deletion::Permanent).unwrap();
+        assert!(!path("b/dir").is_symlink());
+        assert_eq!(repo.read("outside/x.txt"), "outside\n");
+        make_link(&path("outside").display().to_string(), &path("b/dir")).unwrap();
         // The missing side is not written through the link either.
         session.open_pair_at(index, None, true, &egui::Context::default());
         let view = session.file_view().unwrap();

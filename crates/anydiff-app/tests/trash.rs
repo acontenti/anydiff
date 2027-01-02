@@ -66,10 +66,10 @@ fn files_and_folders_go_to_the_trash() {
         }
         harness.run();
         harness
-            .get_by_label(&format!("{}  Move to the Trash on the right", icon::TRASH))
+            .get_by_label(&format!("{}  Delete (right)", icon::TRASH))
             .click();
         harness.run();
-        harness.get_by_label("Move to the Trash").click();
+        harness.get_by_label("Move to Trash").click();
         wait_until_loaded(&mut harness);
     }
     assert!(!repo.path().join("b/extra.txt").exists());

@@ -905,8 +905,8 @@ impl FolderView {
         }
         ui.separator();
         for (side, label) in [
-            (0, format!("{}  Move to Trash (left)", icon::TRASH)),
-            (1, format!("{}  Move to Trash (right)", icon::TRASH)),
+            (0, format!("{}  Delete (left)", icon::TRASH)),
+            (1, format!("{}  Delete (right)", icon::TRASH)),
         ] {
             if ui
                 .add_enabled(

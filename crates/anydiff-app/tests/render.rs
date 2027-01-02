@@ -2494,7 +2494,7 @@ fn the_deletion_of_a_side_is_accepted() {
     harness.run();
     save(&mut harness, "conflicts_deletion");
     click_label(&mut harness, &button);
-    let question = "Deleted by them. The file in the working tree will be moved to Trash.";
+    let question = "Deleted by them. The file in the working tree will be deleted.";
     harness.get_by_label(question);
     click_label(&mut harness, "Cancel");
     assert_eq!(repo.git(&["status", "--short", "gone.txt"]), "UD gone.txt");
@@ -2504,9 +2504,8 @@ fn the_deletion_of_a_side_is_accepted() {
     open_conflict(&mut harness, "gone.txt");
     click_label(&mut harness, &button);
     save(&mut harness, "conflict_deletion");
-    // The test does not use the Trash of the system.
-    std::fs::remove_file(repo.path().join("gone.txt")).unwrap();
-    click_label(&mut harness, "Move to Trash");
+    click_label(&mut harness, "Delete permanently");
+    assert!(!repo.path().join("gone.txt").exists());
     wait_until_resolved(&mut harness, "1 of 3 resolved");
     assert_eq!(repo.git(&["status", "--short", "gone.txt"]), "D  gone.txt");
     assert!(harness.query_by_label(&button).is_none());
@@ -2981,7 +2980,7 @@ fn a_missing_file_goes_to_the_mapped_folder() {
 }
 
 #[test]
-fn copy_files_of_folders_and_ask_before_the_trash() {
+fn copy_and_delete_files_of_folders() {
     use egui_phosphor::regular as icon;
     let repo = anydiff_testutil::TestRepo::new();
     repo.write("a/one.rs", "1\n")
@@ -3027,16 +3026,25 @@ fn copy_files_of_folders_and_ask_before_the_trash() {
     wait_until_loaded(&mut harness);
     assert_eq!(std::fs::read_to_string(dir("a/one.rs")).unwrap(), "ONE\n");
 
-    // Moving a file to the Trash asks first, and Cancel keeps it. The move itself is tested in
-    // tests/trash.rs, with a Trash of its own.
+    // Deleting a file asks first, and Cancel keeps it. tests/trash.rs moves files to a Trash of its
+    // own.
+    let delete = format!("{}  Delete (right)", icon::TRASH);
     row_menu(&mut harness, "extra.txt");
-    harness
-        .get_by_label(&format!("{}  Move to Trash (right)", icon::TRASH))
-        .click();
-    harness.run();
-    harness.get_by_label("Cancel").click();
-    harness.run();
+    click_label(&mut harness, &delete);
+    save(&mut harness, "folder_delete_dialog");
+    click_label(&mut harness, "Cancel");
     assert!(dir("b/extra.txt").exists());
+    repo.write("b/old/gone.rs", "g\n");
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::F5);
+    wait_until_loaded(&mut harness);
+    for row in ["extra.txt", "old/"] {
+        row_menu(&mut harness, row);
+        click_label(&mut harness, &delete);
+        harness.get_by_label("Delete permanently").click();
+        wait_until_loaded(&mut harness);
+    }
+    assert!(!dir("b/extra.txt").exists() && !dir("b/old").exists());
+    assert!(dir("b/one.rs").exists());
 }
 
 #[test]
