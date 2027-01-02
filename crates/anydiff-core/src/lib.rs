@@ -20,7 +20,7 @@ pub use history::{Blame, BlameCommit, CommitDetails, CommitInfo, HistoryEntry, H
 pub use locator::{Locator, Rev, parse_sides, sides_of_one};
 pub use merge::{ChunkKind, Merge, MergeChunk};
 pub use moved::{MovedBlock, moved_blocks};
-pub use repository::{RefKind, Reference, Repository};
+pub use repository::{Conflict, RefKind, Reference, Repository};
 pub use rules::PathRules;
 pub use source::{Entry, NodeKind, Source};
 pub use treediff::EqualFolder;

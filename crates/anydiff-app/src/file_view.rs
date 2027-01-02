@@ -6342,7 +6342,7 @@ pub(crate) fn segmented(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 /// Replaces every line break of a text with `line_break`.
-fn convert_line_breaks(text: &str, line_break: &str) -> String {
+pub(crate) fn convert_line_breaks(text: &str, line_break: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(['\r', '\n']) {

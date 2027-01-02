@@ -527,10 +527,23 @@ impl App {
             }
             _ => {}
         }
-        if let Some(sides) = self.tab_mut().new_comparison.take() {
-            let tab = self.tab().comparison_tab(sides, &ctx);
-            self.tabs.push(tab);
-            self.select(self.tabs.len() - 1, &ctx);
+        if let Some(new) = self.tab_mut().new_comparison.take() {
+            // A file that a tab merges already is shown in its tab.
+            let output = new.output.clone();
+            let merges = |tab: &Session| output.as_ref().is_some_and(|path| tab.merges_into(path));
+            let index = self.tabs.iter().position(merges).unwrap_or_else(|| {
+                let tab = self.tab().comparison_tab(new, &ctx);
+                self.tabs.push(tab);
+                self.tabs.len() - 1
+            });
+            self.select(index, &ctx);
+        }
+        if let Some(path) = self.tab_mut().list_conflicts.take() {
+            let open = Open {
+                conflicts: Some(path),
+                ..Open::default()
+            };
+            self.open_tab(open, &ctx);
         }
         self.remove_closed_tabs(&ctx);
         // The next time that the window closes, it asks about every tab again.
@@ -812,7 +825,7 @@ pub fn run(open: Open, listen: bool, starting: Option<Starting>) -> Result<(), S
         ([_, _, _], Some(output)) => format!("Merge into {}  - anydiff", output.display()),
         _ => "anydiff".to_string(),
     };
-    let restore = open.sides.is_empty();
+    let restore = open.sides.is_empty() && open.conflicts.is_none();
     eframe::run_native(
         "anydiff",
         native_options(title),
@@ -850,7 +863,7 @@ pub fn run(open: Open, listen: bool, starting: Option<Starting>) -> Result<(), S
             }
             if let [side] = open.sides.as_slice() {
                 app.tab_mut().take_side(side, open.started, ctx);
-            } else if open.missing_ok {
+            } else if open.missing_ok || open.conflicts.is_some() {
                 app.open_tab(open, ctx);
             }
             if listen {

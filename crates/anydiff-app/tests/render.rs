@@ -2114,6 +2114,135 @@ fn marks_and_results_follow_the_saved_files() {
     assert_eq!(viewed(&mut harness).as_deref(), Some("1 of 2 viewed"));
 }
 
+/// A repository in a merge with a conflict in `both.txt`, `new.txt` and `gone.txt`.
+fn repo_with_conflicts() -> anydiff_testutil::TestRepo {
+    let repo = anydiff_testutil::TestRepo::new();
+    let base: String = (1..=9).map(|i| format!("line {i}\n")).collect();
+    repo.write("both.txt", &base)
+        .write("gone.txt", "1\n2\n")
+        .commit("base");
+    repo.branch("side").checkout("side");
+    repo.write(
+        "both.txt",
+        &base
+            .replace("line 2\n", "side 2\n")
+            .replace("line 8\n", "side 8\n"),
+    )
+    .write("new.txt", "side\n")
+    .remove("gone.txt");
+    repo.commit("side");
+    repo.checkout("main");
+    repo.write("both.txt", &base.replace("line 2\n", "main 2\n"))
+        .write("new.txt", "main\n")
+        .write("gone.txt", "1\nchanged\n");
+    repo.commit("main");
+    repo.git_fails(&["merge", "side"]);
+    repo
+}
+
+#[test]
+fn files_with_conflicts_open_as_merges() {
+    use egui_phosphor::regular as icon;
+    let repo = repo_with_conflicts();
+    // The working tree has other line breaks than the repository.
+    let marked = repo.read("both.txt").replace('\n', "\r\n");
+    repo.write("both.txt", &marked);
+    let mut harness = start_harness(App::start(), [1100.0, 420.0]);
+    let ctx = harness.ctx.clone();
+    let open = anydiff_app::Open {
+        conflicts: Some(repo.path()),
+        ..Default::default()
+    };
+    harness.state_mut().open_tab(open, &ctx);
+    harness.run();
+    for (text, count) in [
+        ("both modified", 1),
+        ("both added", 1),
+        ("deleted by them", 1),
+    ] {
+        assert_eq!(harness.query_all_by_label(text).count(), count, "{text}");
+    }
+    assert_eq!(harness.query_all_by_label("Conflict markers").count(), 2);
+    save(&mut harness, "conflicts");
+
+    harness.get_by_label_contains("both.txt").click();
+    harness.step();
+    wait_until_loaded(&mut harness);
+    save(&mut harness, "conflict_merge");
+    let view = harness.state_mut().file_view().unwrap();
+    assert!(view.is_merge());
+    assert_eq!((view.change_count(), view.conflicts()), (2, 1));
+    assert!(view.text(Side::Left).contains("main 2\r\n"));
+    assert!(view.text(Side::Right).contains("side 2\r\n"));
+    view.take(0, Side::Left, false);
+    view.reject(0, Side::Right);
+    view.apply_non_conflicting();
+    assert!(view.save_all());
+    let result = repo.read("both.txt");
+    assert!(result.contains("main 2\r\n") && result.contains("side 8\r\n"));
+
+    // The list sees the file without markers, and gives the command for it.
+    let tabs = harness.state().tabs().0.len();
+    let title = harness.state().tabs().0[0].clone();
+    assert!(title.starts_with("Conflicts in "), "{title}");
+    harness.get_by_label(&title).click();
+    harness.run();
+    harness.get_by_label("No conflict markers");
+    save(&mut harness, "conflicts_edited");
+    let command = copied_by(
+        &mut harness,
+        &format!("{}  Copy git add command", icon::COPY),
+    )
+    .unwrap();
+    assert!(command.ends_with(" add -- both.txt"), "{command}");
+
+    // The same file goes to its tab. The other ones open in new tabs.
+    let click_file = |harness: &mut Harness<'_, App>, name: &str| {
+        harness.get_by_label(&title).click();
+        harness.run();
+        harness
+            .get_by_label(&format!("{}  {name}", icon::FILE_TEXT))
+            .click();
+        harness.step();
+        wait_until_loaded(harness);
+        harness.state().tabs().0.len()
+    };
+    assert_eq!(click_file(&mut harness, "both.txt"), tabs);
+    assert_eq!(click_file(&mut harness, "new.txt"), tabs + 1);
+    let view = harness.state_mut().file_view().unwrap();
+    assert!(view.is_merge());
+    assert_eq!(view.result_text(), "");
+    assert_eq!(click_file(&mut harness, "gone.txt"), tabs + 2);
+    let view = harness.state_mut().file_view().unwrap();
+    assert!(!view.is_merge());
+    assert_eq!(view.text(Side::Left), "1\n2\n");
+    assert_eq!(view.text(Side::Right), "1\nchanged\n");
+}
+
+#[test]
+fn folders_of_a_merge_show_the_conflicts() {
+    use egui_phosphor::regular as icon;
+    let repo = repo_with_conflicts();
+    let mut harness = start_harness(App::start(), [1100.0, 420.0]);
+    let sides = [
+        format!("{}@HEAD", repo.path().display()),
+        repo.path().display().to_string(),
+    ];
+    open_from_start(&mut harness, &sides[0], &sides[1]);
+    let label = format!("{}  3 conflicts", icon::GIT_MERGE);
+    let start = Instant::now();
+    while harness.query_by_label(&label).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(20));
+        harness.run();
+    }
+    save(&mut harness, "folders_with_conflicts");
+    harness.get_by_label(&label).click();
+    harness.run();
+    harness.get_by_label("Merge conflicts");
+    assert_eq!(harness.state().tabs().0.len(), 2);
+}
+
 #[test]
 fn folder_name_filter() {
     let (_repo, app) = folder_app();

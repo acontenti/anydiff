@@ -919,3 +919,38 @@ fn the_first_commit_of_a_shallow_clone_has_no_parent() {
     assert!(sides("HEAD~2").is_err());
     assert!(sides("nowhere").is_err());
 }
+
+#[test]
+fn files_with_conflicts() {
+    let repo = TestRepo::new();
+    repo.write("sub/a.txt", "1\n").write("gone.txt", "1\n");
+    repo.commit("base");
+    let none = anydiff(&repo, &["--conflicts", "--print"]);
+    assert_eq!((none.status.code(), stdout(&none).as_str()), (Some(0), ""));
+    repo.branch("side").checkout("side");
+    repo.write("sub/a.txt", "side\n").remove("gone.txt");
+    repo.commit("side");
+    repo.checkout("main");
+    repo.write("sub/a.txt", "main\n")
+        .write("gone.txt", "main\n");
+    repo.commit("main");
+    repo.git_fails(&["merge", "side"]);
+
+    let printed = anydiff(&repo, &["--conflicts", "--print", "sub"]);
+    assert_eq!(printed.status.code(), Some(1));
+    assert_eq!(
+        stdout(&printed),
+        "deleted by them  gone.txt\nboth modified    sub/a.txt\n"
+    );
+    let json = anydiff(&repo, &["--conflicts", "--json"]);
+    let value: serde_json::Value = serde_json::from_str(&stdout(&json)).unwrap();
+    assert_eq!(value["conflicts"][1]["path"], "sub/a.txt");
+    assert_eq!(value["conflicts"][1]["state"], "both modified");
+
+    // The versions of a conflict are revisions of the file.
+    let sides = ["sub/a.txt@:2", "sub/a.txt@:3"];
+    let diff = anydiff(&repo, &["--print", sides[0], sides[1]]);
+    assert!(stdout(&diff).contains("-main\n+side\n"));
+    let missing = anydiff(&repo, &["--print", "gone.txt@:1", "gone.txt@:3"]);
+    assert_eq!(missing.status.code(), Some(2));
+}

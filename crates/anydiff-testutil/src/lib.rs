@@ -90,6 +90,15 @@ impl TestRepo {
 
     /// Runs git in the working tree and returns its trimmed stdout. Panics if git fails.
     pub fn git(&self, args: &[&str]) -> String {
+        self.run(args, true)
+    }
+
+    /// Runs a git command that is expected to fail, such as a merge with conflicts.
+    pub fn git_fails(&self, args: &[&str]) -> String {
+        self.run(args, false)
+    }
+
+    fn run(&self, args: &[&str], succeeds: bool) -> String {
         let mut command = Command::new("git");
         // Variables such as GIT_AUTHOR_NAME or GIT_CONFIG_COUNT set by a CI or a
         // sandbox would override the config of the test repository.
@@ -108,8 +117,8 @@ impl TestRepo {
             .output()
             .expect("run git");
         assert!(
-            output.status.success(),
-            "git {} failed: {}",
+            output.status.success() == succeeds,
+            "git {}: {}",
             args.join(" "),
             String::from_utf8_lossy(&output.stderr)
         );

@@ -495,6 +495,7 @@ impl PointPicker {
         let version = match &self.point {
             None => "working tree".to_string(),
             Some(Rev::Index) => "index".to_string(),
+            Some(rev @ Rev::Stage(_)) => rev.to_string(),
             Some(Rev::Commit(rev)) => match &self.merge_base_with {
                 Some(from) if from != rev => {
                     format!("merge base of {} and {}", short_rev(from), short_rev(rev))

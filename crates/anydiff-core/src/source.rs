@@ -688,6 +688,23 @@ fn open_in(
             let repo = repo.clone().into_sync();
             (kind, Origin::Index { repo, rel, id })
         }
+        Rev::Stage(stage) => {
+            use gix::index::entry::Stage;
+            let stage = match stage {
+                1 => Stage::Base,
+                2 => Stage::Ours,
+                _ => Stage::Theirs,
+            };
+            let index = repo.index_or_empty().map_err(git_err)?;
+            let Some(entry) = index.entry_by_path_and_stage(rel.as_bytes().as_bstr(), stage) else {
+                return Ok(None);
+            };
+            let mode = entry.mode.to_tree_entry_mode();
+            let kind = mode.map_or(NodeKind::File, |mode| node_kind(mode.kind()));
+            let id = Some(entry.id);
+            let repo = repo.clone().into_sync();
+            (kind, Origin::Index { repo, rel, id })
+        }
     };
     Ok(Some(Source {
         locator: locator.clone(),

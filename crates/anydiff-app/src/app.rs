@@ -9,12 +9,13 @@ use std::time::{Duration, SystemTime};
 use anydiff_core::compare::compare;
 use anydiff_core::content::decode;
 use anydiff_core::{
-    CompareOptions, DiffOptions, Entry, Locator, NodeKind, Pair, Rev, Source, parse_sides,
-    sides_of_one,
+    CompareOptions, DiffOptions, Entry, LineEnding, Locator, NodeKind, Pair, Rev, Source,
+    parse_sides, sides_of_one,
 };
 use egui::{Key, Ui};
 
 use crate::commands::{Command, Context};
+use crate::conflicts::{ConflictList, NewTab};
 use crate::file_view::{Collapse, Display, FileView, ViewMode};
 use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
@@ -62,6 +63,8 @@ struct Folders {
     counter: Option<LineCounter>,
     /// Counts the lines of the files that the user saved.
     recounts: Vec<LineCounter>,
+    /// Counts the files with conflicts of the repository of the folders, if one is on disk.
+    conflicts: Option<Receiver<usize>>,
 }
 
 impl Folders {
@@ -72,11 +75,18 @@ impl Folders {
             right: Arc::new(right),
             counter: None,
             recounts: Vec::new(),
+            conflicts: None,
         }
     }
 
     /// Starts to count the lines, again if `options` changed, and shows the counts that are ready.
     fn count_lines(&mut self, options: DiffOptions, ctx: &egui::Context) {
+        if let Some(job) = &self.conflicts
+            && let Ok(count) = job.try_recv()
+        {
+            self.view.conflicts = count;
+            self.conflicts = None;
+        }
         if let Some(counter) = self.counter.as_mut().filter(|c| c.options == options) {
             // What was read after a save comes last.
             for counter in std::iter::once(counter).chain(&mut self.recounts) {
@@ -88,8 +98,26 @@ impl Folders {
             return;
         }
         self.recounts.clear();
+        if self.counter.is_none()
+            && let Some(path) = self.working_tree()
+        {
+            let (sender, receiver) = channel();
+            let (path, ctx) = (path.to_path_buf(), ctx.clone());
+            std::thread::spawn(move || {
+                let found = anydiff_core::Repository::discover(&path);
+                let conflicts = found.and_then(|(repo, _)| repo.conflicts());
+                let _ = sender.send(conflicts.map_or(0, |conflicts| conflicts.len()));
+                ctx.request_repaint();
+            });
+            self.conflicts = Some(receiver);
+        }
         let pairs = self.view.comparison.pairs.iter().cloned().enumerate();
         self.counter = Some(LineCounter::start(self.sides(), pairs, options, ctx));
+    }
+
+    /// The folder on disk of the comparison, the right one first.
+    fn working_tree(&self) -> Option<&Path> {
+        self.right.disk_path().or(self.left.disk_path())
     }
 
     fn sides(&self) -> [Arc<Source>; 2] {
@@ -351,8 +379,10 @@ pub struct Session {
     pub(crate) tab_event: Option<TabEvent>,
     /// A command that the title bar asks for, such as the sheet of keys. The tabs take it.
     pub(crate) command: Option<Command>,
-    /// Two versions of a file to compare in a new tab. The tabs take them.
-    pub(crate) new_comparison: Option<[Locator; 2]>,
+    /// Versions of a file to open in a new tab. The tabs take them.
+    pub(crate) new_comparison: Option<NewTab>,
+    /// A path of a repository whose conflicts are to be listed in a new tab. The tabs take it.
+    pub(crate) list_conflicts: Option<PathBuf>,
     /// The title of the window for this tab.
     pub(crate) window_title: String,
     /// Options of every file comparison that opens. They follow the toolbar of the file view.
@@ -431,6 +461,7 @@ impl Session {
             tab_event: None,
             command: None,
             new_comparison: None,
+            list_conflicts: None,
             window_title: "anydiff".to_string(),
             options: DiffOptions::default(),
             given_options: None,
@@ -1232,6 +1263,7 @@ impl Session {
                 }
                 Screen::Start(start) => {
                     open = start.show(ui, &mut self.recents.borrow_mut());
+                    self.new_comparison = start.new_tab.take();
                     if std::mem::take(&mut start.about) {
                         self.command = Some(Command::About);
                     }
@@ -1243,7 +1275,11 @@ impl Session {
                     if let Some(view) = file {
                         view.show(ui);
                         change = view.change_request.take();
-                        self.new_comparison = view.commit_request.take();
+                        self.new_comparison = view.commit_request.take().map(|sides| NewTab {
+                            sides: sides.to_vec(),
+                            output: None,
+                            ask: false,
+                        });
                         step_file = view.step_past_end.take().filter(|_| folders.is_some());
                         if std::mem::take(&mut view.saved)
                             && let Some(folders) = folders
@@ -1488,6 +1524,9 @@ impl Session {
         };
         let change = folders.view.change_request.take();
         let refresh = std::mem::take(&mut folders.view.refresh_request);
+        if std::mem::take(&mut folders.view.conflicts_request) {
+            self.list_conflicts = folders.working_tree().map(Path::to_path_buf);
+        }
         if std::mem::take(&mut folders.view.search_request) {
             self.search_open = true;
             self.search.find.focus = true;
@@ -1878,7 +1917,10 @@ impl Session {
     pub(crate) fn tab_title(&self) -> String {
         let file_sides = self.file_sides.as_ref().filter(|_| !self.is_group());
         match (&self.screen, file_sides, self.sides.as_slice()) {
-            (Screen::Start(_), ..) => "New comparison".to_string(),
+            (Screen::Start(start), ..) => match &start.conflicts {
+                Some(conflicts) => conflicts.title(),
+                None => "New comparison".to_string(),
+            },
             (_, Some([left, right]), _) => pair_title(left, right),
             (_, None, [_, base, _]) => format!("Merge {}", side_name(base)),
             (_, None, [left, right]) => pair_title(left, right),
@@ -1970,7 +2012,7 @@ impl Session {
         self.loading.is_none()
             && !self.is_merge_tool()
             && matches!(&self.screen, Screen::Start(start)
-                if !start.merge && start.right.trim().is_empty())
+                if !start.merge && start.conflicts.is_none() && start.right.trim().is_empty())
     }
 
     /// Puts a side in the first empty field of the start screen, and compares the two sides
@@ -2068,26 +2110,40 @@ impl Session {
 
     /// A new tab that opens a comparison sent by another anydiff command,
     /// or the start screen if it has no sides.
-    /// A new tab with two versions of a file, which can be missing. It is not added to the recent
+    /// A new tab with versions of a file, which can be missing. It is not added to the recent
     /// list.
-    pub(crate) fn comparison_tab(&self, sides: [Locator; 2], ctx: &egui::Context) -> Session {
+    pub(crate) fn comparison_tab(&self, new: NewTab, ctx: &egui::Context) -> Session {
         let mut tab = self.new_start();
         let request = Request {
             compare: CompareOptions::default(),
-            sides: sides.to_vec(),
-            output: None,
+            sides: new.sides,
+            output: new.output,
             over_folders: false,
             missing_ok: true,
             remember: false,
             texts: Texts::default(),
             refresh: false,
-            from_list: false,
+            from_list: new.ask,
         };
         tab.open(request, ctx);
         tab
     }
 
+    /// True if the tab merges into a file.
+    pub(crate) fn merges_into(&self, output: &Path) -> bool {
+        let loading = self.loading.as_ref().map(|load| &load.request);
+        let request = loading.or(self.shown_request.as_ref());
+        request.is_some_and(|request| request.output.as_deref() == Some(output))
+    }
+
     pub(crate) fn incoming(&self, open: Open, ctx: &egui::Context) -> Session {
+        if let Some(path) = &open.conflicts {
+            let mut tab = self.new_start();
+            if let Screen::Start(start) = &mut tab.screen {
+                start.conflicts = Some(Box::new(ConflictList::new(path)));
+            }
+            return tab;
+        }
         let mut tab = self.new_tab();
         let sides: Vec<String> = open.sides.iter().map(ToString::to_string).collect();
         tab.screen = Screen::Start(StartScreen::with_sides(&sides));
@@ -2137,7 +2193,8 @@ impl Session {
     /// True if the tab shows the start screen with empty fields, and loads nothing.
     pub(crate) fn is_empty_start(&self) -> bool {
         self.loading.is_none()
-            && matches!(&self.screen, Screen::Start(start) if start.sides().iter().all(String::is_empty))
+            && matches!(&self.screen, Screen::Start(start)
+                if start.conflicts.is_none() && start.sides().iter().all(String::is_empty))
     }
 
     /// True if the window is a merge tool that waits for this merge.
@@ -2623,7 +2680,8 @@ impl Session {
         let logo = window::logo(ui.ctx());
         // A window that a merge tool waits for stays on its merge.
         let free = self.merge_outcome.is_none();
-        let on_start = !free || matches!(self.screen, Screen::Start(_));
+        let on_start =
+            !free || matches!(&self.screen, Screen::Start(start) if start.conflicts.is_none());
         egui::Panel::top("anydiff title bar")
             .exact_size(window::TITLE_BAR_HEIGHT)
             .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
@@ -3594,6 +3652,32 @@ fn pasted_input(text: &str, other: &Path) -> FileInput {
 
 /// Reads the three files of a merge and merges their texts.
 /// Without `output` the result is saved to the base, which must be a file on disk.
+/// The line break of a file on disk, if it has only one kind.
+fn line_break_of(path: &Path) -> Option<&'static str> {
+    match decode(read_file(path).ok()??) {
+        anydiff_core::Content::Text { format, .. } => match format.line_ending {
+            LineEnding::Lf => Some("\n"),
+            LineEnding::CrLf => Some("\r\n"),
+            _ => None,
+        },
+        anydiff_core::Content::Binary(_) => None,
+    }
+}
+
+/// Gives a version of Git the line breaks of the file on disk. Git can have others in the
+/// repository than in the working tree.
+fn set_line_breaks(input: &mut FileInput, line_break: &str) {
+    if let Some(anydiff_core::Content::Text { text, format, .. }) = &mut input.content
+        && format.line_ending != LineEnding::None
+    {
+        *text = crate::file_view::convert_line_breaks(text, line_break);
+        format.line_ending = match line_break {
+            "\r\n" => LineEnding::CrLf,
+            _ => LineEnding::Lf,
+        };
+    }
+}
+
 fn load_merge(
     sides: &[Locator; 3],
     output: Option<PathBuf>,
@@ -3602,8 +3686,25 @@ fn load_merge(
     let mut inputs = Vec::with_capacity(3);
     let mut texts = Vec::with_capacity(3);
     let mut output = output;
+    let line_break = output.as_deref().and_then(line_break_of);
     for (index, locator) in sides.iter().enumerate() {
-        let source = Source::open(locator).map_err(|e| e.to_string())?;
+        let source = match Source::open(locator) {
+            // Both sides added the file, and the base does not have it.
+            Err(anydiff_core::Error::NotFound(_)) if locator.rev == Some(Rev::Stage(1)) => {
+                inputs.push(FileInput {
+                    link: false,
+                    label: locator.to_string(),
+                    path: locator.path.clone(),
+                    revision: None,
+                    content: Some(decode(Vec::new())),
+                    disk_path: None,
+                    disk_bytes: None,
+                });
+                texts.push(String::new());
+                continue;
+            }
+            source => source.map_err(|e| e.to_string())?,
+        };
         if source.kind() == NodeKind::Dir {
             return Err(format!("{locator} is a folder: a merge needs three files"));
         }
@@ -3617,7 +3718,12 @@ fn load_merge(
                 }
             }
         }
-        let input = file_input(&source)?;
+        let mut input = file_input(&source)?;
+        if matches!(locator.rev, Some(Rev::Stage(_)))
+            && let Some(line_break) = line_break
+        {
+            set_line_breaks(&mut input, line_break);
+        }
         match &input.content {
             Some(anydiff_core::Content::Text { text, .. }) => texts.push(text.clone()),
             _ => return Err(format!("{locator} is not a text file")),
@@ -3654,6 +3760,10 @@ fn revision(source: &Source) -> Option<String> {
     match &source.locator().rev {
         None => None,
         Some(Rev::Index) => Some("staged".to_string()),
+        Some(Rev::Stage(stage)) => {
+            let name = ["base", "ours", "theirs"].get(usize::from(*stage) - 1);
+            name.map(|name| name.to_string())
+        }
         Some(Rev::Commit(spec)) => Some(match source.commit_id() {
             Some(id) if !id.to_string().starts_with(spec.as_str()) => {
                 format!("{spec} · {}", &id.to_string()[..8])

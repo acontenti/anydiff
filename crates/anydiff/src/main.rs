@@ -21,7 +21,8 @@ anydiff [OPTIONS]
        anydiff [OPTIONS] PATH
        anydiff [OPTIONS] LEFT RIGHT
        anydiff [OPTIONS] LEFT BASE RIGHT [--output FILE]
-       anydiff --history [OPTIONS] PATH";
+       anydiff --history [OPTIONS] PATH
+       anydiff --conflicts [PATH]";
 
 const AFTER_HELP: &str = "\
 Without --print, --json or --history, anydiff opens the comparison in a new tab of the anydiff
@@ -93,6 +94,9 @@ struct Cli {
     /// Print the commits that changed LEFT, newest first, following renames
     #[arg(long)]
     history: bool,
+    /// List the files with merge conflicts of the repository of LEFT, or of the current folder
+    #[arg(long, conflicts_with_all = ["history", "second", "output", "wait"])]
+    conflicts: bool,
 
     /// Ignore leading and trailing whitespace
     #[arg(
@@ -281,6 +285,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
     if cli.setup_git {
         setup_git::run()?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if cli.conflicts {
+        return conflicts(&cli);
     }
     cli.compare_options().rules.check()?;
     let Some(left) = cli.left.as_deref() else {
@@ -636,6 +643,34 @@ fn eol_name(line_ending: LineEnding) -> &'static str {
         LineEnding::Cr => "CR",
         LineEnding::Mixed => "mixed",
     }
+}
+
+/// Opens the list of the files with conflicts, or prints it. The exit code is 1 if there are any.
+fn conflicts(cli: &Cli) -> Result<ExitCode> {
+    let path = std::path::absolute(cli.left.as_deref().unwrap_or("."))?;
+    let (repo, _) = anydiff_core::Repository::discover(&path)?;
+    if !cli.print && !cli.json {
+        let open = Open {
+            conflicts: Some(path),
+            ..Open::default()
+        };
+        show(cli, open)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let conflicts = repo.conflicts()?;
+    if cli.json {
+        let list: Vec<_> = conflicts
+            .iter()
+            .map(|conflict| json!({ "path": conflict.path, "state": conflict.state() }))
+            .collect();
+        print_json(&json!({ "root": repo.root(), "conflicts": list }))?;
+    } else {
+        let mut out = io::stdout().lock();
+        for conflict in &conflicts {
+            writeln!(out, "{:<16} {}", conflict.state(), conflict.path)?;
+        }
+    }
+    Ok(ExitCode::from(u8::from(!conflicts.is_empty())))
 }
 
 /// Opens a comparison in a new tab of the anydiff window that had the focus last.

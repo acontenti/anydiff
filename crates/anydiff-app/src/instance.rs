@@ -24,6 +24,8 @@ pub struct Open {
     /// A side that does not exist is empty, as the file of a comparison with the last commit that
     /// the commit does not have.
     pub missing_ok: bool,
+    /// A path in a repository whose files with conflicts are listed, without sides.
+    pub conflicts: Option<PathBuf>,
     /// When the command of a single side started.
     pub started: Option<SystemTime>,
 }
@@ -100,6 +102,10 @@ impl Open {
         for side in &self.sides {
             fields.push(("side", crate::start::absolute(side).to_string()));
         }
+        if let Some(path) = &self.conflicts {
+            let path = std::path::absolute(path).unwrap_or_else(|_| path.clone());
+            fields.push(("conflicts", path.to_string_lossy().into_owned()));
+        }
         if self.missing_ok {
             fields.push(("missing_ok", "true".to_string()));
         }
@@ -161,6 +167,7 @@ impl Open {
             let (key, value) = line.split_once('\t')?;
             match key {
                 "side" => sides.push(value),
+                "conflicts" => open.conflicts = Some(PathBuf::from(value)),
                 "output" => open.output = Some(PathBuf::from(value)),
                 "missing_ok" => open.missing_ok = value.parse().ok()?,
                 "started" => {
@@ -447,6 +454,7 @@ mod tests {
                 Locator::parse("/repo/b.txt"),
             ],
             output: Some(PathBuf::from("/repo/out.txt")),
+            conflicts: None,
             options: Some(DiffOptions {
                 whitespace: Whitespace::Trim,
                 ignore_line_endings: false,

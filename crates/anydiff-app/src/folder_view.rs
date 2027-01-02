@@ -5,6 +5,7 @@ use anydiff_core::{Comparison, Pair, Status};
 use egui::{Align2, Color32, Key, Sense, Ui, pos2, vec2};
 
 use crate::commands::Command;
+use crate::file_view::count_text;
 use crate::line_counts::{Counted, LineCounts, is_counted};
 use crate::tools::{Tool, Tools};
 
@@ -178,6 +179,10 @@ pub struct FolderView {
     pub path_rules: anydiff_core::PathRules,
     /// The button of `tools` that the user clicked. The app takes it.
     pub tool_request: Option<Tool>,
+    /// The files with conflicts of the repository. The app sets it.
+    pub conflicts: usize,
+    /// The user asked for the list of the conflicts. The app takes it.
+    pub conflicts_request: bool,
     /// The user asked for the search in the files. The app takes it.
     pub search_request: bool,
     /// The user asked to compare the folders again, with F5. The app takes it.
@@ -238,6 +243,8 @@ impl FolderView {
             tool_request: None,
             rules: Vec::new(),
             path_rules: anydiff_core::PathRules::default(),
+            conflicts: 0,
+            conflicts_request: false,
             search_request: false,
             refresh_request: false,
             writable: [false; 2],
@@ -1375,6 +1382,14 @@ impl FolderView {
             if let Some(viewed) = self.viewed_text().filter(|_| ui.available_width() > 360.0) {
                 ui.separator();
                 ui.weak(viewed);
+            }
+            if self.conflicts > 0 {
+                ui.separator();
+                let count = count_text(self.conflicts, "conflict", "conflicts");
+                let text = format!("{}  {count}", egui_phosphor::regular::GIT_MERGE);
+                let text = egui::RichText::new(text).color(ui.visuals().warn_fg_color);
+                let button = ui.button(text).on_hover_text("Show merge conflicts");
+                self.conflicts_request |= button.clicked();
             }
             if similarity_skipped {
                 ui.separator();

@@ -2,6 +2,8 @@ use std::collections::{BinaryHeap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gix::ObjectId;
+use gix::bstr::ByteSlice;
+use gix::object::tree::EntryKind;
 use gix::revision::walk::Sorting;
 use gix::traverse::commit::simple::CommitTimeOrder;
 
@@ -34,7 +36,66 @@ pub struct Reference {
     pub commit: CommitInfo,
 }
 
+/// A file that a merge, a rebase or a similar command left with a conflict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    /// Path relative to the working tree, with `/`.
+    pub path: String,
+    /// Whether the base, our side and their side have the file.
+    pub stages: [bool; 3],
+    /// False if a version is a symbolic link or a submodule.
+    pub is_file: bool,
+}
+
+impl Conflict {
+    pub fn has_both_sides(&self) -> bool {
+        self.stages[1] && self.stages[2]
+    }
+
+    /// The state of the file, as `git status` names it.
+    pub fn state(&self) -> &'static str {
+        match self.stages {
+            [true, true, true] => "both modified",
+            [false, true, true] => "both added",
+            [true, true, false] => "deleted by them",
+            [true, false, true] => "deleted by us",
+            [false, true, false] => "added by us",
+            [false, false, true] => "added by them",
+            [_, false, false] => "both deleted",
+        }
+    }
+}
+
 impl Repository {
+    /// The files with a conflict, sorted by path.
+    pub fn conflicts(&self) -> Result<Vec<Conflict>> {
+        let repo = self.repo.to_thread_local();
+        let index = repo.index_or_empty().map_err(git_err)?;
+        let mut conflicts: Vec<Conflict> = Vec::new();
+        for entry in index.entries() {
+            let stage = entry.stage_raw() as usize;
+            if stage == 0 {
+                continue;
+            }
+            let path = entry.path(&index).to_str_lossy().into_owned();
+            // The versions of a file are next to each other.
+            if conflicts.last().is_none_or(|last| last.path != path) {
+                conflicts.push(Conflict {
+                    path,
+                    stages: [false; 3],
+                    is_file: true,
+                });
+            }
+            if let Some(conflict) = conflicts.last_mut() {
+                let kind = entry.mode.to_tree_entry_mode().map(|mode| mode.kind());
+                conflict.stages[stage - 1] = true;
+                conflict.is_file &=
+                    matches!(kind, Some(EntryKind::Blob | EntryKind::BlobExecutable));
+            }
+        }
+        Ok(conflicts)
+    }
+
     /// The repository that contains `path`, and the path relative to its working tree with `/`.
     /// The path does not need to exist.
     pub fn discover(path: &Path) -> Result<(Repository, String)> {

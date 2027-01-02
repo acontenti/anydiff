@@ -6,6 +6,7 @@ pub mod binary_view;
 mod blame_column;
 mod colors;
 pub mod commands;
+pub mod conflicts;
 mod editor;
 #[cfg(windows)]
 pub mod explorer;

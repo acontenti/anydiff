@@ -10,6 +10,7 @@ anydiff [OPTIONS] PATH
 anydiff [OPTIONS] LEFT RIGHT
 anydiff [OPTIONS] LEFT BASE RIGHT [--output FILE]
 anydiff --history [OPTIONS] PATH
+anydiff --conflicts [PATH]
 ```
 
 | Command | Result |
@@ -24,6 +25,7 @@ anydiff --history [OPTIONS] PATH
 | `anydiff --history L` | Prints the commits that changed a file or folder, following renames |
 | `anydiff L BASE R` | Opens a tab that merges the changes from `BASE` to `L` and to `R` |
 | `anydiff --print L BASE R` | Prints the merge, with conflict markers |
+| `anydiff --conflicts` | Opens a tab that lists the files with merge conflicts of the repository. With `--print` or `--json` it prints them, and exits with 1 if there are any |
 | `anydiff --setup-git` | Makes anydiff the tool of `git difftool` and `git mergetool` |
 
 On Windows, `anydiff --explorer-menu add` adds "Compare with anydiff" to the menu that Explorer shows for files and folders, and `--explorer-menu remove` takes it away.
@@ -56,6 +58,7 @@ A locator is `PATH` for a file or folder on disk, or `PATH@REV` for the same pat
 - `REV` is a branch, tag, commit hash, `HEAD~2` or `main@{1}`.
 - `index` is the staged version. During a merge, a file with a conflict is there as the current branch has it, and not at all if that branch deleted it. Use `refs/heads/index` for a branch named `index`.
 - `A...B` as `REV` is the merge base of `A` and `B`.
+- During a merge, `:1`, `:2` and `:3` are the base, ours and theirs of a file with a conflict, as in `git show :2:PATH`.
 - `PATH` can be in any repository. With `REV` it does not need to exist on disk.
 - `PATH@@REV` is for a revision with `@` in its name, such as the tag `pkg@1.0`: `src@@pkg@1.0`. The name can have an `@@` too.
 - Text that names an existing path is always a disk path, also when it contains `@`.

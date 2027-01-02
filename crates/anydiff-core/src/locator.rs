@@ -9,15 +9,21 @@ pub enum Rev {
     Commit(String),
     /// The staged version.
     Index,
+    /// A version of a file with a conflict, as Git numbers them in `:1:PATH`: 1 is the base, 2 is
+    /// ours and 3 is theirs.
+    Stage(u8),
 }
 
 impl Rev {
-    /// Reads `index` as the staged version and any other text as a commit.
+    /// Reads `index` as the staged version, `:1`, `:2` and `:3` as a version of a conflict, and any
+    /// other text as a commit.
     pub fn parse(text: &str) -> Self {
-        if text == "index" {
-            Rev::Index
-        } else {
-            Rev::Commit(text.to_string())
+        match text {
+            "index" => Rev::Index,
+            ":1" => Rev::Stage(1),
+            ":2" => Rev::Stage(2),
+            ":3" => Rev::Stage(3),
+            _ => Rev::Commit(text.to_string()),
         }
     }
 }
@@ -27,6 +33,7 @@ impl fmt::Display for Rev {
         match self {
             Rev::Commit(spec) => f.write_str(spec),
             Rev::Index => f.write_str("index"),
+            Rev::Stage(stage) => write!(f, ":{stage}"),
         }
     }
 }
@@ -215,6 +222,16 @@ mod tests {
             Locator::parse(r"C:\work\proj\src@feature/x"),
             Locator::at_rev(r"C:\work\proj\src", "feature/x")
         );
+    }
+
+    #[test]
+    fn versions_of_a_conflict() {
+        for stage in 1..=3 {
+            let text = format!("src/a.cpp@:{stage}");
+            let locator = Locator::parse(&text);
+            assert_eq!(locator.rev, Some(Rev::Stage(stage)));
+            assert_eq!(locator.to_string(), text);
+        }
     }
 
     #[test]
