@@ -417,6 +417,34 @@ fn close_window(harness: &mut Harness<'_, App>) {
     harness.run();
 }
 
+#[test]
+fn closing_the_last_empty_tab_closes_the_window() {
+    use egui::ViewportCommand::Close;
+    let ctx = egui::Context::default();
+    let mut app = App::start();
+    let close_tab = |app: &mut App| {
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::W,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.show(ui));
+        output.textures_delta.clear();
+        let root = &output.viewport_output[&egui::ViewportId::ROOT];
+        root.commands.contains(&Close)
+    };
+    // A field with a path is no reason to close the window.
+    app.start_screen().unwrap().left = "a.txt".to_string();
+    assert!(!close_tab(&mut app));
+    assert!(app.start_screen().unwrap().left.is_empty());
+    assert!(close_tab(&mut app));
+}
+
 /// Opens a comparison of two files on disk in a new tab, and types in its right side.
 fn open_and_edit(
     harness: &mut Harness<'_, App>,

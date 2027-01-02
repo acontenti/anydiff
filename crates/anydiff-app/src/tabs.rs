@@ -735,8 +735,15 @@ impl App {
         }
     }
 
-    /// Removes the tabs that the user closed. The last tab is replaced with the start screen.
+    /// Removes the tabs that the user closed. The last tab is replaced with the start screen. If it
+    /// is an empty start screen, the window closes.
     fn remove_closed_tabs(&mut self, ctx: &egui::Context) {
+        if self.tabs.len() == 1 && self.tab().is_empty_start() {
+            if std::mem::take(&mut self.tab_mut().close_tab) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
         let Some(index) = self.tabs.iter().position(|tab| tab.close_tab) else {
             return;
         };
