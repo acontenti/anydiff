@@ -2661,6 +2661,153 @@ fn the_deletion_of_a_side_is_accepted() {
 }
 
 #[test]
+fn a_side_is_accepted_for_an_image_and_a_text() {
+    let repo = anydiff_testutil::TestRepo::new();
+    let image = |color: [u8; 4]| png_bytes(40, 24, move |x, _| if x < 20 { color } else { [9; 4] });
+    let write = |bytes: &[u8]| std::fs::write(repo.path().join("logo.png"), bytes).unwrap();
+    let (ours, theirs) = (image([200, 60, 40, 255]), image([40, 90, 200, 255]));
+    write(&image([90, 160, 60, 255]));
+    repo.write("a.txt", "base\n").write("b.txt", "base\n");
+    repo.commit("base");
+    repo.branch("side").checkout("side");
+    write(&theirs);
+    repo.write("a.txt", "side\n").write("b.txt", "side\n");
+    repo.commit("side");
+    repo.checkout("main");
+    write(&ours);
+    repo.write("a.txt", "main\n").write("b.txt", "main\n");
+    repo.commit("main");
+    repo.git_fails(&["merge", "side"]);
+    // As if Git had written the merge a moment after the files
+    let message = repo.path().join(".git/MERGE_MSG");
+    let file = std::fs::File::options().write(true).open(message).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    file.set_modified(later).unwrap();
+    drop(file);
+    let button = |side: usize| {
+        let glyphs = [
+            egui_phosphor::regular::ARROW_LEFT,
+            egui_phosphor::regular::ARROW_RIGHT,
+        ];
+        format!(
+            "{}  {}",
+            glyphs[side],
+            ["Accept ours", "Accept theirs"][side]
+        )
+    };
+
+    let mut harness = open_conflicts(&repo);
+    open_conflict(&mut harness, "logo.png");
+    let start = Instant::now();
+    while harness.query_by_label("Base").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(20));
+        harness.step();
+    }
+    harness.run();
+    harness.get_by_label("Ours (main)");
+    harness.get_by_label("Theirs (side)");
+    save(&mut harness, "conflict_image");
+    // Ours stays at the left.
+    let swap = egui_phosphor::regular::ARROWS_LEFT_RIGHT;
+    assert!(harness.query_by_label(swap).is_none());
+    press(
+        &mut harness,
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::P,
+    );
+    type_text(&mut harness, "swap");
+    harness.get_by_label("No matching commands");
+    press(&mut harness, egui::Modifiers::NONE, egui::Key::Escape);
+    click_label(&mut harness, &button(1));
+    wait_until_resolved(&mut harness, "1 of 3 resolved");
+    let read = |name: &str| std::fs::read(repo.path().join(name)).unwrap();
+    assert_eq!(read("logo.png"), theirs);
+    assert_eq!(repo.git(&["status", "--short", "logo.png"]), "M  logo.png");
+
+    // The text that Git left is replaced at once.
+    let title = harness.state().tabs().0[0].clone();
+    click_label(&mut harness, &title);
+    harness.get_by_label_contains("a.txt, ").click();
+    harness.run();
+    save(&mut harness, "conflicts_sides");
+    click_label(&mut harness, &button(1));
+    wait_until_resolved(&mut harness, "2 of 3 resolved");
+    assert_eq!(repo.read("a.txt"), "side\n");
+
+    // Work on the file is lost only after a question, also in a file that is older than the merge,
+    // as a copied one.
+    repo.write("b.txt", "by hand\n");
+    harness.get_by_label_contains("b.txt, ").click();
+    harness.run();
+    click_label(&mut harness, &button(0));
+    harness.get_by_label("Accept ours?");
+    click_label(&mut harness, "Cancel");
+    assert_eq!(repo.read("b.txt"), "by hand\n");
+    click_label(&mut harness, &button(0));
+    click_label(&mut harness, "Accept ours");
+    wait_until_resolved(&mut harness, "3 of 3 resolved");
+    assert_eq!(repo.read("b.txt"), "main\n");
+}
+
+#[test]
+fn the_edits_of_a_merge_stay_if_git_cannot_take_a_side() {
+    let repo = repo_with_conflicts();
+    let mut harness = open_conflicts(&repo);
+    open_conflict(&mut harness, "both.txt");
+    let view = harness.state_mut().file_view().unwrap();
+    view.take(0, Side::Left, false);
+    harness.run();
+    let title = harness.state().tabs().0[0].clone();
+    let accept = |harness: &mut Harness<'_, App>| {
+        click_label(harness, &title);
+        harness.get_by_label_contains("both.txt, ").click();
+        harness.run();
+        let theirs = format!("{}  Accept theirs", egui_phosphor::regular::ARROW_RIGHT);
+        click_label(harness, &theirs);
+        harness.get_by_label("The edits of the open merge will be lost.");
+        click_label(harness, "Accept theirs");
+    };
+    // Another Git command uses the index.
+    let lock = repo.path().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    accept(&mut harness);
+    let start = Instant::now();
+    while harness.query_by_label_contains("index.lock").is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(20));
+        harness.run();
+    }
+    assert_eq!(harness.state().tabs().0, [title.as_str(), "both.txt"]);
+    assert!(harness.state().has_unsaved_edits());
+    std::fs::remove_file(&lock).unwrap();
+    accept(&mut harness);
+    wait_until_resolved(&mut harness, "1 of 3 resolved");
+    assert_eq!(harness.state().tabs().0, [title.as_str()]);
+    assert!(repo.read("both.txt").contains("side 2\n"));
+}
+
+#[test]
+fn the_mode_of_the_accepted_side_is_staged() {
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a.sh", "base\n").commit("base");
+    repo.git(&["config", "core.fileMode", "false"]);
+    repo.branch("side").checkout("side");
+    repo.write("a.sh", "side\n");
+    repo.git(&["add", "a.sh"]);
+    repo.git(&["update-index", "--chmod=+x", "a.sh"]);
+    repo.git(&["commit", "-q", "-m", "side"]);
+    repo.checkout("main");
+    repo.write("a.sh", "main\n").commit("main");
+    repo.git_fails(&["merge", "side"]);
+    let mut harness = open_conflicts(&repo);
+    let theirs = format!("{}  Accept theirs", egui_phosphor::regular::ARROW_RIGHT);
+    click_label(&mut harness, &theirs);
+    wait_until_resolved(&mut harness, "1 of 1 resolved");
+    assert!(repo.git(&["ls-files", "--stage"]).starts_with("100755 "));
+}
+
+#[test]
 fn a_file_that_changes_after_it_was_resolved_is_added_again() {
     let repo = repo_with_conflicts();
     let mut harness = open_conflicts(&repo);

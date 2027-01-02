@@ -16,6 +16,8 @@ pub struct Tools {
     pub resolve: Option<Resolve>,
     /// A side deleted the file, and the conflict waits.
     pub deletion: bool,
+    /// For a conflict that waits and that both sides have, whether a side can be taken now.
+    pub sides: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +35,8 @@ pub enum Tool {
     History,
     Resolve,
     AcceptDeletion,
+    /// Take the version of ours, or of theirs if true.
+    Accept(bool),
 }
 
 impl Tools {
@@ -68,6 +72,12 @@ impl Tools {
             .then_some(Tool::Resolve)
     }
 
+    /// Draws the buttons that take the version of a side for a conflict.
+    pub fn side_buttons(&self, ui: &mut Ui) -> Option<Tool> {
+        let enabled = self.sides?;
+        accept_buttons(ui, enabled).map(Tool::Accept)
+    }
+
     /// Draws the button that deletes a file with a conflict, if a side deleted it.
     pub fn deletion_button(&self, ui: &mut Ui, narrow: bool) -> Option<Tool> {
         if !self.deletion {
@@ -91,6 +101,22 @@ impl Tools {
             .clicked()
             .then_some(Tool::Swap)
     }
+}
+
+/// What the two buttons say that take a side of a conflict.
+pub const ACCEPT_LABELS: [&str; 2] = ["Accept ours", "Accept theirs"];
+
+/// Draws the buttons that take a side of a conflict. Returns true for theirs.
+pub fn accept_buttons(ui: &mut Ui, enabled: bool) -> Option<bool> {
+    let [ours, theirs] = [
+        (icon::ARROW_LEFT, ACCEPT_LABELS[0]),
+        (icon::ARROW_RIGHT, ACCEPT_LABELS[1]),
+    ]
+    .map(|(glyph, name)| {
+        let button = egui::Button::new(button_text(glyph, name, false));
+        ui.add_enabled(enabled, button).clicked()
+    });
+    (ours || theirs).then_some(theirs)
 }
 
 /// A toolbar with less space has buttons without text.

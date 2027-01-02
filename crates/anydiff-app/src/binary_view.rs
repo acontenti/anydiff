@@ -29,6 +29,12 @@ pub enum BinaryMode {
     Hex,
 }
 
+/// The width of a separator of egui.
+const SEPARATOR_WIDTH: f32 = 6.0;
+
+/// The index of the image of the base, after the two sides and the difference.
+const BASE: usize = 3;
+
 /// A small image is not drawn larger than this when it fits in the window.
 const MAX_FIT: f32 = 2.0;
 
@@ -138,6 +144,8 @@ struct Picture {
 struct Decoded {
     /// The decoded images, if the files are images.
     pictures: [Option<Picture>; 2],
+    /// The image of the base of a conflict.
+    base: Option<Picture>,
     /// The image of the difference and its number of differing pixels,
     /// if both images have the same size.
     difference: Option<(Picture, usize)>,
@@ -147,7 +155,7 @@ struct Decoded {
 }
 
 impl Decoded {
-    fn new(left: Option<&[u8]>, right: Option<&[u8]>) -> Decoded {
+    fn new(left: Option<&[u8]>, right: Option<&[u8]>, base: Option<&[u8]>) -> Decoded {
         let pictures = [decode(left), decode(right)];
         let difference = match &pictures {
             [Some(a), Some(b)] if a.image.resolution() == b.image.resolution() => {
@@ -157,6 +165,7 @@ impl Decoded {
         };
         Decoded {
             pictures,
+            base: decode(base),
             difference,
             differing_bytes: differing_bytes(left, right),
         }
@@ -166,6 +175,8 @@ impl Decoded {
 pub struct BinaryView {
     /// The bytes of the left and right file. None for a side without a file.
     bytes: [Option<Arc<[u8]>>; 2],
+    /// The name and the bytes of the base of a conflict, which is between the two images.
+    base: Option<(String, Arc<[u8]>)>,
     /// The images and the counts of differences, once the thread that works them out ends.
     decoded: Option<Decoded>,
     job: Option<std::sync::mpsc::Receiver<Decoded>>,
@@ -185,22 +196,41 @@ impl BinaryView {
     /// Starts decoding the images on a background thread, so that large images do not stop
     /// the window.
     pub fn new(left: Option<Arc<[u8]>>, right: Option<Arc<[u8]>>) -> BinaryView {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let (a, b) = (left.clone(), right.clone());
-        std::thread::spawn(move || {
-            let _ = sender.send(Decoded::new(a.as_deref(), b.as_deref()));
-        });
-        BinaryView {
+        let mut view = BinaryView {
             bytes: [left, right],
+            base: None,
             decoded: None,
-            job: Some(receiver),
+            job: None,
             mode: BinaryMode::Images,
             mode_chosen: false,
             zoom: Zoom::default(),
             view: None,
             line: 0.5,
             moves_line: false,
-        }
+        };
+        view.start();
+        view
+    }
+
+    fn start(&mut self) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let [left, right] = self.bytes.clone();
+        let base = self.base.as_ref().map(|(_, bytes)| Arc::clone(bytes));
+        std::thread::spawn(move || {
+            let _ = sender.send(Decoded::new(
+                left.as_deref(),
+                right.as_deref(),
+                base.as_deref(),
+            ));
+        });
+        self.job = Some(receiver);
+        self.decoded = None;
+    }
+
+    /// Shows the base of a conflict between the two images.
+    pub fn set_base(&mut self, title: String, bytes: Arc<[u8]>) {
+        self.base = Some((title, bytes));
+        self.start();
     }
 
     /// Takes the result of the thread if it ended. True once it is there.
@@ -226,6 +256,7 @@ impl BinaryView {
     fn without_images(&self) -> Decoded {
         Decoded {
             pictures: [None, None],
+            base: None,
             difference: None,
             differing_bytes: differing_bytes(self.bytes[0].as_deref(), self.bytes[1].as_deref()),
         }
@@ -312,7 +343,7 @@ impl BinaryView {
         let pictures = self
             .decoded
             .iter()
-            .flat_map(|d| d.pictures.iter().flatten());
+            .flat_map(|d| d.pictures.iter().chain([&d.base]).flatten());
         pictures.fold(vec2(1.0, 1.0), |largest, picture| {
             let [w, h] = picture.image.resolution();
             largest.max(vec2(w as f32, h as f32))
@@ -411,6 +442,7 @@ impl BinaryView {
             };
             ui.label(summary);
         });
+        rows.group(ui, true, |ui| tool = tool.or(tools.side_buttons(ui)));
         rows.group(ui, true, |ui| {
             if self.mode != BinaryMode::Hex {
                 self.zoom_buttons(ui);
@@ -447,11 +479,16 @@ impl BinaryView {
         self.mode_chosen |= self.mode != before;
     }
 
-    /// The line under the name of an image: its format, its sizes and the zoom.
-    fn details(&self, side: usize) -> String {
-        let size = self.bytes[side].as_ref().map(|bytes| bytes.len());
-        let pictures = self.decoded.as_ref().map(|d| &d.pictures);
-        let picture = pictures.and_then(|pictures| pictures[side].as_ref());
+    /// The line under the name of an image: its format and its sizes.
+    fn details(&self, index: usize) -> String {
+        let size = match index {
+            BASE => self.base.as_ref().map(|(_, bytes)| bytes.len()),
+            side => self.bytes[side].as_ref().map(|bytes| bytes.len()),
+        };
+        let picture = self.decoded.as_ref().and_then(|decoded| match index {
+            BASE => decoded.base.as_ref(),
+            side => decoded.pictures[side].as_ref(),
+        });
         match (picture, size) {
             (Some(picture), Some(size)) => {
                 let [w, h] = picture.image.resolution();
@@ -464,16 +501,30 @@ impl BinaryView {
     }
 
     fn show_images(&mut self, ui: &mut Ui, labels: [&str; 2]) {
-        let width = (ui.available_width() - 12.0) / 2.0;
+        let [left, right] = labels.map(str::to_string);
+        let mut shown = vec![(0, left), (1, right)];
+        if let Some((title, _)) = &self.base {
+            shown.insert(1, (BASE, title.clone()));
+        }
+        let count = shown.len() as f32;
+        // A separator has the space between two widgets on both sides.
+        let gap = SEPARATOR_WIDTH + 2.0 * ui.spacing().item_spacing.x;
+        let width = (ui.available_width() - gap * (count - 1.0)) / count;
         let height = ui.available_height();
         self.view = None;
         ui.horizontal_top(|ui| {
-            for (side, label) in labels.into_iter().enumerate() {
+            for (place, (side, label)) in shown.into_iter().enumerate() {
+                if place > 0 {
+                    ui.separator();
+                }
                 ui.allocate_ui(vec2(width, height), |ui| {
                     ui.set_min_width(width);
                     ui.vertical(|ui| {
-                        ui.strong(label);
-                        ui.weak(self.details(side));
+                        ui.add(egui::Label::new(egui::RichText::new(label).strong()).truncate());
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(self.details(side)).weak())
+                                .truncate(),
+                        );
                         let size = vec2(width, ui.available_height());
                         let Some(image) = self.image_size(side) else {
                             return;
@@ -487,18 +538,16 @@ impl BinaryView {
                         }
                     });
                 });
-                if side == 0 {
-                    ui.separator();
-                }
             }
         });
     }
 
-    /// An image: the left one, the right one or the difference.
+    /// An image: the left one, the right one, the difference or the base.
     fn picture(&mut self, index: usize) -> Option<&mut Picture> {
         let decoded = self.decoded.as_mut()?;
         match index {
             0 | 1 => decoded.pictures[index].as_mut(),
+            BASE => decoded.base.as_mut(),
             _ => decoded.difference.as_mut().map(|(picture, _)| picture),
         }
     }

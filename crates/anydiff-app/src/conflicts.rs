@@ -13,6 +13,8 @@ use egui_phosphor::regular as icon;
 
 use crate::commands::Command;
 use crate::folder_view::{StatusColors, offset_to_row};
+use crate::toolbar::Rows;
+use crate::tools::{ACCEPT_LABELS, accept_buttons};
 
 /// Files larger than this are not read for conflict markers.
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -187,6 +189,12 @@ impl Row {
         deleted && self.state() != State::Resolved
     }
 
+    /// True if the conflict waits and both sides have the file.
+    fn has_sides(&self) -> bool {
+        let conflict = &self.conflict;
+        conflict.has_both_sides() && conflict.is_file && !self.resolved
+    }
+
     /// The row after the conflict left the index.
     fn into_resolved(self, root: &Path, repo: &Repository) -> Row {
         let path = disk_path(root, &self.conflict);
@@ -244,6 +252,17 @@ pub struct ConflictList {
     pub(crate) resolve_request: Option<String>,
     /// The file to delete, as a side did.
     pub(crate) deletion_request: Option<String>,
+    /// The file to take from ours, or from theirs if true.
+    pub(crate) side_request: Option<(String, bool)>,
+}
+
+/// What Git does to resolve a conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resolution {
+    /// Add the file on disk.
+    Add,
+    /// Take the version of ours, or of theirs if true.
+    Take(bool),
 }
 
 impl ConflictList {
@@ -265,6 +284,7 @@ impl ConflictList {
             open_request: None,
             resolve_request: None,
             deletion_request: None,
+            side_request: None,
         };
         list.reload();
         list
@@ -383,6 +403,51 @@ impl ConflictList {
         self.row(path).is_some_and(Row::has_deletion)
     }
 
+    /// True if the user can take the version of a side.
+    pub(crate) fn has_sides(&self, path: &str) -> bool {
+        self.row(path).is_some_and(Row::has_sides)
+    }
+
+    /// True if the file on disk has work that would be lost with the version of a side. It is not
+    /// what Git left, and no side has it.
+    pub(crate) fn has_own_content(&self, path: &str) -> bool {
+        let Some(row) = self.row(path) else {
+            return false;
+        };
+        let path = disk_path(&self.root, &row.conflict);
+        // A file that was copied there can be older than the merge, so its time says nothing alone.
+        if row.edited == Some(false) && row.marks == Marks::Present {
+            return false;
+        }
+        let Ok(disk) = std::fs::read(&path) else {
+            return false;
+        };
+        let text = |bytes: Vec<u8>| match decode(bytes) {
+            Content::Text { text, .. } => text.replace("\r\n", "\n").into_bytes(),
+            Content::Binary(bytes) => bytes,
+        };
+        let disk = text(disk);
+        ![2, 3].into_iter().any(|stage| {
+            let side = Source::open(&Locator::at_rev(&path, &format!(":{stage}")));
+            let side = side.and_then(|source| source.read());
+            side.is_ok_and(|side| text(side) == disk)
+        })
+    }
+
+    /// The names of ours, the base and theirs, with their branches.
+    pub(crate) fn side_titles(&self) -> [String; 3] {
+        let title = |name: &str, branch: &Option<String>| match branch {
+            Some(branch) => format!("{name} ({branch})"),
+            None => name.to_string(),
+        };
+        let [ours, theirs] = &self.names;
+        [
+            title("Ours", ours),
+            "Base".to_string(),
+            title("Theirs", theirs),
+        ]
+    }
+
     /// The file with a conflict on disk. None if it is not there.
     pub(crate) fn on_disk(&self, conflict: &Conflict) -> Option<PathBuf> {
         let path = disk_path(&self.root, conflict);
@@ -465,15 +530,19 @@ impl ConflictList {
         ))
     }
 
-    /// Starts `git add` for a file.
-    pub(crate) fn add(&mut self, path: &str, ctx: &egui::Context) {
+    /// Starts the Git command that resolves the conflict of a file.
+    pub(crate) fn resolve(&mut self, path: &str, how: Resolution, ctx: &egui::Context) {
         if self.adding.is_some() {
             return;
         }
         let (sender, receiver) = channel();
         let (root, path, ctx) = (self.root.clone(), path.to_string(), ctx.clone());
         std::thread::spawn(move || {
-            let _ = sender.send(crate::external::git_add(&root, &path));
+            let result = match how {
+                Resolution::Add => crate::external::git_add(&root, &path),
+                Resolution::Take(theirs) => crate::external::git_take(&root, &path, theirs),
+            };
+            let _ = sender.send(result);
             ctx.request_repaint();
         });
         self.adding = Some(receiver);
@@ -483,12 +552,12 @@ impl ConflictList {
         self.adding.is_some()
     }
 
-    /// Reads the list again once `git add` ended. Returns its error.
-    pub(crate) fn poll(&mut self) -> Option<String> {
+    /// Reads the list again once the Git command ended. Returns its result then.
+    pub(crate) fn poll(&mut self) -> Option<Result<(), String>> {
         let result = self.adding.as_ref()?.try_recv().ok()?;
         self.adding = None;
         self.reload();
-        result.err()
+        Some(result)
     }
 
     /// Draws the list with its toolbar.
@@ -515,7 +584,28 @@ impl ConflictList {
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        let row = self.selected_row().map(|row| &self.rows[row]);
+        let path = row.map(|row| row.conflict.path.clone());
+        let unresolved = row.is_some_and(|row| row.state() != State::Resolved);
+        let is_file = row.is_some_and(|row| row.conflict.is_file);
+        let has_deletion = row.is_some_and(Row::has_deletion);
+        let has_sides = row.is_some_and(Row::has_sides);
+        let can_add = !self.is_adding();
+        let mut rows = Rows::new(ui, "anydiff conflicts toolbar", |ui| {
+            let resolve = egui::Button::new(format!("{}  Mark as resolved", icon::CHECK));
+            if ui
+                .add_enabled(unresolved && can_add, resolve)
+                .on_hover_text("git add")
+                .clicked()
+            {
+                self.resolve_request.clone_from(&path);
+            }
+            let open = egui::Button::new(format!("{}  Open", icon::GIT_MERGE));
+            if ui.add_enabled(is_file, open).clicked() {
+                self.open_request.clone_from(&path);
+            }
+        });
+        rows.group(ui, false, |ui| {
             if ui
                 .button(icon::ARROW_CLOCKWISE)
                 .on_hover_text(Command::Refresh.hint("Refresh"))
@@ -523,49 +613,37 @@ impl ConflictList {
             {
                 self.reload();
             }
-            ui.separator();
+        });
+        rows.group(ui, true, |ui| {
             if let Some(operation) = &self.operation {
                 ui.strong(operation.name);
             }
-            if !self.rows.is_empty() {
-                let mut states = self.rows.iter().map(Row::state);
-                let resolved = states.all(|state| state == State::Resolved);
-                let [count, total] = self.counts();
-                let text = format!("{count} of {total} resolved");
-                match resolved {
-                    true => ui.colored_label(State::Resolved.color(ui.visuals()), text),
-                    false => ui.label(text),
-                };
+            let [count, total] = self.counts();
+            let text = format!("{count} of {total} resolved");
+            match total {
+                0 => {}
+                _ if count == total => {
+                    ui.colored_label(State::Resolved.color(ui.visuals()), text);
+                }
+                _ => {
+                    ui.label(text);
+                }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let row = self.selected_row().map(|row| &self.rows[row]);
-                let path = row.map(|row| row.conflict.path.clone());
-                let unresolved = row.is_some_and(|row| row.state() != State::Resolved);
-                let is_file = row.is_some_and(|row| row.conflict.is_file);
-                let has_deletion = row.is_some_and(Row::has_deletion);
-                let resolve = egui::Button::new(format!("{}  Mark as resolved", icon::CHECK));
-                if ui
-                    .add_enabled(unresolved && !self.is_adding(), resolve)
-                    .on_hover_text("git add")
-                    .clicked()
-                {
-                    self.resolve_request.clone_from(&path);
-                }
-                let open = egui::Button::new(format!("{}  Open", icon::GIT_MERGE));
-                if ui.add_enabled(is_file, open).clicked() {
-                    self.open_request.clone_from(&path);
-                }
-                let delete = egui::Button::new(format!("{}  Accept deletion", icon::TRASH));
-                if has_deletion && ui.add_enabled(!self.is_adding(), delete).clicked() {
-                    self.deletion_request = path;
-                }
-                ui.add_space(8.0);
-                let root = self.root.display().to_string();
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(root).weak()).truncate());
-                });
-            });
         });
+        rows.group(ui, true, |ui| {
+            if has_sides && let Some(theirs) = accept_buttons(ui, can_add) {
+                self.side_request = path.clone().map(|path| (path, theirs));
+            }
+            let delete = egui::Button::new(format!("{}  Accept deletion", icon::TRASH));
+            if has_deletion && ui.add_enabled(can_add, delete).clicked() {
+                self.deletion_request.clone_from(&path);
+            }
+        });
+        rows.rest(ui, |ui| {
+            let root = self.root.display().to_string();
+            ui.add(egui::Label::new(egui::RichText::new(root).weak()).truncate());
+        });
+        rows.finish(ui);
     }
 
     fn column_headers(&self, ui: &mut Ui, row_height: f32) {
@@ -613,6 +691,7 @@ impl ConflictList {
         let selected = self.selected_row();
         let can_add = !self.is_adding();
         let (mut select, mut open, mut resolve, mut delete) = (None, None, None, None);
+        let mut side = None;
         let output = scroll.show_rows(ui, row_height, self.rows.len(), |ui, range| {
             for index in range {
                 let (rect, response) =
@@ -656,6 +735,15 @@ impl ConflictList {
                     {
                         resolve = Some(index);
                     }
+                    if row.has_sides() {
+                        let glyphs = [icon::ARROW_LEFT, icon::ARROW_RIGHT];
+                        for (theirs, glyph) in glyphs.into_iter().enumerate() {
+                            let button = button(ACCEPT_LABELS[theirs], glyph);
+                            if ui.add_enabled(can_add, button).clicked() {
+                                side = Some((index, theirs == 1));
+                            }
+                        }
+                    }
                     if row.has_deletion()
                         && ui
                             .add_enabled(can_add, button("Accept deletion", icon::TRASH))
@@ -690,6 +778,7 @@ impl ConflictList {
         let path = |index: usize| self.rows[index].conflict.path.clone();
         let (select, open) = (select.map(path), open.map(path));
         let (resolve, delete) = (resolve.map(path), delete.map(path));
+        let side = side.map(|(index, theirs)| (path(index), theirs));
         // The panel shows the file on the screen as the selected one.
         if let Some(path) = select.filter(|_| !compact) {
             self.selected = Some(path);
@@ -697,6 +786,7 @@ impl ConflictList {
         self.open_request = self.open_request.take().or(open);
         self.resolve_request = self.resolve_request.take().or(resolve);
         self.deletion_request = self.deletion_request.take().or(delete);
+        self.side_request = self.side_request.take().or(side);
     }
 
     fn keys(&mut self, ui: &Ui) {

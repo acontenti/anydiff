@@ -690,6 +690,8 @@ pub struct FileView {
     ignored: Option<IgnoredDifferences>,
     /// The top of the texts on the screen, side by side.
     text_top: f32,
+    /// The names of ours, the base and theirs, for a binary file with a conflict.
+    conflict_titles: Option<[String; 3]>,
     /// One link between each two neighbor panes.
     links: Vec<Link>,
     merge: Option<MergeState>,
@@ -924,6 +926,16 @@ impl FileView {
         view
     }
 
+    /// Shows a binary file as the two sides of a conflict, with the base between them if there is one.
+    pub(crate) fn show_as_conflict(&mut self, titles: [String; 3], base: Option<Vec<u8>>) {
+        if let Some(binary) = &mut self.binary {
+            if let Some(base) = base {
+                binary.set_base(titles[1].clone(), base.into());
+            }
+            self.conflict_titles = Some(titles);
+        }
+    }
+
     /// Asks before the result of a merge replaces a file that exists.
     pub(crate) fn ask_before_replacing(&mut self) {
         self.replaces_file = self.merge.is_some() && !self.panes[1].is_new_file();
@@ -946,6 +958,7 @@ impl FileView {
             moved: Vec::new(),
             ignored: None,
             text_top: 0.0,
+            conflict_titles: None,
             links: vec![Link::default(); count - 1],
             merge: None,
             merge_version: 0,
@@ -3172,7 +3185,10 @@ impl FileView {
             self.save_all();
         }
         if self.binary.is_some() {
-            let labels = [self.panes[0].label.clone(), self.panes[1].label.clone()];
+            let labels = match &self.conflict_titles {
+                Some([ours, _, theirs]) => [ours.clone(), theirs.clone()],
+                None => [self.panes[0].label.clone(), self.panes[1].label.clone()],
+            };
             let notice = self.notice();
             if let Some(binary) = &mut self.binary {
                 self.tool_request =

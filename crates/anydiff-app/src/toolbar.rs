@@ -100,6 +100,23 @@ impl Rows {
         }
     }
 
+    /// Draws in what is left of the row, if that is not too little.
+    pub fn rest(&mut self, ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+        const MIN_WIDTH: f32 = 80.0;
+        if self.end - self.at.x < MIN_WIDTH {
+            return;
+        }
+        let end = pos2(self.end, self.at.y + self.row_height);
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .id_salt(self.id.with("rest"))
+                .max_rect(Rect::from_min_max(self.at, end))
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        add(&mut child);
+        self.at.x = self.end;
+    }
+
     /// Takes the space of the rows.
     pub fn finish(self, ui: &mut Ui) {
         let end = pos2(self.origin.x + self.width, self.bottom);

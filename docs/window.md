@@ -100,9 +100,10 @@ The menu bar has the commands of the window with their keys. These are different
 - Each file has what ours and theirs did to it, and its status. The headers of the two columns have the names of the branches.
 - `Merged` is a file without conflict markers that was written after the merge. The index does not have it yet. `Resolved` is a file that was added to the index during this merge or rebase, and that did not change since. Every other file is `Unresolved`, also a binary file and a file that one side deleted.
 - Double-click a file, or press Enter, to open it in a file tab of the group. The list stays at the left of the file, as with folders: a click there opens another file, and Alt+Down and Alt+Up go to the next and the previous one.
-- A file opens as a merge of ours, the base and theirs. The result is saved to the file on disk, with its line breaks. If that file was changed after the merge, the first save asks before it replaces the file. The two sides of a binary file open as a comparison.
+- A file opens as a merge of ours, the base and theirs. The result is saved to the file on disk, with its line breaks. If that file was changed after the merge, the first save asks before it replaces the file. An image or another binary file opens as a comparison of ours and theirs, and an image also has the base between them.
+- `Accept ours` and `Accept theirs` take the whole file of a side, also its changes that are no conflict, and mark it as resolved. They are in the toolbar of the list and in the menu of a file, and beside an image or a binary file. A question comes first if the file on disk or an open merge has other changes.
 - A file that one side deleted opens as the comparison of the base with the other side. `Accept deletion` deletes the file on disk and adds its deletion to the index. `Mark as resolved` keeps the file.
-- `Mark as resolved` runs `git add` for the file. An open merge with edits is saved first. If the conflict does not look resolved, a question comes first. These two buttons are the only ones in anydiff that change the index of a repository.
+- `Mark as resolved` runs `git add` for the file. An open merge with edits is saved first. If the conflict does not look resolved, a question comes first. These buttons of the conflicts are the only ones in anydiff that change the index of a repository.
 - The list is read again when its tab or the window comes back to the front, and with F5.
 
 ## Editing
