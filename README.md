@@ -12,10 +12,12 @@ A desktop tool to compare and merge files and folders. Each side is a path on di
 - Side by side and unified views, with syntax colors and changed words marked.
 - Free editing of files on disk. The comparison is updated while you type.
 - Three-way merge with a choice for each change. It also works as the merge tool of Git.
+- A list of the files with merge conflicts of a repository. Each one opens as a merge.
 - Folder comparison that finds moved and renamed files. Each file opens in a tab of the folder's group.
+- Search in all the files of a folder comparison.
 - Rules that leave out files or pair files at different paths.
-- History of a file or folder that follows renames.
-- Images side by side or as one image with the different pixels in red. Other binary files are shown in hexadecimal.
+- History of a file or folder that follows renames, and the author of each line.
+- Images side by side, with a line to drag between them, or as one image with the different pixels in red. Other binary files are shown in hexadecimal.
 - A mode that prints a unified diff, a list of changed files or JSON to the terminal.
 - One executable for Windows, macOS and Linux, written in Rust with [egui](https://github.com/emilk/egui).
 
@@ -58,6 +60,7 @@ anydiff ../other-repo/src@main src@main   # two repositories
 anydiff mine.txt base.txt theirs.txt --output result.txt
 anydiff --print old.txt new.txt           # unified diff in the terminal
 anydiff --history src/lexer.rs            # commits that changed a file
+anydiff --conflicts                       # files with merge conflicts
 ```
 
 `PATH@REV` is a path at a Git revision. `REV` is a branch, a tag, a commit, `HEAD~2`, or `index` for the staged version.
