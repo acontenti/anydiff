@@ -122,6 +122,8 @@ impl Row {
         match self.kind {
             RowKind::Removed => 0,
             RowKind::Added => 1,
+            // A line that does not count as a change can be on the left only.
+            RowKind::Context if self.right.is_none() => 0,
             RowKind::Context | RowKind::Fold(_) => active,
         }
     }
@@ -704,6 +706,8 @@ pub struct FileView {
     lines_of: [(u64, Arc<str>); 2],
     /// The cursor has to be looked for in the collapsed lines after an edit.
     check_cursor: bool,
+    /// Another program changed a file since the last comparison.
+    reloaded: bool,
     /// The changed blocks of a comparison, with those that `DiffOptions::ignore_lines` leaves
     /// out. The lines between them are equal, one by one.
     all_blocks: Vec<(Range<u32>, Range<u32>)>,
@@ -933,6 +937,7 @@ impl FileView {
             aligning: None,
             lines_of: [(u64::MAX, "".into()), (u64::MAX, "".into())],
             check_cursor: false,
+            reloaded: false,
             all_blocks: Vec::new(),
             folds: Vec::new(),
             press_off_text: false,
@@ -1139,6 +1144,7 @@ impl FileView {
 
     /// Keeps left lines visible when unchanged lines are collapsed.
     fn open_lines(&mut self, lines: Range<u32>) {
+        let had_lines = self.has_lines();
         let (mut start, mut end) = (lines.start, lines.end);
         self.opened.retain(|opened| {
             let apart = opened.end < start || opened.start > end;
@@ -1150,7 +1156,11 @@ impl FileView {
         });
         let at = self.opened.partition_point(|opened| opened.start < start);
         self.opened.insert(at, start..end);
-        self.keep_texts();
+        // The edits since the last comparison move the other lines too.
+        match had_lines {
+            true => self.follow_edits(),
+            false => self.keep_texts(),
+        }
         self.align_sides |= self.display.sync_scroll;
         self.build_rows();
     }
@@ -1241,7 +1251,8 @@ impl FileView {
             Some((_, aligned)) => self.aligned.clone_from(aligned),
             None => {
                 if self.aligned_states.len() == ALIGNED_STATES {
-                    self.aligned_states.pop_front();
+                    // The first one is from when the lines were aligned.
+                    self.aligned_states.remove(1);
                 }
                 self.aligned_states.push_back((now, self.aligned.clone()));
             }
@@ -1276,6 +1287,7 @@ impl FileView {
 
     /// Puts a left and a right line side by side. The pairs that cross them go away.
     pub fn align(&mut self, left: u32, right: u32) {
+        self.follow_edits();
         let before = |a: &(u32, u32), b: &(u32, u32)| a.0 < b.0 && a.1 < b.1;
         let pair = (left, right);
         self.aligned
@@ -1297,6 +1309,7 @@ impl FileView {
         let Some((pane, line)) = self.menu_line else {
             return;
         };
+        self.follow_edits();
         let pair = self
             .aligned
             .iter()
@@ -2772,7 +2785,8 @@ impl FileView {
 
     fn apply_diff(&mut self, versions: [u64; 2], result: Compared) {
         let first = self.diff_versions == [u64::MAX; 2];
-        self.check_cursor |= !first && versions != self.diff_versions;
+        let reloaded = std::mem::take(&mut self.reloaded);
+        self.check_cursor |= !first && !reloaded && versions != self.diff_versions;
         self.diff_versions = versions;
         self.diff = result.diff;
         let blocks = self.diff.hunks.iter().chain(&self.diff.ignored);
@@ -2900,7 +2914,16 @@ impl FileView {
                     continue;
                 }
                 *j = follow_line(&self.all_blocks, *i).min(right_len.saturating_sub(1));
-                rows.push(context(*i, *j));
+                // A line of a change that does not count can have none on the right.
+                let blocks = &self.all_blocks;
+                let next = blocks.partition_point(|(left, _)| left.end <= *i);
+                let only_left = blocks.get(next).is_some_and(|(left, right)| {
+                    left.contains(i) && *i - left.start >= right.len() as u32
+                });
+                rows.push(Row {
+                    right: (!only_left).then_some(*j),
+                    ..context(*i, *j)
+                });
                 *i += 1;
             }
         };
@@ -2996,6 +3019,7 @@ impl FileView {
         self.take_change_keys(ui);
         for pane in &mut self.panes {
             let reloaded = pane.check_disk(&ctx);
+            self.reloaded |= reloaded;
             if reloaded && let Some(merge) = &mut self.merge {
                 merge.reloading = true;
             }
@@ -4804,7 +4828,7 @@ impl FileView {
             };
             editor.move_cursor(motion, shift);
             // Up goes to the last row of a line that wraps.
-            if let (Some(-1), Some(cols)) = (rows, self.wrap_cols) {
+            if let (Some(-1), Some(cols), true) = (rows, self.wrap_cols, lines < 0) {
                 let line = editor.line_of(editor.selection.head);
                 let count = crate::text::wrapped_rows(editor.line(line), Some(cols));
                 editor.move_rows(count as isize - 1, cols, shift);
@@ -6488,6 +6512,30 @@ mod tests {
     }
 
     #[test]
+    fn lines_opened_during_a_comparison_keep_the_edits() {
+        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let mut view = collapsed(&text, &text, DiffOptions::default());
+        view.align(50, 50);
+        // An edit that was not compared yet
+        view.panes[0].editor.click(0, false);
+        view.panes[0].editor.insert("a\nb\n");
+        view.open_lines(10..20);
+        view.recompute_now();
+        assert_eq!(view.aligned_lines(), [(52, 50)]);
+        // Many edits and their undo bring back the pair of a line that was deleted.
+        view.panes[0].editor.replace_lines(52..53, "");
+        view.recompute_now();
+        assert!(view.aligned_lines().is_empty());
+        for _ in 0..ALIGNED_STATES + 20 {
+            view.panes[0].editor.replace_lines(0..0, "x\n");
+            view.recompute_now();
+        }
+        while view.panes[0].editor.undo() {}
+        view.recompute_now();
+        assert_eq!(view.aligned_lines(), [(50, 50)]);
+    }
+
+    #[test]
     fn a_line_that_waits_follows_the_edits() {
         let mut view = FileView::new(input("a\nb\nc\n", true), input("x\n", true));
         view.aligning = Some((0, 1));
@@ -6544,10 +6592,22 @@ mod tests {
             ]
         );
         assert_eq!(view.total_rows(0), view.total_rows(1));
-        // The unified view has the right numbers after the changes that do not count.
+        // The unified view has the right numbers after the changes that do not count, and none for
+        // the lines that the right side does not have.
         let (rows, _) = view.rows_with(false);
         let last = rows.last().unwrap();
         assert_eq!((last.left, last.right), (Some(100), Some(60)));
+        assert!(rows[1..41].iter().all(|row| row.right.is_none()));
+        for active in 0..2 {
+            let mut view = collapsed(&left, &right, options);
+            view.active = active;
+            let (rows, _) = view.rows_with(false);
+            let count = |text: &str| {
+                let regex = Regex::new(text).unwrap();
+                view.unified_matches(&rows, &regex).len()
+            };
+            assert_eq!((count("note"), count("line 0")), (40, 1));
+        }
     }
 
     #[test]
@@ -6570,6 +6630,15 @@ mod tests {
         assert_eq!(go(&mut view, Key::PageUp, 2), 501);
         assert_eq!(go(&mut view, Key::PageUp, 14), 497);
         assert_eq!(go(&mut view, Key::ArrowUp, 14), 497);
+        // With wrapped lines, Up stays on the first line on the screen.
+        view.wrap_rows(Some(4));
+        let head = view.panes[0].editor.selection.head;
+        assert_eq!(go(&mut view, Key::ArrowUp, 14), 497);
+        for _ in 0..3 {
+            go(&mut view, Key::ArrowUp, 14);
+        }
+        assert!(view.panes[0].editor.selection.head <= head);
+        view.wrap_rows(None);
         // From the empty line at the end, past the run that ends there
         let end = view.panes[0].editor.text().len();
         view.panes[0].editor.click(end, false);

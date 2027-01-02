@@ -2031,7 +2031,11 @@ fn blame_shows_the_commits_of_the_lines() {
     harness.get_by_label("Write a number in letters");
     save(&mut harness, "blame_tooltip");
     let tabs = harness.state().tabs().0.len();
-    click(&mut harness, line_four);
+    // The new tab shows a spinner while it loads, and frames go on until then.
+    harness.drag_at(line_four);
+    harness.step();
+    harness.drop_at(line_four);
+    harness.step();
     wait_until_loaded(&mut harness);
     assert_eq!(harness.state().tabs().0.len(), tabs + 1);
     let view = harness.state_mut().file_view().unwrap();
