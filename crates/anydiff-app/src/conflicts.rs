@@ -111,6 +111,11 @@ fn is_unresolved(path: &Path, time: Option<SystemTime>) -> bool {
         return true;
     };
     let options = DiffOptions::default();
+    // As after `git checkout --ours` or `--theirs`
+    let is_side = |side: &String| line_changes(side, &disk, &options).is_empty();
+    if is_side(&ours) || is_side(&theirs) {
+        return false;
+    }
     let changes = line_changes(&base, &disk, &options);
     let chunks = merge::merge(&ours, &base, &theirs, &options).chunks;
     chunks
@@ -161,7 +166,8 @@ impl Row {
     }
 
     /// The file can be marked as resolved: it is a text without conflict markers, with every change
-    /// of both sides resolved, that somebody wrote after the merge. Git leaves no markers in a file whose attributes say not to merge it.
+    /// of both sides resolved, that somebody wrote after the merge. Git leaves no markers in a file
+    /// whose attributes say not to merge it.
     fn can_be_added(&self) -> bool {
         let conflict = &self.conflict;
         self.marks == Marks::Absent

@@ -2282,6 +2282,11 @@ fn a_merge_saved_with_a_conflict_is_not_resolved() {
     later.run();
     later.get_by_label("No conflict markers");
     assert!(later.query_by_label(&add).is_some());
+    // Ours as a whole, without the change of theirs at another place
+    repo.git(&["checkout", "--ours", "both.txt"]);
+    later.get_by_label(refresh).click();
+    later.run();
+    later.get_by_label("No conflict markers");
 }
 
 /// Opens the list of conflicts of a repository.
