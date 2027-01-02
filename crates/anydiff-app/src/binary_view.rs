@@ -8,6 +8,7 @@ use egui::{Color32, FontId, Pos2, Rect, Sense, TextFormat, Ui, Vec2, pos2, vec2}
 
 use crate::colors::Palette;
 use crate::notice::Notice;
+use crate::toolbar::Rows;
 use crate::tools::{NARROW_TOOLBAR, Tool, Tools};
 
 /// Bytes in one row of the hexadecimal view.
@@ -384,24 +385,21 @@ impl BinaryView {
             return tool;
         }
         let differing_bytes = self.differing_bytes();
-        ui.horizontal(|ui| {
-            let width = ui.available_width();
-            tool = tools_at_left(ui, tools);
+        let narrow = ui.available_width() < NARROW_TOOLBAR;
+        let mut rows = Rows::new(ui, "anydiff binary toolbar", |ui| {
+            tool = tools.history_button(ui);
+            tool = tool.or(tools.resolve_button(ui, narrow));
+            tool = tool.or(tools.deletion_button(ui, narrow));
+        });
+        rows.group(ui, false, |ui| {
+            tool = tool.or(tools.files_button(ui)).or(tools.swap_button(ui));
+        });
+        rows.group(ui, true, |ui| {
             if self.has_images() {
-                let before = self.mode;
-                ui.selectable_value(&mut self.mode, BinaryMode::Images, "Side by side");
-                if self.has_two_images() {
-                    ui.selectable_value(&mut self.mode, BinaryMode::Swipe, "Swipe")
-                        .on_hover_text("Drag the line between the two images");
-                }
-                if self.differing_pixels().is_some() {
-                    ui.selectable_value(&mut self.mode, BinaryMode::Difference, "Difference")
-                        .on_hover_text("Different pixels in red");
-                }
-                ui.selectable_value(&mut self.mode, BinaryMode::Hex, "Hex");
-                self.mode_chosen |= self.mode != before;
-                ui.separator();
+                self.mode_buttons(ui);
             }
+        });
+        rows.group(ui, true, |ui| {
             let summary = match (self.differing_pixels(), differing_bytes) {
                 (_, 0) => "No differences".to_string(),
                 (Some(pixels), _) => format!(
@@ -412,17 +410,13 @@ impl BinaryView {
                 (None, bytes) => format!("{} differ", count(bytes, "byte", "bytes")),
             };
             ui.label(summary);
+        });
+        rows.group(ui, true, |ui| {
             if self.mode != BinaryMode::Hex {
-                ui.separator();
                 self.zoom_buttons(ui);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                tool = tool.or(tools.history_button(ui));
-                let narrow = width < NARROW_TOOLBAR;
-                tool = tool.or(tools.resolve_button(ui, narrow));
-                tool = tool.or(tools.deletion_button(ui, narrow));
-            });
         });
+        rows.finish(ui);
         ui.separator();
         if let Some(notice) = notice {
             notice.show(ui);
@@ -435,6 +429,22 @@ impl BinaryView {
             BinaryMode::Hex => self.show_hex(ui, labels, &palette),
         }
         tool
+    }
+
+    /// The buttons of the ways to show two images.
+    fn mode_buttons(&mut self, ui: &mut Ui) {
+        let before = self.mode;
+        ui.selectable_value(&mut self.mode, BinaryMode::Images, "Side by side");
+        if self.has_two_images() {
+            ui.selectable_value(&mut self.mode, BinaryMode::Swipe, "Swipe")
+                .on_hover_text("Drag the line between the two images");
+        }
+        if self.differing_pixels().is_some() {
+            ui.selectable_value(&mut self.mode, BinaryMode::Difference, "Difference")
+                .on_hover_text("Different pixels in red");
+        }
+        ui.selectable_value(&mut self.mode, BinaryMode::Hex, "Hex");
+        self.mode_chosen |= self.mode != before;
     }
 
     /// The line under the name of an image: its format, its sizes and the zoom.

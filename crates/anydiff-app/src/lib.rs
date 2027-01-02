@@ -41,6 +41,7 @@ mod tabs;
 mod text;
 mod text_font;
 mod theme;
+mod toolbar;
 mod tools;
 mod window;
 

@@ -30,6 +30,7 @@ use crate::merge_file::{Block, Choice, Followed, Written};
 use crate::notice::Notice;
 use crate::pane::{FileInput, Pane, SaveError, SaveOptions};
 use crate::text::{byte_at_expanded, expanded_index, galley_index, line_job};
+use crate::toolbar::Rows;
 use crate::tools::{NARROW_TOOLBAR, Tool, Tools, button_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3304,47 +3305,43 @@ impl FileView {
 
     fn toolbar(&mut self, ui: &mut Ui) {
         use egui_phosphor::regular as icon;
-        ui.horizontal(|ui| {
-            let narrow = ui.available_width() < NARROW_TOOLBAR;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.tools.history.is_some() {
-                    self.tool_request = self.tool_request.or(self.tools.history_button(ui));
-                    ui.separator();
-                }
-                self.tool_request = self.tool_request.or(self.tools.resolve_button(ui, narrow));
-                self.tool_request = self.tool_request.or(self.tools.deletion_button(ui, narrow));
-                if self.panes.iter().any(Pane::writable) {
-                    let dirty = self.is_dirty();
-                    if ui
-                        .add_enabled(
-                            dirty,
-                            egui::Button::new(button_text(icon::FLOPPY_DISK, "Save", narrow)),
-                        )
-                        .on_hover_text(Command::Save.hint("Save"))
-                        .clicked()
-                    {
-                        self.save_all();
-                    }
-                }
-                self.display_menu(ui);
-                let finding = self.find.is_some();
+        let narrow = ui.available_width() < NARROW_TOOLBAR;
+        let mut rows = Rows::new(ui, "anydiff file toolbar", |ui| {
+            if self.tools.history.is_some() {
+                self.tool_request = self.tool_request.or(self.tools.history_button(ui));
+                ui.separator();
+            }
+            self.tool_request = self.tool_request.or(self.tools.resolve_button(ui, narrow));
+            self.tool_request = self.tool_request.or(self.tools.deletion_button(ui, narrow));
+            if self.panes.iter().any(Pane::writable) {
+                let dirty = self.is_dirty();
                 if ui
-                    .selectable_label(finding, icon::MAGNIFYING_GLASS)
-                    .on_hover_text(Command::Find.hint("Find"))
+                    .add_enabled(
+                        dirty,
+                        egui::Button::new(button_text(icon::FLOPPY_DISK, "Save", narrow)),
+                    )
+                    .on_hover_text(Command::Save.hint("Save"))
                     .clicked()
                 {
-                    match finding {
-                        true => self.close_find(),
-                        false => self.open_find(false),
-                    }
+                    self.save_all();
                 }
-                ui.separator();
-                ui.with_layout(
-                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
-                    |ui| self.toolbar_left(ui),
-                );
-            });
+            }
+            self.display_menu(ui);
+            let finding = self.find.is_some();
+            if ui
+                .selectable_label(finding, icon::MAGNIFYING_GLASS)
+                .on_hover_text(Command::Find.hint("Find"))
+                .clicked()
+            {
+                match finding {
+                    true => self.close_find(),
+                    false => self.open_find(false),
+                }
+            }
+            ui.separator();
         });
+        self.toolbar_left(ui, &mut rows);
+        rows.finish(ui);
         let mut escape = self.dialog.is_none() && closes_a_bar(ui.ctx());
         if escape && self.aligning.take().is_some() {
             ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
@@ -3354,15 +3351,22 @@ impl FileView {
         self.go_to_bar(ui);
     }
 
-    fn toolbar_left(&mut self, ui: &mut Ui) {
-        use egui_phosphor::regular as icon;
-        // A text that does not fit in the row goes to the next one as a whole.
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        if self.tools.files.is_some() || self.tools.swap {
+    fn toolbar_left(&mut self, ui: &mut Ui, rows: &mut Rows) {
+        rows.group(ui, false, |ui| {
             self.tool_request = self.tool_request.or(self.tools.files_button(ui));
             self.tool_request = self.tool_request.or(self.tools.swap_button(ui));
-            ui.separator();
+        });
+        rows.group(ui, true, |ui| self.change_buttons(ui));
+        if self.merge.is_some() {
+            self.merge_toolbar(ui, rows);
+        } else {
+            self.comparison_toolbar(ui, rows);
         }
+    }
+
+    /// The buttons of the previous and next change, and how many there are.
+    fn change_buttons(&mut self, ui: &mut Ui) {
+        use egui_phosphor::regular as icon;
         if ui
             .button(icon::ARROW_UP)
             .on_hover_text(Command::PreviousChange.hint("Previous change"))
@@ -3391,39 +3395,65 @@ impl FileView {
             (n, None) => format!("{n} changes"),
         };
         ui.label(status);
-        ui.separator();
-        if let Some(merge) = &self.merge {
-            let (unresolved, conflicts) = (merge.unresolved(), merge.conflicts());
-            let others = unresolved - conflicts;
+    }
+
+    fn merge_toolbar(&mut self, ui: &mut Ui, rows: &mut Rows) {
+        use egui_phosphor::regular as icon;
+        let (unresolved, conflicts) = (self.unresolved(), self.conflicts());
+        let others = unresolved - conflicts;
+        rows.group(ui, true, |ui| {
             if unresolved == 0 {
                 ui.label("All changes resolved");
-            } else {
-                if others > 0 {
-                    ui.label(format!(
-                        "{} to apply",
-                        count_text(others, "change", "changes")
-                    ));
-                }
-                if conflicts > 0 {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        count_text(conflicts, "conflict", "conflicts"),
-                    );
-                }
             }
+            if others > 0 {
+                ui.label(format!("{others} to apply"));
+            }
+            if conflicts > 0 {
+                let text = count_text(conflicts, "conflict", "conflicts");
+                ui.colored_label(ui.visuals().warn_fg_color, text);
+            }
+        });
+        rows.group(ui, false, |ui| {
+            let text = format!("{}  Apply non-conflicting", icon::LIGHTNING);
             if ui
-                .add_enabled(
-                    others > 0,
-                    egui::Button::new(format!("{}  Apply non-conflicting", icon::LIGHTNING)),
-                )
+                .add_enabled(others > 0, egui::Button::new(text))
                 .on_hover_text("Apply all changes without conflicts")
                 .clicked()
             {
                 self.apply_non_conflicting();
             }
-            return;
-        }
+        });
+    }
 
+    fn comparison_toolbar(&mut self, ui: &mut Ui, rows: &mut Rows) {
+        use egui_phosphor::regular as icon;
+        rows.group(ui, true, |ui| self.compare_options_buttons(ui));
+        rows.group(ui, true, |ui| {
+            segmented(ui, |ui| {
+                ui.selectable_value(&mut self.mode, ViewMode::SideBySide, icon::COLUMNS)
+                    .on_hover_text("Side by side");
+                ui.selectable_value(&mut self.mode, ViewMode::Unified, icon::ROWS)
+                    .on_hover_text("Unified");
+            });
+            if ui
+                .selectable_label(self.collapses(), icon::ARROWS_IN_LINE_VERTICAL)
+                .on_hover_text("Collapse unchanged lines")
+                .clicked()
+            {
+                self.toggle_collapse();
+            }
+        });
+        rows.group(ui, true, |ui| {
+            // The bar of files without a visible change says it too.
+            let seen = self.diff.hunks.is_empty();
+            if self.diff.line_endings_differ && self.options.ignore_line_endings && !seen {
+                ui.weak("Line endings differ");
+            }
+        });
+    }
+
+    /// The buttons of what the comparison ignores.
+    fn compare_options_buttons(&mut self, ui: &mut Ui) {
         let before = self.options;
         let choices = [
             (Whitespace::Exact, "Compare", "Compare all whitespace"),
@@ -3467,26 +3497,6 @@ impl FileView {
         self.ignored_lines_menu(ui);
         if self.options != before {
             self.recompute_now();
-        }
-        ui.separator();
-        segmented(ui, |ui| {
-            ui.selectable_value(&mut self.mode, ViewMode::SideBySide, icon::COLUMNS)
-                .on_hover_text("Side by side");
-            ui.selectable_value(&mut self.mode, ViewMode::Unified, icon::ROWS)
-                .on_hover_text("Unified");
-        });
-        if ui
-            .selectable_label(self.collapses(), icon::ARROWS_IN_LINE_VERTICAL)
-            .on_hover_text("Collapse unchanged lines")
-            .clicked()
-        {
-            self.toggle_collapse();
-        }
-        // The bar of files without a visible change says it too.
-        let seen = self.diff.hunks.is_empty();
-        if self.diff.line_endings_differ && self.options.ignore_line_endings && !seen {
-            ui.separator();
-            ui.weak("Line endings differ");
         }
     }
 
@@ -4483,11 +4493,14 @@ impl FileView {
                 .map(|disk| disk.path.clone())
                 .filter(|path| path.exists());
             // A long name leaves the place of the buttons and of the mark after it.
-            let icon_width = 2.0 * ui.spacing().item_spacing.x + 14.0;
-            let after = match self.merge.is_some() {
-                true => icon_width,
-                false => 3.0 * icon_width,
-            };
+            let icon_width = |glyph: &str| text_width(ui, glyph, egui::TextStyle::Body);
+            let mut after = 0.0;
+            if self.merge.is_none() {
+                after += icon_width(icon::FOLDER_OPEN) + icon_width(icon::GIT_BRANCH);
+            }
+            if pane.writable() {
+                after += icon_width(icon::CIRCLE);
+            }
             let name = ui.scope(|ui| {
                 ui.set_max_width((ui.available_width() - after).max(0.0));
                 let name = egui::Label::new(RichText::new(name).strong());
@@ -4559,7 +4572,7 @@ impl FileView {
                 let chip = revision_chip(ui, revision, self.merge.is_none());
                 pick |= chip.clicked();
             }
-            if let Some(parent) = pane.folder() {
+            if let Some(parent) = pane.folder().filter(|_| ui.available_width() > 24.0) {
                 ui.add(
                     egui::Label::new(RichText::new(parent.display().to_string()).weak().small())
                         .truncate(),

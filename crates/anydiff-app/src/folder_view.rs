@@ -7,6 +7,7 @@ use egui::{Align2, Color32, Key, Sense, Ui, pos2, vec2};
 use crate::commands::Command;
 use crate::file_view::count_text;
 use crate::line_counts::{Counted, LineCounts, is_counted};
+use crate::toolbar::Rows;
 use crate::tools::{Tool, Tools};
 
 /// A node of the folder tree.
@@ -403,10 +404,16 @@ impl FolderView {
     /// The count of viewed files among the changed ones, as `1 of 4 viewed`. None before the
     /// first one is viewed.
     pub fn viewed_text(&self) -> Option<String> {
+        let [viewed, total] = self.viewed_counts()?;
+        Some(format!("{viewed} of {total} viewed"))
+    }
+
+    /// How many of the changed files were viewed, and how many there are. None if none was.
+    pub(crate) fn viewed_counts(&self) -> Option<[usize; 2]> {
         let changed = |index: &usize| self.comparison.pairs[*index].status != Status::Equal;
         let viewed = self.viewed.keys().filter(|index| changed(index)).count();
         let total = (0..self.comparison.pairs.len()).filter(changed).count();
-        (viewed > 0).then(|| format!("{viewed} of {total} viewed"))
+        (viewed > 0).then_some([viewed, total])
     }
 
     /// The added and removed lines of a pair, if they are counted.
@@ -1279,35 +1286,55 @@ impl FolderView {
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            // The buttons at the left go on in another row if the window is narrow.
-            let width = ui.available_width();
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.tools.history.is_some() {
-                    self.tool_request = self.tool_request.or(self.tools.history_button(ui));
-                    ui.separator();
-                }
-                self.search_request |= ui
-                    .button(egui_phosphor::regular::MAGNIFYING_GLASS)
-                    .on_hover_text(Command::FindInFiles.hint("Find in files"))
-                    .clicked();
-                self.name_filter_field(ui, (width * 0.15).clamp(100.0, 220.0));
-                ui.add_space(8.0);
-                ui.with_layout(
-                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
-                    |ui| self.toolbar_left(ui, width),
-                );
-            });
+        use egui_phosphor::regular as icon;
+        let width = ui.available_width();
+        let mut rows = Rows::new(ui, "anydiff folder toolbar", |ui| {
+            if self.tools.history.is_some() {
+                self.tool_request = self.tool_request.or(self.tools.history_button(ui));
+                ui.separator();
+            }
+            self.search_request |= ui
+                .button(icon::MAGNIFYING_GLASS)
+                .on_hover_text(Command::FindInFiles.hint("Find in files"))
+                .clicked();
+            self.name_filter_field(ui, (width * 0.15).clamp(100.0, 220.0));
         });
+        rows.group(ui, false, |ui| {
+            self.tool_request = self.tool_request.or(self.tools.swap_button(ui));
+        });
+        self.status_chips(ui, &mut rows);
+        rows.group(ui, true, |ui| self.list_buttons(ui));
+        rows.group(ui, true, |ui| {
+            if let Some(viewed) = self.viewed_text() {
+                ui.weak(viewed);
+            }
+        });
+        rows.group(ui, true, |ui| {
+            if self.conflicts > 0 {
+                let count = count_text(self.conflicts, "conflict", "conflicts");
+                let text = egui::RichText::new(format!("{}  {count}", icon::GIT_MERGE));
+                let button = ui.button(text.color(ui.visuals().warn_fg_color));
+                let button = button.on_hover_text("Show merge conflicts");
+                self.conflicts_request |= button.clicked();
+            }
+        });
+        rows.group(ui, true, |ui| {
+            if self.comparison.similarity_skipped {
+                ui.weak("Too many files: modified moves not detected");
+            }
+        });
+        rows.group(ui, true, |ui| {
+            if self.comparison.missing_content {
+                ui.weak("Partial clone: some modified moves may not be detected");
+            }
+        });
+        rows.group(ui, true, |ui| self.rules_label(ui));
+        rows.finish(ui);
     }
 
-    fn toolbar_left(&mut self, ui: &mut Ui, width: f32) {
-        let dark = ui.visuals().dark_mode;
-        let colors = StatusColors::new(dark);
-        if self.tools.swap {
-            self.tool_request = self.tool_request.or(self.tools.swap_button(ui));
-            ui.separator();
-        }
+    /// The buttons that show or hide the files of a status.
+    fn status_chips(&mut self, ui: &mut Ui, rows: &mut Rows) {
+        let colors = StatusColors::new(ui.visuals().dark_mode);
         let c = &self.comparison;
         let counts = [
             c.count(Status::Modified),
@@ -1316,8 +1343,6 @@ impl FolderView {
             c.count(Status::OnlyRight),
             c.count(Status::Equal),
         ];
-        let similarity_skipped = c.similarity_skipped;
-        let missing_content = c.missing_content;
         let mut filters = self.filters;
         let chips = [
             (
@@ -1346,30 +1371,35 @@ impl FolderView {
                 ui.visuals().weak_text_color(),
             ),
         ];
-        for (value, name, count, color) in chips {
-            let text = egui::RichText::new(format!(
-                "{}  {name}  {count}",
-                egui_phosphor::regular::CIRCLE
-            ));
-            let response = ui.selectable_label(
-                *value,
-                text.color(if *value {
-                    color
-                } else {
-                    ui.visuals().weak_text_color()
-                }),
-            );
-            if response
-                .on_hover_text(format!("Show or hide: {name}"))
-                .clicked()
-            {
-                *value = !*value;
-            }
+        for (i, (value, name, count, color)) in chips.into_iter().enumerate() {
+            rows.group(ui, i == 0, |ui| {
+                let text = egui::RichText::new(format!(
+                    "{}  {name}  {count}",
+                    egui_phosphor::regular::CIRCLE
+                ));
+                let response = ui.selectable_label(
+                    *value,
+                    text.color(if *value {
+                        color
+                    } else {
+                        ui.visuals().weak_text_color()
+                    }),
+                );
+                if response
+                    .on_hover_text(format!("Show or hide: {name}"))
+                    .clicked()
+                {
+                    *value = !*value;
+                }
+            });
         }
         if filters != self.filters {
             self.set_filters(filters);
         }
-        ui.separator();
+    }
+
+    /// The buttons that compare again, and that expand or collapse every folder.
+    fn list_buttons(&mut self, ui: &mut Ui) {
         if ui
             .button(egui_phosphor::regular::ARROW_CLOCKWISE)
             .on_hover_text(Command::Refresh.hint("Refresh"))
@@ -1395,29 +1425,11 @@ impl FolderView {
             self.collapsed = folders.into_iter().collect();
             self.rebuild_rows();
         }
-        // A narrow window has no place for it next to the filter field.
-        if let Some(viewed) = self.viewed_text().filter(|_| width > 1100.0) {
-            ui.separator();
-            ui.weak(viewed);
-        }
-        if self.conflicts > 0 {
-            ui.separator();
-            let count = count_text(self.conflicts, "conflict", "conflicts");
-            let text = format!("{}  {count}", egui_phosphor::regular::GIT_MERGE);
-            let text = egui::RichText::new(text).color(ui.visuals().warn_fg_color);
-            let button = ui.button(text).on_hover_text("Show merge conflicts");
-            self.conflicts_request |= button.clicked();
-        }
-        if similarity_skipped {
-            ui.separator();
-            ui.weak("Too many files: modified moves not detected");
-        }
-        if missing_content {
-            ui.separator();
-            ui.weak("Partial clone: some modified moves may not be detected");
-        }
+    }
+
+    /// The count of the rules of the command line.
+    fn rules_label(&self, ui: &mut Ui) {
         if !self.rules.is_empty() {
-            ui.separator();
             let count = self.rules.len();
             let unused = &self.comparison.unused_rules;
             let mut tip = format!("Command-line rules:\n{}", self.rules.join("\n"));

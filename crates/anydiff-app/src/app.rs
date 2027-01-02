@@ -282,6 +282,12 @@ pub(crate) enum ClosedTab {
 /// The start of the line of a closed list of conflicts. The lines of comparisons have more fields.
 const CONFLICTS_FIELD: &str = "conflicts";
 
+/// The part of the window that the panel of files takes at most.
+const MAX_PANEL_SHARE: f32 = 0.3;
+const MIN_FILES_PANEL_WIDTH: f32 = 160.0;
+/// A narrower panel of files has short counts, as `1/3`.
+const SHORT_COUNTS_WIDTH: f32 = 250.0;
+
 /// Separates the paths of the files of a closed tab in its line.
 const PATH_SEPARATOR: char = '\u{1f}';
 
@@ -1879,61 +1885,77 @@ impl Session {
         };
         let mut close = false;
         let mut step = None;
-        let response = egui::Panel::left("anydiff files")
-            .resizable(true)
-            .default_size(self.files_panel_width)
-            .size_range(crate::settings::FILES_PANEL_WIDTHS)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if let Some(folders) = folders {
-                        ui.strong(format!("{}  Files", icon::TREE_VIEW));
-                        let pairs = folders.view.comparison.pairs.iter();
-                        let changed = pairs
-                            .filter(|p| p.status != anydiff_core::Status::Equal)
-                            .count();
-                        let viewed = folders.view.viewed_text();
-                        ui.weak(viewed.unwrap_or_else(|| format!("{changed} changed")));
-                    } else if let Some(conflicts) = &self.conflicts {
-                        ui.strong(format!("{}  Conflicts", icon::GIT_MERGE));
-                        ui.weak(conflicts.count_text());
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        close = ui
-                            .add(egui::Button::new(icon::X).frame(false))
-                            .on_hover_text(Command::FilesPanel.hint("Close"))
-                            .clicked();
-                        if let Some(folders) = folders
-                            && ui
-                                .add(egui::Button::new(icon::MAGNIFYING_GLASS).frame(false))
-                                .on_hover_text(Command::FindInFiles.hint("Find in files"))
-                                .clicked()
-                        {
-                            folders.view.search_request = true;
-                        }
-                        if ui
-                            .add(egui::Button::new(icon::CARET_DOWN).frame(false))
-                            .on_hover_text(Command::NextFile.hint("Next file"))
-                            .clicked()
-                        {
-                            step = Some(true);
-                        }
-                        if ui
-                            .add(egui::Button::new(icon::CARET_UP).frame(false))
-                            .on_hover_text(Command::PreviousFile.hint("Previous file"))
-                            .clicked()
-                        {
-                            step = Some(false);
-                        }
-                    });
-                });
+        // A narrow window makes the panel narrower. A wider one brings back its own width.
+        let limit = (ui.available_width() * MAX_PANEL_SHARE).max(MIN_FILES_PANEL_WIDTH);
+        let limited = self.files_panel_width > limit;
+        let panel = match limited {
+            true => egui::Panel::left("anydiff files narrow").exact_size(limit),
+            false => egui::Panel::left("anydiff files")
+                .resizable(true)
+                .default_size(self.files_panel_width)
+                .size_range(crate::settings::FILES_PANEL_WIDTHS),
+        };
+        let response = panel.show(ui, |ui| {
+            let short = ui.available_width() < SHORT_COUNTS_WIDTH;
+            let counts = |[done, total]: [usize; 2], name: &str| match short {
+                true => format!("{done}/{total}"),
+                false => format!("{done} of {total} {name}"),
+            };
+            ui.horizontal(|ui| {
                 if let Some(folders) = folders {
-                    folders.view.show_compact(ui);
-                } else if let Some(conflicts) = &mut self.conflicts {
-                    ui.add_space(4.0);
-                    conflicts.show_compact(ui);
+                    ui.strong(format!("{}  Files", icon::TREE_VIEW));
+                    let pairs = folders.view.comparison.pairs.iter();
+                    let changed = pairs
+                        .filter(|p| p.status != anydiff_core::Status::Equal)
+                        .count();
+                    ui.weak(match folders.view.viewed_counts() {
+                        Some(viewed) => counts(viewed, "viewed"),
+                        None if short => changed.to_string(),
+                        None => format!("{changed} changed"),
+                    });
+                } else if let Some(conflicts) = &self.conflicts {
+                    ui.strong(format!("{}  Conflicts", icon::GIT_MERGE));
+                    ui.weak(counts(conflicts.counts(), "resolved"));
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = ui
+                        .add(egui::Button::new(icon::X).frame(false))
+                        .on_hover_text(Command::FilesPanel.hint("Close"))
+                        .clicked();
+                    if let Some(folders) = folders
+                        && ui
+                            .add(egui::Button::new(icon::MAGNIFYING_GLASS).frame(false))
+                            .on_hover_text(Command::FindInFiles.hint("Find in files"))
+                            .clicked()
+                    {
+                        folders.view.search_request = true;
+                    }
+                    if ui
+                        .add(egui::Button::new(icon::CARET_DOWN).frame(false))
+                        .on_hover_text(Command::NextFile.hint("Next file"))
+                        .clicked()
+                    {
+                        step = Some(true);
+                    }
+                    if ui
+                        .add(egui::Button::new(icon::CARET_UP).frame(false))
+                        .on_hover_text(Command::PreviousFile.hint("Previous file"))
+                        .clicked()
+                    {
+                        step = Some(false);
+                    }
+                });
             });
-        self.files_panel_width = response.response.rect.width();
+            if let Some(folders) = folders {
+                folders.view.show_compact(ui);
+            } else if let Some(conflicts) = &mut self.conflicts {
+                ui.add_space(4.0);
+                conflicts.show_compact(ui);
+            }
+        });
+        if !limited {
+            self.files_panel_width = response.response.rect.width();
+        }
         if close {
             self.files_panel = false;
         }

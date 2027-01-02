@@ -2780,6 +2780,42 @@ fn the_headers_of_a_narrow_window_do_not_overlap() {
     }
 }
 
+#[test]
+fn the_toolbars_of_a_narrow_window_use_every_row() {
+    let (_repo, app) = folder_app();
+    let mut harness = start_harness(app, [640.0, 420.0]);
+    harness.run();
+    save(&mut harness, "toolbar_folders_640");
+    // The swap button and the chips are in rows, and none is over the buttons at the right.
+    let chip = harness.get_by_label_contains("Equal  ").rect();
+    let search = harness
+        .get_by_label(egui_phosphor::regular::MAGNIFYING_GLASS)
+        .rect();
+    assert!(
+        chip.top() > search.bottom() || chip.right() < search.left(),
+        "{chip:?} {search:?}"
+    );
+    assert!(chip.right() <= 640.0);
+
+    harness.state_mut().folder_view().unwrap().open_request = Some((0, false));
+    harness.run();
+    let splitter = |harness: &mut Harness<'_, App>| {
+        // The toolbar of the file starts where the panel of files ends.
+        let button = harness.get_by_label(egui_phosphor::regular::SIDEBAR_SIMPLE);
+        button.rect().left()
+    };
+    save(&mut harness, "toolbar_file_640");
+    assert!(splitter(&mut harness) < 0.35 * 640.0);
+    // A wider window brings back the width of the panel.
+    harness.set_size(egui::vec2(1400.0, 420.0));
+    harness.run();
+    assert!(splitter(&mut harness) > 270.0);
+    harness.set_size(egui::vec2(900.0, 420.0));
+    harness.run();
+    save(&mut harness, "toolbar_file_900");
+    assert_eq!(harness.state().settings().files_panel_width, 280.0);
+}
+
 /// Opens the list of conflicts of a repository.
 fn open_conflicts(repo: &anydiff_testutil::TestRepo) -> Harness<'static, App> {
     let mut harness = start_harness(App::start(), [1100.0, 420.0]);

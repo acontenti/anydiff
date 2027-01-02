@@ -394,11 +394,11 @@ impl ConflictList {
         self.rows.iter().any(|row| !row.resolved)
     }
 
-    /// How many conflicts are resolved.
-    pub(crate) fn count_text(&self) -> String {
+    /// How many conflicts are resolved, and how many there are.
+    pub(crate) fn counts(&self) -> [usize; 2] {
         let resolved = self.rows.iter().map(Row::state);
         let resolved = resolved.filter(|&state| state == State::Resolved).count();
-        format!("{resolved} of {} resolved", self.rows.len())
+        [resolved, self.rows.len()]
     }
 
     /// The versions to open of a file: a merge of both sides, the two sides of a binary file, or
@@ -530,7 +530,8 @@ impl ConflictList {
             if !self.rows.is_empty() {
                 let mut states = self.rows.iter().map(Row::state);
                 let resolved = states.all(|state| state == State::Resolved);
-                let text = self.count_text();
+                let [count, total] = self.counts();
+                let text = format!("{count} of {total} resolved");
                 match resolved {
                     true => ui.colored_label(State::Resolved.color(ui.visuals()), text),
                     false => ui.label(text),
