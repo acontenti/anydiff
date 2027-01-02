@@ -367,12 +367,8 @@ fn unsaved_edits_ask_before_closing_a_file_tab() {
         right,
         comparison,
     })));
-    let mut harness = Harness::builder()
-        .with_size([900.0, 400.0])
-        .with_max_steps(64)
-        .wgpu()
-        .build_ui_state(|ui, app: &mut App| app.show(ui), app);
-    harness.run();
+    // The toolbar has one row, also with a wider font.
+    let mut harness = start_harness(app, [1400.0, 400.0]);
     harness.state_mut().folder_view().unwrap().open_request = Some((0, false));
     harness.run();
     assert!(
@@ -383,7 +379,7 @@ fn unsaved_edits_ask_before_closing_a_file_tab() {
             .is_writable(anydiff_app::Side::Right)
     );
 
-    click(&mut harness, egui::pos2(700.0, 150.0));
+    click(&mut harness, egui::pos2(1100.0, 122.0));
     harness.event(Event::Text("x".to_string()));
     harness.run();
     assert!(harness.state().has_unsaved_edits());
@@ -5513,7 +5509,13 @@ fn the_keys_of_a_bar_do_not_edit_the_text() {
         assert_eq!(text(&mut harness), old);
     }
     let mut harness = open(&file("a"));
-    press(&mut harness, Modifiers::COMMAND, Key::G);
+    // Cmd+G finds the next match on a Mac.
+    let go_to = if cfg!(target_os = "macos") {
+        Key::L
+    } else {
+        Key::G
+    };
+    press(&mut harness, Modifiers::COMMAND, go_to);
     type_text(&mut harness, "2");
     press(&mut harness, Modifiers::NONE, Key::Enter);
     assert_eq!(text(&mut harness), old);
