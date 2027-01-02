@@ -2400,7 +2400,7 @@ fn conflicts_are_marked_as_resolved() {
     view.take(0, Side::Left, false);
     harness.run();
     click(&mut harness, &button);
-    harness.get_by_label("1 unresolved change. The result will be saved and staged.");
+    harness.get_by_label("1 unresolved conflict. The file will be staged with conflict markers.");
     save(&mut harness, "conflict_question");
     click(&mut harness, "Cancel");
     harness
@@ -2456,6 +2456,50 @@ fn conflicts_are_marked_as_resolved() {
     repo.git(&["commit", "-q", "-m", "merge"]);
     click(&mut harness, egui_phosphor::regular::ARROW_CLOCKWISE);
     harness.get_by_label("No conflicts");
+}
+
+#[test]
+fn another_program_resolves_a_conflict_that_was_saved() {
+    let repo = repo_with_conflicts();
+    let mut harness = open_conflicts(&repo);
+    open_conflict(&mut harness, "both.txt");
+    press(&mut harness, egui::Modifiers::COMMAND, egui::Key::S);
+    let saved = repo.read("both.txt");
+    let markers = "<<<<<<< ours\nmain 2\n=======\nside 2\n>>>>>>> theirs\n";
+    assert!(saved.contains(markers), "{saved}");
+    let wait_for = |harness: &mut Harness<'_, App>, text: &str| {
+        let start = Instant::now();
+        while !harness
+            .state_mut()
+            .file_view()
+            .unwrap()
+            .result_text()
+            .contains(text)
+        {
+            assert!(start.elapsed() < Duration::from_secs(20), "{text}");
+            std::thread::sleep(Duration::from_millis(50));
+            harness.step();
+        }
+        harness.run();
+    };
+    // A line elsewhere leaves the conflict open, and is saved once.
+    repo.write("both.txt", &format!("{saved}added\n"));
+    wait_for(&mut harness, "added");
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!((view.unresolved(), view.conflicts()), (2, 1));
+    assert!(view.result_text().contains("line 2\n"));
+    view.apply_non_conflicting();
+    assert!(view.save_all());
+    assert_eq!(repo.read("both.txt"), format!("{saved}added\n"));
+    // The conflict is resolved by hand in the file.
+    let by_hand = format!("{saved}added\n").replace(markers, "by hand\n");
+    repo.write("both.txt", &by_hand);
+    wait_for(&mut harness, "by hand");
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.unresolved(), 0);
+    assert_eq!(view.result_text(), by_hand);
+    press(&mut harness, egui::Modifiers::COMMAND, egui::Key::S);
+    assert_eq!(repo.read("both.txt"), by_hand);
 }
 
 /// The button of the toolbars that marks a conflict as resolved.
@@ -2662,8 +2706,21 @@ fn a_merge_saved_with_a_conflict_is_not_resolved() {
     view.apply_non_conflicting();
     assert!(view.save_all());
     assert_eq!(view.unresolved(), 1);
+    // As Git writes it: the conflict has markers again, and the other change is applied.
     let text = repo.read("both.txt");
-    assert!(text.contains("line 2\n") && !text.contains("<<<<<<<"));
+    let markers = "<<<<<<< ours\nmain 2\n=======\nside 2\n>>>>>>> theirs\n";
+    assert!(text.contains(markers), "{text}");
+    assert!(text.contains("side 8\n"));
+    // A side that was taken does not resolve it. The merge stays open with its choices.
+    let view = harness.state_mut().file_view().unwrap();
+    view.take(0, Side::Left, false);
+    assert!(view.save_all());
+    assert_eq!(repo.read("both.txt"), text);
+    harness.run();
+    open_conflict(&mut harness, "both.txt");
+    let view = harness.state_mut().file_view().unwrap();
+    assert!(view.result_text().contains("main 2\n"));
+    assert_eq!((view.unresolved(), view.is_dirty()), (1, false));
 
     harness.run();
     let (unresolved, merged) = (
@@ -2675,8 +2732,8 @@ fn a_merge_saved_with_a_conflict_is_not_resolved() {
     repo.write("both.txt", &text);
     let mut later = open_conflicts(&repo);
     later.get_by_label(unresolved);
-    // Another text in the place of the conflict resolves it.
-    repo.write("both.txt", &text.replace("line 2\n", "by hand\n"));
+    // Another text in the place of the conflict resolves it, also that of the base.
+    repo.write("both.txt", &text.replace(markers, "line 2\n"));
     let refresh = egui_phosphor::regular::ARROW_CLOCKWISE;
     later.get_by_label(refresh).click();
     later.run();

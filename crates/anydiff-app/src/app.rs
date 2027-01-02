@@ -1084,8 +1084,7 @@ impl Session {
                 false => self.file_tabs[tab].view.as_deref(),
             };
             // A merge that was saved is over if the file has conflict markers again.
-            let saved = view.is_some_and(|view| !view.is_dirty());
-            let over = marked && output.is_some() && saved;
+            let over = marked && view.is_some_and(FileView::merge_succeeded);
             if same.is_some() && !over {
                 // The conflict of an earlier rebase can be back.
                 self.file_tabs[tab].path = Some(path.to_string());
@@ -1218,12 +1217,22 @@ impl Session {
             else {
                 return;
             };
-            let unresolved = view.unresolved();
+            let (unresolved, conflicts) = (view.unresolved(), view.conflicts());
             if unresolved > 0 && !confirmed {
-                let count = count_text(unresolved, "unresolved change", "unresolved changes");
+                let text = match conflicts {
+                    0 => {
+                        let count = count_text(unresolved, "change", "changes");
+                        format!("{count} to apply. The file will be staged with all changes.")
+                    }
+                    _ => {
+                        let count =
+                            count_text(conflicts, "unresolved conflict", "unresolved conflicts");
+                        format!("{count}. The file will be staged with conflict markers.")
+                    }
+                };
                 self.resolve_question = Some(ResolveQuestion {
                     conflict: conflict.clone(),
-                    text: format!("{count}. The result will be saved and staged."),
+                    text,
                     deletion: false,
                 });
                 return;
@@ -3294,7 +3303,7 @@ impl Session {
             self.pending = None;
             return;
         }
-        let shown_has_edits = self.shown_is_dirty();
+        let (shown_has_edits, merge_tool) = (self.shown_is_dirty(), self.is_merge_tool());
         // These leave only the file on the screen. The others leave the whole tab.
         let only_shown = match &pending {
             Pending::OpenPair(..) | Pending::CloseFileTab(_) => true,
@@ -3332,6 +3341,7 @@ impl Session {
         // Saved in the meantime, for example with Ctrl+S: nothing to ask.
         let mut discard = views.is_empty();
         let unresolved: usize = views.iter().map(|view| view.unresolved()).sum();
+        let conflicts: usize = views.iter().map(|view| view.conflicts()).sum();
         let merge = views.first().is_some_and(|view| view.is_merge());
         egui::Modal::new(egui::Id::unique("anydiff unsaved dialog")).show(ctx, |ui| {
             if discard {
@@ -3345,9 +3355,14 @@ impl Session {
                     } else {
                         format!("{unresolved} changes")
                     };
-                    ui.label(format!(
-                        "{count} unresolved. Save anyway? The merge will be marked as not completed."
-                    ));
+                    ui.label(format!("{count} unresolved. Save anyway?"));
+                    ui.label(match conflicts {
+                        0 => "All changes will be applied.",
+                        _ if merge_tool => {
+                            "The merge will be marked as not completed, and Git restores the file."
+                        }
+                        _ => "Conflicts will be saved with conflict markers.",
+                    });
                 } else {
                     ui.label("Save before closing?");
                 }
@@ -3361,6 +3376,9 @@ impl Session {
                 if unresolved > 0 {
                     let count = count_text(unresolved, "unresolved change", "unresolved changes");
                     ui.colored_label(ui.visuals().warn_fg_color, count);
+                    if conflicts > 0 {
+                        ui.label("Conflicts will be saved with conflict markers.");
+                    }
                 }
                 ui.label("Save before closing?");
             } else {
@@ -3368,11 +3386,14 @@ impl Session {
                 ui.label("Save before closing this comparison?");
             }
             ui.horizontal(|ui| {
-                let label = if unresolved > 0 { "Save anyway" } else { "Save" };
+                let label = if unresolved > 0 {
+                    "Save anyway"
+                } else {
+                    "Save"
+                };
                 save = ui.button(label).clicked();
                 discard |= ui.button("Discard").clicked();
-                cancel =
-                    ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+                cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
             });
         });
         let proceed = (save && views.into_iter().all(FileView::save_all)) || discard;

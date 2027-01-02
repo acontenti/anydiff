@@ -91,13 +91,14 @@ The menu bar has the commands of the window with their keys. These are different
 - The `Apply non-conflicting` button, with the lightning icon, takes at once every change that is not a conflict: the changes of one side only, and those that both sides made the same way.
 - Ctrl+Z undoes one choice at a time, and `Apply non-conflicting` in one step.
 - Editing inside a change counts as its choice. F7 and Shift+F7 go only through the changes that wait.
+- A result that is saved with changes left is as Git writes it: a conflict that waits for a choice is in the file between conflict markers, also if one side was taken, and the other changes are applied. The window keeps the choices, and the next save replaces the markers. If another program changes the file, its changes go into the result, and a conflict that it changed is resolved as it is in the file.
 - The toolbar counts the changes to apply and the conflicts left. Closing the window with a result that is not saved asks first.
 
 ## Conflicts of a repository
 
 - `anydiff --conflicts` opens the list of the files that a merge, a rebase or a cherry-pick left with conflicts. The folder comparison of a working tree has a button with their number that opens the same list.
 - Each file has what ours and theirs did to it, and its status. The headers of the two columns have the names of the branches.
-- `Merged` is a file without conflict markers and with every change resolved, that was written after the merge. The index does not have it yet. `Resolved` is a file that was added to the index during this merge or rebase, and that did not change since. Every other file is `Unresolved`, also a binary file and a file that one side deleted.
+- `Merged` is a file without conflict markers that was written after the merge. The index does not have it yet. `Resolved` is a file that was added to the index during this merge or rebase, and that did not change since. Every other file is `Unresolved`, also a binary file and a file that one side deleted.
 - Double-click a file, or press Enter, to open it in a file tab of the group. The list stays at the left of the file, as with folders: a click there opens another file, and Alt+Down and Alt+Up go to the next and the previous one.
 - A file opens as a merge of ours, the base and theirs. The result is saved to the file on disk, with its line breaks. If that file was changed after the merge, the first save asks before it replaces the file. The two sides of a binary file open as a comparison.
 - A file that one side deleted opens as the comparison of the base with the other side. `Accept deletion` deletes the file on disk and adds its deletion to the index. `Mark as resolved` keeps the file.

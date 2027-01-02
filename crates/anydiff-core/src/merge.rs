@@ -118,53 +118,66 @@ impl Merge {
             _ => "\n",
         });
         let mut out = String::with_capacity(self.text.len());
-        let push_lines = |out: &mut String, lines: &[&str]| {
-            for line in lines {
-                with_line_break(out, line, self.line_break);
-            }
-            if !out.is_empty() && !out.ends_with(['\n', '\r']) {
-                out.push_str(line_break);
-            }
-        };
         for (chunk, range) in self.chunks.iter().zip(&self.ranges) {
             if chunk.kind != ChunkKind::Conflict {
                 out.push_str(&self.text[range.clone()]);
                 continue;
             }
-            if !out.is_empty() && !out.ends_with(['\n', '\r']) {
-                out.push_str(line_break);
-            }
-            let mut left = &left_lines[chunk.left.start as usize..chunk.left.end as usize];
-            let mut right = &right_lines[chunk.right.start as usize..chunk.right.end as usize];
-            let same = |(a, b): &(&&str, &&str)| {
-                let ((a, a_break), (b, b_break)) = (split_line_break(a), split_line_break(b));
-                let same_break = match self.line_break {
-                    Some(_) => a_break.is_empty() == b_break.is_empty(),
-                    None => a_break == b_break,
-                };
-                a == b && same_break
-            };
-            let before = left.iter().zip(right).take_while(same).count();
-            push_lines(&mut out, &left[..before]);
-            (left, right) = (&left[before..], &right[before..]);
-            let after = left
-                .iter()
-                .rev()
-                .zip(right.iter().rev())
-                .take_while(same)
-                .count();
-            let end = &left[left.len() - after..];
-            (left, right) = (&left[..left.len() - after], &right[..right.len() - after]);
-            out.push_str(&format!("<<<<<<< {}{line_break}", labels[0]));
-            push_lines(&mut out, left);
-            out.push_str(&format!("======={line_break}"));
-            push_lines(&mut out, right);
-            out.push_str(&format!(">>>>>>> {}{line_break}", labels[1]));
-            for line in end {
-                with_line_break(&mut out, line, self.line_break);
-            }
+            let left = &left_lines[chunk.left.start as usize..chunk.left.end as usize];
+            let right = &right_lines[chunk.right.start as usize..chunk.right.end as usize];
+            push_conflict(&mut out, [left, right], labels, self.line_break, line_break);
         }
         out
+    }
+}
+
+/// Writes the left and right lines of a conflict between markers, as [`Merge::text_with_markers`].
+/// The lines get the line break `of_lines`, or keep their own. The markers have `line_break`.
+pub fn push_conflict(
+    out: &mut String,
+    [mut left, mut right]: [&[&str]; 2],
+    labels: [&str; 2],
+    of_lines: Option<&str>,
+    line_break: &str,
+) {
+    let end_line = |out: &mut String| {
+        if !out.is_empty() && !out.ends_with(['\n', '\r']) {
+            out.push_str(line_break);
+        }
+    };
+    let push_lines = |out: &mut String, lines: &[&str]| {
+        for line in lines {
+            with_line_break(out, line, of_lines);
+        }
+        end_line(out);
+    };
+    let same = |(a, b): &(&&str, &&str)| {
+        let ((a, a_break), (b, b_break)) = (split_line_break(a), split_line_break(b));
+        let same_break = match of_lines {
+            Some(_) => a_break.is_empty() == b_break.is_empty(),
+            None => a_break == b_break,
+        };
+        a == b && same_break
+    };
+    end_line(out);
+    let before = left.iter().zip(right).take_while(same).count();
+    push_lines(out, &left[..before]);
+    (left, right) = (&left[before..], &right[before..]);
+    let after = left
+        .iter()
+        .rev()
+        .zip(right.iter().rev())
+        .take_while(same)
+        .count();
+    let end = &left[left.len() - after..];
+    (left, right) = (&left[..left.len() - after], &right[..right.len() - after]);
+    out.push_str(&format!("<<<<<<< {}{line_break}", labels[0]));
+    push_lines(out, left);
+    out.push_str(&format!("======={line_break}"));
+    push_lines(out, right);
+    out.push_str(&format!(">>>>>>> {}{line_break}", labels[1]));
+    for line in end {
+        with_line_break(out, line, of_lines);
     }
 }
 

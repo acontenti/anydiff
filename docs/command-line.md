@@ -149,7 +149,7 @@ A folder on disk inside a Git working tree takes the blob id of unchanged files 
 `anydiff LEFT BASE RIGHT` merges the changes from `BASE` to `LEFT` and from `BASE` to `RIGHT` of three files, as `git merge-file` does. Changes of the two sides that overlap or touch are a conflict, unless they are the same.
 
 - The window saves the result to `--output FILE`, or to `BASE` if it is a file on disk. Otherwise `--output` is needed.
-- With `--wait` the exit code is 0 if the result was saved with every change applied or resolved and not edited after, and 1 if not.
+- With `--wait` the exit code is 0 if the result was saved without unresolved conflicts and not edited after, and 1 if not. After 1, `git mergetool` puts back the file as it was.
 - `--print` prints the result with each conflict between `<<<<<<<`, `=======` and `>>>>>>>` lines, and exits with 1 if there are conflicts. Lines that both sides have at the start or the end of a conflict are outside the markers, as in Git. Git can also split a conflict in two around such lines in its middle, and it joins two conflicts with up to three lines between them.
 - If line breaks do not count and a side has other line breaks than `BASE`, the whole result gets those of that side. If a text has mixed line breaks, each line gets those of the side that changed them.
 - The whitespace and line ending options decide which lines are equal.

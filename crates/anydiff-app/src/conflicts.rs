@@ -7,10 +7,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 use anydiff_core::content::decode;
-use anydiff_core::diff::line_changes;
-use anydiff_core::{
-    ChunkKind, Conflict, Content, DiffOptions, Locator, Operation, Repository, Source, merge,
-};
+use anydiff_core::{Conflict, Content, Locator, Operation, Repository, Source};
 use egui::{Align2, Color32, Key, Rect, Sense, Ui, pos2, vec2};
 use egui_phosphor::regular as icon;
 
@@ -42,8 +39,6 @@ pub(crate) struct Versions {
 enum Marks {
     Present,
     Absent,
-    /// Without markers, but a change of a side is in no version of the file.
-    Unresolved,
     /// Git writes no markers in a binary file, and leaves ours on disk.
     Binary,
     /// The file is not on disk, or cannot be read.
@@ -77,69 +72,24 @@ impl Sides {
     }
 }
 
-/// The files that merges of this process were saved to: when, and how many changes were left.
-static SAVED: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, usize)>>> =
-    LazyLock::new(Mutex::default);
+/// The files that merges of this process were saved to, and when.
+static SAVED: LazyLock<Mutex<HashMap<PathBuf, SystemTime>>> = LazyLock::new(Mutex::default);
 
 fn modified(path: &Path) -> Option<SystemTime> {
     path.metadata().and_then(|file| file.modified()).ok()
 }
 
-/// A merge was saved to a file with this many changes that were not resolved.
-pub(crate) fn note_saved(path: &Path, unresolved: usize) {
+/// A merge was saved to a file.
+pub(crate) fn note_saved(path: &Path) {
     if let (Some(time), Ok(mut saved)) = (modified(path), SAVED.lock()) {
-        saved.insert(path.to_path_buf(), (time, unresolved));
+        saved.insert(path.to_path_buf(), time);
     }
 }
 
-/// The changes that were left when a merge of this process was saved to a file, if nothing wrote
-/// the file since. `time` is when the file was written.
-fn saved_unresolved(path: &Path, time: Option<SystemTime>) -> Option<usize> {
-    let (saved, unresolved) = SAVED.lock().ok()?.get(path).copied()?;
-    (Some(saved) == time).then_some(unresolved)
-}
-
-/// True if a file without conflict markers still has the base where a side changed it, as after a
-/// merge that was saved before every change was resolved. `time` is when the file was written.
-fn is_unresolved(path: &Path, time: Option<SystemTime>) -> bool {
-    if let Some(unresolved) = saved_unresolved(path, time) {
-        return unresolved > 0;
-    }
-    let text = |bytes: Vec<u8>| match decode(bytes) {
-        Content::Text { text, .. } => text,
-        Content::Binary(_) => String::new(),
-    };
-    // Both sides can have added the file, which then has no base.
-    let [base, ours, theirs] = [1, 2, 3].map(|stage| {
-        let source = Source::open(&Locator::at_rev(path, &format!(":{stage}")));
-        source
-            .and_then(|source| source.read())
-            .map(text)
-            .unwrap_or_default()
-    });
-    let Ok(disk) = std::fs::read(path).map(text) else {
-        return true;
-    };
-    let options = DiffOptions::default();
-    // As after `git checkout --ours` or `--theirs`
-    let is_side = |side: &String| line_changes(side, &disk, &options).is_empty();
-    if is_side(&ours) || is_side(&theirs) {
-        return false;
-    }
-    let changes = line_changes(&base, &disk, &options);
-    let chunks = merge::merge(&ours, &base, &theirs, &options).chunks;
-    chunks
-        .iter()
-        .filter(|chunk| chunk.kind != ChunkKind::Equal)
-        .any(|chunk| {
-            let lines = &chunk.base;
-            !changes
-                .iter()
-                .any(|(old, _)| match old.is_empty() || lines.is_empty() {
-                    true => old.start <= lines.end && lines.start <= old.end,
-                    false => old.start < lines.end && lines.start < old.end,
-                })
-        })
+/// True if a merge of this process was the last to write a file. `time` is when it was written.
+fn is_saved(path: &Path, time: Option<SystemTime>) -> bool {
+    let saved = SAVED.lock().ok().and_then(|saved| saved.get(path).copied());
+    saved.is_some() && saved == time
 }
 
 /// How far the conflict of a file is.
@@ -202,18 +152,15 @@ impl Row {
         let known = old.filter(|old| old.time == time && time.is_some());
         let marks = || match marks(&path) {
             _ if sides.binary_for_git => Marks::Binary,
-            Marks::Absent if conflict.has_both_sides() && is_unresolved(&path, time) => {
-                Marks::Unresolved
-            }
             marks => marks,
         };
         Row {
             marks: known.map_or_else(marks, |old| old.marks),
             time,
             sides,
-            edited: match saved_unresolved(&path, time) {
-                Some(_) => Some(true),
-                None => repo.is_edited_since_conflict(&path),
+            edited: match is_saved(&path, time) {
+                true => Some(true),
+                false => repo.is_edited_since_conflict(&path),
             },
             resolved: false,
             changed: false,
@@ -245,10 +192,9 @@ impl Row {
         let path = disk_path(root, &self.conflict);
         let changed = !repo.is_staged(&self.conflict.path);
         let time = modified(&path);
-        let marks = match saved_unresolved(&path, time) {
-            _ if !changed => self.marks,
-            Some(unresolved) if unresolved > 0 => Marks::Unresolved,
-            _ => marks(&path),
+        let marks = match changed {
+            true => marks(&path),
+            false => self.marks,
         };
         Row {
             resolved: true,
@@ -259,8 +205,7 @@ impl Row {
         }
     }
 
-    /// The file is a text without conflict markers, with every change of both sides resolved, that
-    /// somebody wrote after the merge. Git leaves no markers in a file whose attributes say not to
+    /// The file is a text without conflict markers that somebody wrote after the merge. Git leaves no markers in a file whose attributes say not to
     /// merge it.
     fn is_merged(&self) -> bool {
         let conflict = &self.conflict;
@@ -510,7 +455,6 @@ impl ConflictList {
             _ if !row.conflict.has_both_sides() => state_text(&row.conflict),
             _ if !row.conflict.is_file => "Not a regular file".to_string(),
             Marks::Present => "Conflict markers in the file".to_string(),
-            Marks::Unresolved => "Unresolved changes".to_string(),
             Marks::Binary => "Binary file".to_string(),
             Marks::Absent if row.edited == Some(false) => "Not edited after the merge".to_string(),
             Marks::Absent => "No conflict markers in the file".to_string(),

@@ -10,6 +10,7 @@ use anydiff_core::{Content, LineEnding, TextFormat};
 
 use crate::editor::Editor;
 use crate::highlight::{Highlight, LineStyles};
+use crate::merge_file::{Followed, Written};
 
 /// One side of a file comparison.
 #[derive(Default)]
@@ -106,6 +107,10 @@ pub struct Pane {
     /// The hash of [`raw_hash`], and the version of the text that has it.
     raw_hash: (u64, Option<u64>),
     pub disk: Option<DiskFile>,
+    /// What a merge wrote to the file, if that is not the text of the pane.
+    pub(crate) written: Option<Written>,
+    /// How the text followed the last change of that file. The merge takes it.
+    pub(crate) followed: Option<Followed>,
     saved_version: u64,
     /// The file on disk changed while the pane has unsaved edits.
     pub changed_on_disk: bool,
@@ -192,6 +197,8 @@ impl Pane {
             lossless,
             link: input.link,
             disk,
+            written: None,
+            followed: None,
             saved_version: 0,
             changed_on_disk: false,
             words: HashMap::new(),
@@ -334,7 +341,12 @@ impl Pane {
         self.styles.clone()
     }
 
-    pub fn save(&mut self, options: SaveOptions) -> Result<(), SaveError> {
+    /// Writes the text to the file, or that of `other` in its place.
+    pub(crate) fn save(
+        &mut self,
+        options: SaveOptions,
+        other: Option<Written>,
+    ) -> Result<(), SaveError> {
         let Some(disk) = &mut self.disk else {
             return Err(SaveError::Io("this side is read-only".to_string()));
         };
@@ -345,14 +357,18 @@ impl Pane {
         if !options.overwrite_changes && read_file(&disk.path).map_err(io_error)? != disk.bytes {
             return Err(SaveError::Conflict);
         }
-        if let Some(c) = missing_character(self.editor.text(), &self.format) {
+        let text = match &other {
+            Some(written) => &written.text,
+            None => self.editor.text(),
+        };
+        if let Some(c) = missing_character(text, &self.format) {
             if !options.change_to_utf8 {
                 return Err(SaveError::Encoding(c));
             }
             self.format.encoding = encoding_rs::UTF_8;
             self.format.bom = false;
         }
-        let bytes = encode(self.editor.text(), &self.format);
+        let bytes = encode(text, &self.format);
         if let Some(parent) = disk.path.parent() {
             fs::create_dir_all(parent).map_err(|e| SaveError::Io(e.to_string()))?;
         }
@@ -360,6 +376,7 @@ impl Pane {
         disk.bytes = Some(bytes);
         disk.stamp = stamp(&disk.path);
         self.saved_version = self.editor.version();
+        self.written = other;
         self.lossless = true;
         self.changed_on_disk = false;
         Ok(())
@@ -421,7 +438,12 @@ impl Pane {
                 lossless,
             }) => {
                 // The changes of a merge follow the edits of the result.
-                if self.editor.tracks_changes() {
+                if let Some(written) = self.written.take() {
+                    let followed = written.follow(text);
+                    self.editor.change_to(&followed.result);
+                    self.written = (!followed.open.is_empty()).then(|| followed.written.clone());
+                    self.followed = Some(followed);
+                } else if self.editor.tracks_changes() {
                     self.editor.change_to(&text);
                 } else {
                     self.editor.set_text(text);
@@ -511,7 +533,7 @@ mod tests {
         pane.editor.newline();
         pane.editor.insert("tre");
         assert!(pane.is_dirty());
-        pane.save(SaveOptions::default()).unwrap();
+        pane.save(SaveOptions::default(), None).unwrap();
         assert!(!pane.is_dirty());
         let saved = decode(fs::read(&path).unwrap());
         let Content::Text { text, format, .. } = saved else {
@@ -531,12 +553,18 @@ mod tests {
         let mut pane = pane_for(&path);
         pane.editor.insert("mine ");
         fs::write(&path, "theirs\n").unwrap();
-        assert_eq!(pane.save(SaveOptions::default()), Err(SaveError::Conflict));
+        assert_eq!(
+            pane.save(SaveOptions::default(), None),
+            Err(SaveError::Conflict)
+        );
         assert_eq!(fs::read_to_string(&path).unwrap(), "theirs\n");
-        pane.save(SaveOptions {
-            overwrite_changes: true,
-            ..SaveOptions::default()
-        })
+        pane.save(
+            SaveOptions {
+                overwrite_changes: true,
+                ..SaveOptions::default()
+            },
+            None,
+        )
         .unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "mine one\n");
         fs::remove_dir_all(dir).unwrap();
@@ -550,7 +578,7 @@ mod tests {
         assert!(pane.writable());
         assert!(pane.is_new_file());
         pane.editor.insert("hello\n");
-        pane.save(SaveOptions::default()).unwrap();
+        pane.save(SaveOptions::default(), None).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "hello\n");
         assert!(!pane.is_new_file());
         fs::remove_dir_all(dir).unwrap();
@@ -567,7 +595,10 @@ mod tests {
             fs::remove_dir_all(dir).unwrap();
             return;
         }
-        assert_eq!(pane.save(SaveOptions::default()), Err(SaveError::Lossy));
+        assert_eq!(
+            pane.save(SaveOptions::default(), None),
+            Err(SaveError::Lossy)
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -603,7 +634,7 @@ mod tests {
         assert_eq!(pane.editor.text(), "one\n");
         pane.editor.insert("x");
         assert!(matches!(
-            pane.save(SaveOptions::default()),
+            pane.save(SaveOptions::default(), None),
             Err(SaveError::Io(_))
         ));
         drop(lock);

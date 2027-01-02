@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use anydiff_core::content::{encode, missing_character};
-use anydiff_core::diff::{diff_aligned, line_changes};
+use anydiff_core::diff::{diff_aligned, line_changes, split_lines};
+use anydiff_core::merge::push_conflict;
 use anydiff_core::{
     ChunkKind, DiffOptions, IgnoredDifferences, Locator, Merge, MergeChunk, MovedBlock, TextDiff,
     TextFormat, Whitespace, moved_blocks,
@@ -25,6 +26,7 @@ use crate::editor::{Editor, Motion, Selection, TextChange, TrackedEdit};
 use crate::find::{FindBar, FindOptions, option_buttons};
 use crate::highlight::LineStyles;
 use crate::layout::{Blocks, HunkKind, Side, clamp_offset, follow_offset};
+use crate::merge_file::{Block, Choice, Followed, Written};
 use crate::notice::Notice;
 use crate::pane::{FileInput, Pane, SaveError, SaveOptions};
 use crate::text::{byte_at_expanded, expanded_index, galley_index, line_job};
@@ -268,17 +270,6 @@ impl Compared {
     }
 }
 
-/// What the user chose for one side of a merge change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Choice {
-    /// Not chosen yet: the change of this side waits.
-    Open,
-    /// Its lines were copied into the result.
-    Taken,
-    /// Left out, or done by an edit of the result. Also a side without a change.
-    Closed,
-}
-
 /// The choices of the changes of a merge, and their ranges in the result.
 type MergePoint = (Vec<[Choice; 2]>, Vec<Range<usize>>);
 
@@ -294,7 +285,7 @@ struct MergeState {
     /// The base, whose lines a change gets back when its choices are undone.
     base: String,
     base_lines: Vec<Range<usize>>,
-    /// Changes left to do when the result was last saved. None before the first save.
+    /// Conflicts left when the result was last saved. None before the first save.
     saved_unresolved: Option<usize>,
     /// The version of the text of the result when the merge opened.
     opened_version: u64,
@@ -306,6 +297,8 @@ struct MergeState {
     /// The edits decide nothing: they come from the file on disk, which another program changed,
     /// or from Replace all.
     reloading: bool,
+    /// Where the changes that wait are in the result after the file on disk changed.
+    placed: Vec<(usize, Range<usize>)>,
     /// Several choices are one step of the history. It is kept after the last one.
     grouping: bool,
     /// The count of undo and redo moves of the result that `history` follows.
@@ -327,6 +320,7 @@ impl MergeState {
             history: Vec::new(),
             taking: None,
             reloading: false,
+            placed: Vec::new(),
             grouping: false,
             choices,
             changes,
@@ -359,6 +353,22 @@ impl MergeState {
         self.base_lines
             .get(line as usize)
             .map_or(self.base.len(), |r| r.start)
+    }
+
+    /// Takes the edits of the result that come from the file on disk. `followed` is there if the
+    /// file had changes that wait.
+    fn follow_disk(&mut self, followed: Option<Followed>) {
+        self.reloading = true;
+        let Some(followed) = followed else {
+            return;
+        };
+        for change in followed.closed {
+            self.choices[change] = [Choice::Closed; 2];
+        }
+        for (change, choices, range) in followed.open {
+            self.choices[change] = choices;
+            self.placed.push((change, range));
+        }
     }
 
     /// The lines of the base of a change.
@@ -2308,7 +2318,7 @@ impl FileView {
         self.dialog.is_some()
     }
 
-    /// True if the merge result was saved with every change applied or resolved,
+    /// True if the merge result was saved without a conflict that waits,
     /// and has no edits since.
     pub fn merge_succeeded(&self) -> bool {
         self.merge
@@ -2674,6 +2684,9 @@ impl FileView {
         let result = &mut self.panes[1].editor;
         let text_len = result.text().len();
         merge.apply_all(result.take_changes(), text_len);
+        for (change, range) in std::mem::take(&mut merge.placed) {
+            merge.ranges[change] = range;
+        }
         // A change is whole lines. An edit that joins its first line with the line before is an
         // edit of the change, and that line is outside it from then on.
         for (range, choices) in merge.ranges.iter_mut().zip(&mut merge.choices) {
@@ -2982,27 +2995,140 @@ impl FileView {
         self.save_options = options;
     }
 
+    /// The result of a merge as Git writes it, if changes of it wait for a choice: conflicts are
+    /// between markers, and the other changes are applied. None if nothing waits.
+    fn text_with_open_changes(&self) -> Option<Written> {
+        let merge = self.merge.as_ref().filter(|merge| merge.unresolved() > 0)?;
+        let pane = &self.panes[1];
+        let (text, line_break) = (pane.editor.text(), pane.editor.line_break());
+        let of_lines = self.options.ignore_line_endings.then_some(line_break);
+        // A name that the encoding of the file does not have would change the encoding.
+        let label = |side: usize| -> String {
+            let side = &self.panes[side];
+            let name = side.revision.as_deref().unwrap_or(&side.label);
+            let known = |c: char| missing_character(c.encode_utf8(&mut [0; 4]), &pane.format);
+            name.chars()
+                .map(|c| if known(c).is_some() { '?' } else { c })
+                .collect()
+        };
+        let labels = [label(0), label(2)];
+        let end_line = |out: &mut String| {
+            if !out.is_empty() && !out.ends_with(['\n', '\r']) {
+                out.push_str(line_break);
+            }
+        };
+        let mut out = String::with_capacity(text.len());
+        let mut blocks = Vec::new();
+        let mut at = 0;
+        for (c, change) in merge.changes.iter().enumerate() {
+            if merge.resolved(c) {
+                continue;
+            }
+            let lines = self.range_in(1, c);
+            let start = pane.editor.lines_text(0..lines.start).len().max(at);
+            let end = pane.editor.lines_text(0..lines.end).len().max(start);
+            out.push_str(&text[at..start]);
+            at = end;
+            let lines = |side: usize, lines: &Range<u32>| {
+                split_lines(self.panes[side].editor.lines_text(lines.clone()))
+            };
+            let (left, right) = (lines(0, &change.left), lines(2, &change.right));
+            let side = match change.kind {
+                ChunkKind::Right => &right,
+                _ => &left,
+            };
+            if change.kind == ChunkKind::Conflict || !side.is_empty() {
+                end_line(&mut out);
+            }
+            let first = out.len();
+            if change.kind == ChunkKind::Conflict {
+                let labels = [labels[0].as_str(), labels[1].as_str()];
+                push_conflict(&mut out, [&left, &right], labels, of_lines, line_break);
+            } else {
+                for line in side {
+                    match of_lines {
+                        Some(line_break) => out.push_str(&convert_line_breaks(line, line_break)),
+                        None => out.push_str(line),
+                    }
+                }
+            }
+            if at < text.len() {
+                end_line(&mut out);
+            }
+            blocks.push(Block {
+                change: c,
+                choices: merge.choices[c],
+                range: first..out.len(),
+                result: text[start..end].to_string(),
+            });
+        }
+        out.push_str(&text[at..]);
+        Some(Written { text: out, blocks })
+    }
+
+    /// True if Replace all changed lines of the result that `written` does not have, as they are in
+    /// a change that waits.
+    fn leaves_out_edits(&self, written: &Written) -> bool {
+        let Some(merge) = &self.merge else {
+            return false;
+        };
+        written.blocks.iter().any(|block| {
+            let change = &merge.changes[block.change];
+            let expected = match block.choices {
+                [Choice::Taken, _] => self.panes[0].editor.lines_text(change.left.clone()),
+                [_, Choice::Taken] => self.panes[2].editor.lines_text(change.right.clone()),
+                _ => merge.base_text(block.change),
+            };
+            let lines = |text: &str| convert_line_breaks(text, "\n").trim_end().to_string();
+            lines(expected) != lines(&block.result)
+        })
+    }
+
+    /// True if a line of the result starts a conflict, and no side has such a line.
+    fn has_markers(&self) -> bool {
+        let found = |pane: &Pane| {
+            let mut lines = pane.editor.text().split(['\n', '\r']);
+            lines.any(|line| line.starts_with("<<<<<<< "))
+        };
+        found(&self.panes[1]) && !found(&self.panes[0]) && !found(&self.panes[2])
+    }
+
     /// Saves one pane. If it needs an answer first, it opens a dialog and returns false.
     fn save(&mut self, side: usize, options: SaveOptions) -> bool {
         if self.replaces_file {
             self.ask_to_save(Dialog::Replace(side), options);
             return false;
         }
-        match self.panes[side].save(options) {
+        let written = self.text_with_open_changes();
+        let leaves_out = written
+            .as_ref()
+            .is_some_and(|written| self.leaves_out_edits(written));
+        let has_markers = self.merge.is_some() && self.has_markers();
+        match self.panes[side].save(options, written) {
             Ok(()) => {
                 self.saved = true;
                 self.message = None;
                 if let Some(merge) = &mut self.merge {
-                    let unresolved = merge.unresolved();
-                    merge.saved_unresolved = Some(unresolved);
+                    let (unresolved, conflicts) = (merge.unresolved(), merge.conflicts());
+                    merge.saved_unresolved = Some(conflicts + usize::from(has_markers));
                     if let Some(disk) = &self.panes[side].disk {
-                        crate::conflicts::note_saved(&disk.path, unresolved);
+                        crate::conflicts::note_saved(&disk.path);
                     }
-                    if unresolved > 0 {
-                        self.message = Some(format!(
-                            "Saved with {} unresolved",
-                            count_text(unresolved, "change", "changes")
-                        ));
+                    let parts = [
+                        (conflicts, "unresolved conflict", "unresolved conflicts"),
+                        (unresolved - conflicts, "change applied", "changes applied"),
+                    ];
+                    let parts: Vec<String> = parts
+                        .into_iter()
+                        .filter(|(count, ..)| *count > 0)
+                        .map(|(count, one, many)| count_text(count, one, many))
+                        .collect();
+                    if !parts.is_empty() {
+                        let mut message = format!("Saved with {}", parts.join(" and "));
+                        if leaves_out {
+                            message.push_str(". Replacements in them were not saved");
+                        }
+                        self.message = Some(message);
                     }
                 }
                 true
@@ -3056,7 +3182,7 @@ impl FileView {
             let reloaded = pane.check_disk(&ctx);
             self.reloaded |= reloaded;
             if reloaded && let Some(merge) = &mut self.merge {
-                merge.reloading = true;
+                merge.follow_disk(pane.followed.take());
             }
         }
         self.refresh_diff(&ctx);
@@ -3087,7 +3213,7 @@ impl FileView {
                     && self.panes[side].reload()
                     && let Some(merge) = &mut self.merge
                 {
-                    merge.reloading = true;
+                    merge.follow_disk(self.panes[side].followed.take());
                 }
                 if keep {
                     self.panes[side].changed_on_disk = false;
@@ -6743,6 +6869,100 @@ mod tests {
             merge,
             DiffOptions::default(),
         )
+    }
+
+    /// Texts of a few lines, from a fixed sequence of numbers.
+    #[test]
+    fn open_changes_are_saved_as_git_writes_them() {
+        let mut seed = 7_u32;
+        let mut number = |below: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % below
+        };
+        for round in 0..2000 {
+            let line_break = ["\n", "\r\n"][number(4) as usize / 3];
+            let mut text = |from: &[String]| -> Vec<String> {
+                let mut lines = Vec::new();
+                for line in from {
+                    match number(6) {
+                        0 => {}
+                        1 => lines.push(format!("new {}", number(3))),
+                        2 => lines.extend([line.clone(), format!("more {}", number(3))]),
+                        _ => lines.push(line.clone()),
+                    }
+                }
+                lines
+            };
+            let lines: Vec<String> = (0..6).map(|i| format!("line {i}")).collect();
+            let versions = [text(&lines), lines.clone(), text(&lines)];
+            let [left, base, right] = versions.map(|lines| {
+                let end = if number(4) == 0 { "" } else { line_break };
+                lines.join(line_break) + end
+            });
+            let merge = anydiff_core::merge::merge(&left, &base, &right, &DiffOptions::default());
+            let expected = merge.text_with_markers(&left, &base, &right, ["l", "r"]);
+            let mut view = merge_view(&left, &base, &right);
+            view.panes[0].label = "l".to_string();
+            view.panes[2].label = "r".to_string();
+            let written = view.text_with_open_changes();
+            let saved = written.map_or(merge.text, |written| written.text);
+            assert_eq!(saved, expected, "{round}: {left:?} {base:?} {right:?}");
+
+            // Another program changes lines of the file, twice. The next save gives the same file.
+            let mut disk = expected;
+            let mut written = view.text_with_open_changes();
+            for _ in 0..2 {
+                let mut lines: Vec<&str> = split_lines(&disk);
+                let at = number(lines.len() as u32 + 1) as usize;
+                match number(3) {
+                    0 if at < lines.len() => drop(lines.remove(at)),
+                    1 if at < lines.len() => lines[at] = "other\n",
+                    _ if at == lines.len() && !disk.ends_with('\n') => {}
+                    _ => lines.insert(at, "added\n"),
+                }
+                disk = lines.concat();
+                let Some(last) = written.take() else {
+                    break;
+                };
+                let followed = last.follow(disk.clone());
+                view.panes[1].editor.change_to(&followed.result);
+                view.merge.as_mut().unwrap().follow_disk(Some(followed));
+                view.refresh_merge();
+                written = view.text_with_open_changes();
+                let text = written.as_ref().map_or(view.result_text(), |w| &w.text);
+                assert_eq!(text, disk, "{round}: {left:?} {base:?} {right:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_typed_after_an_open_change_at_the_end_keeps_its_line() {
+        let saved = |left: &str, right: &str| {
+            let mut view = merge_view(left, "a\nb\n", right);
+            let editor = &mut view.panes[1].editor;
+            editor.selection = Selection::cursor(4);
+            editor.backspace(false);
+            editor.insert("xyz");
+            view.refresh_merge();
+            assert_eq!(view.result_text(), "a\nbxyz");
+            view.text_with_open_changes().map(|written| written.text)
+        };
+        let added = saved("a\nb\n", "a\nb\nc\n");
+        assert!(
+            added.as_deref().is_none_or(|text| text == "a\nbxyz\nc\n"),
+            "{added:?}"
+        );
+        let both = saved("a\nb\nl\n", "a\nb\nc\n").unwrap_or_default();
+        assert!(both.starts_with("a\nbxyz\n<<<<<<<"), "{both:?}");
+    }
+
+    #[test]
+    fn a_side_with_a_name_that_the_file_cannot_have_keeps_the_encoding() {
+        let mut view = merge_view("l\n", "b\n", "r\n");
+        view.panes[0].label = "\u{432}e".to_string();
+        view.panes[1].format.encoding = encoding_rs::WINDOWS_1252;
+        let text = view.text_with_open_changes().unwrap().text;
+        assert!(text.starts_with("<<<<<<< ?e\n"), "{text}");
     }
 
     const BASE: &str = "a\nb\nc\nd\ne\nf\n";
