@@ -125,27 +125,11 @@ pub fn zoom_step(zoom: f32, steps: i32) -> f32 {
     (tenths as f32 / 10.0).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end())
 }
 
-/// The next theme of the theme button: system, light, dark.
+/// The theme after another: system, light, dark.
 pub fn next(preference: ThemePreference) -> ThemePreference {
     match preference {
         ThemePreference::System => ThemePreference::Light,
         ThemePreference::Light => ThemePreference::Dark,
         ThemePreference::Dark => ThemePreference::System,
-    }
-}
-
-pub fn icon(preference: ThemePreference) -> &'static str {
-    match preference {
-        ThemePreference::System => egui_phosphor::regular::CIRCLE_HALF,
-        ThemePreference::Light => egui_phosphor::regular::SUN,
-        ThemePreference::Dark => egui_phosphor::regular::MOON,
-    }
-}
-
-pub fn name(preference: ThemePreference) -> &'static str {
-    match preference {
-        ThemePreference::System => "Theme: system",
-        ThemePreference::Light => "Theme: light",
-        ThemePreference::Dark => "Theme: dark",
     }
 }

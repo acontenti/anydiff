@@ -2,7 +2,7 @@
 
 This page describes the window. The [command line](command-line.md) page lists the commands and options.
 
-The window shows two files side by side, or the tree of two folders. It uses the fonts of the system. A character that these fonts lack, as in Arabic, Chinese or Devanagari, takes a font of the system that has it, as the system itself chooses. The button at the top right switches between the system theme, light and dark.
+The window shows two files side by side, or the tree of two folders. It uses the fonts of the system. A character that these fonts lack, as in Arabic, Chinese or Devanagari, takes a font of the system that has it, as the system itself chooses. It follows the light or dark theme of the system. The settings can choose one of them.
 
 The About window shows the version, the copyright, the link to the repository and the licenses of anydiff and of the crates it uses. The logo at the left of the title bar opens it, and so do "About anydiff" in the command palette and the link at the bottom of the start screen and of the keyboard shortcuts.
 

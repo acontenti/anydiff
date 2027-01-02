@@ -3162,14 +3162,6 @@ impl Session {
                     }
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.add_space(4.0);
-                    let preference = ui.ctx().options(|o| o.theme_preference);
-                    if ui
-                        .button(theme::icon(preference))
-                        .on_hover_text(theme::name(preference))
-                        .clicked()
-                    {
-                        ui.ctx().set_theme(theme::next(preference));
-                    }
                     if ui
                         .button(icon::QUESTION)
                         .on_hover_text(Command::Shortcuts.hint("Keyboard shortcuts"))
