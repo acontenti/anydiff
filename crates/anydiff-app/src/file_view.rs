@@ -3709,6 +3709,8 @@ impl FileView {
         };
         let there = first(line).filter(|(_, found)| *found == bytes);
         let close = || {
+            // The text can have fewer lines now.
+            let line = line.min(count.saturating_sub(1));
             (0..count)
                 .find_map(|apart| first(line + apart).or_else(|| first(line.checked_sub(apart)?)))
         };

@@ -272,6 +272,7 @@ impl SearchPanel {
                 found.fetch_add(lines.len(), Ordering::Relaxed);
                 Some(lines)
             },
+            |_| None,
         ));
     }
 

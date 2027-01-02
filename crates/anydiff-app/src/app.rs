@@ -20,7 +20,7 @@ use crate::file_view::{Collapse, Display, FileView, ViewMode};
 use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
 use crate::instance::Open;
-use crate::line_counts::LineCounter;
+use crate::line_counts::{LineCounter, is_counted};
 use crate::pane::{FileInput, read_file};
 use crate::point_picker::{PickerAction, PointPicker};
 use crate::search_panel::{FoundLine, SearchAction, SearchPanel};
@@ -112,6 +112,7 @@ impl Folders {
             self.conflicts = Some(receiver);
         }
         let pairs = self.view.comparison.pairs.iter().cloned().enumerate();
+        let pairs = pairs.filter(|(_, pair)| is_counted(pair.status));
         self.counter = Some(LineCounter::start(self.sides(), pairs, options, ctx));
     }
 
@@ -210,6 +211,9 @@ pub(crate) struct LateSide {
     /// The recent list did not have the comparison of the two.
     pub new_to_list: bool,
 }
+
+/// The paths of the left and right files that were viewed in a folder comparison.
+type ViewedPaths = Vec<[Option<String>; 2]>;
 
 /// Pasted texts of the left and right side of a file comparison.
 type Texts = [Option<Arc<str>>; 2];
@@ -438,8 +442,8 @@ pub struct Session {
     /// The search in the files of the folder comparison, and whether its panel is open.
     search: SearchPanel,
     search_open: bool,
-    /// The viewed files of the folders whose sides are being swapped.
-    viewed_after_swap: Option<Vec<[Option<String>; 2]>>,
+    /// The swapped sides of the folders, and the files that were viewed in them.
+    viewed_after_swap: Option<(Vec<Locator>, ViewedPaths)>,
     /// A line of a pair that was chosen in the search, until its file is on the screen.
     found_line: Option<(usize, FoundLine)>,
 }
@@ -790,6 +794,7 @@ impl Session {
         ctx: &egui::Context,
     ) {
         let viewed = self.viewed_after_swap.take();
+        let viewed = viewed.filter(|(sides, _)| *sides == request.sides);
         let loaded = match result {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -943,7 +948,9 @@ impl Session {
         {
             folders.view.rules = describe_rules(&request.compare.rules);
             folders.view.path_rules = request.compare.rules;
-            folders.view.view_paths(&viewed.unwrap_or_default());
+            if let Some((_, viewed)) = viewed {
+                folders.view.view_paths(&viewed);
+            }
         }
         if let Some((files, shown)) = self.open_after_load.take() {
             self.open_files(&files, shown, ctx);
@@ -1084,7 +1091,7 @@ impl Session {
             {
                 let mut viewed = folders.view.viewed_paths();
                 viewed.iter_mut().for_each(|paths| paths.reverse());
-                self.viewed_after_swap = Some(viewed);
+                self.viewed_after_swap = Some((vec![right.clone(), left.clone()], viewed));
             }
             self.request(
                 Request {
@@ -1281,12 +1288,6 @@ impl Session {
                             ask: false,
                         });
                         step_file = view.step_past_end.take().filter(|_| folders.is_some());
-                        if std::mem::take(&mut view.saved)
-                            && let Some(folders) = folders
-                            && let Some(index) = folders.view.opened_pair()
-                        {
-                            folders.saved(index, self.options, &ctx);
-                        }
                         return;
                     }
                     if let Some(folders) = folders {
@@ -1308,6 +1309,7 @@ impl Session {
             Some(Tool::History) => self.toggle_history(&ctx),
             None => {}
         }
+        self.note_saved(&ctx);
         let (folder_change, folder_refresh) = self.folder_requests(&ctx);
         change = change.or(folder_change);
         refresh |= folder_refresh;
@@ -1372,6 +1374,30 @@ impl Session {
                     file: Some(_)
                 }
             )
+    }
+
+    /// Counts the lines of the files of the folders that were saved.
+    fn note_saved(&mut self, ctx: &egui::Context) {
+        let Screen::Ready {
+            folders: Some(folders),
+            file,
+        } = &mut self.screen
+        else {
+            return;
+        };
+        let shown = self.file_tab;
+        for (index, tab) in self.file_tabs.iter_mut().enumerate() {
+            let view = match shown == Some(index) {
+                true => file.as_mut(),
+                false => tab.view.as_mut(),
+            };
+            if view.is_some_and(|view| std::mem::take(&mut view.saved))
+                && let Some(path) = &tab.path
+                && let Some(pair) = folders.view.pair_with_path(path)
+            {
+                folders.saved(pair, self.options, ctx);
+            }
+        }
     }
 
     fn has_folders(&self) -> bool {
@@ -2892,6 +2918,7 @@ impl Session {
             });
         });
         let proceed = (save && views.into_iter().all(FileView::save_all)) || discard;
+        self.note_saved(ctx);
         if proceed {
             self.pending = None;
             match pending {
@@ -2906,6 +2933,7 @@ impl Session {
             }
         } else if cancel || save {
             self.pending = None;
+            self.viewed_after_swap = None;
             self.stay_open = matches!(pending, Pending::Close);
             // A file that did not save shows the reason, as a conflict with the disk.
             if save && !self.shown_is_dirty() {

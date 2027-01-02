@@ -1,5 +1,6 @@
 //! Work on the files of a folder comparison on background threads.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -33,11 +34,14 @@ impl<T> Drop for PairWork<T> {
 impl<T: Send + 'static> PairWork<T> {
     /// Calls `work` with the bytes of the left and the right file of each pair. A missing file is
     /// empty. A pair with a file that cannot be read is left out, as one that gives None.
+    /// Files that are larger than `MAX_BYTES` together are not read. `large` gets a number that is
+    /// another one when they change.
     pub fn start(
         sides: [Arc<Source>; 2],
         pairs: Vec<(usize, Pair)>,
         ctx: &egui::Context,
         work: impl Fn(Vec<u8>, Vec<u8>) -> Option<T> + Clone + Send + 'static,
+        large: fn(u64) -> Option<T>,
     ) -> PairWork<T> {
         let (sender, receiver) = channel();
         let pairs: Arc<[(usize, Pair)]> = pairs.into();
@@ -59,6 +63,13 @@ impl<T: Send + 'static> PairWork<T> {
                         size.unwrap_or(0)
                     };
                     if size(0, &pair.left).saturating_add(size(1, &pair.right)) > MAX_BYTES {
+                        let sizes = [size(0, &pair.left), size(1, &pair.right)];
+                        let stamp = stamp(&sides, pair, sizes);
+                        if let Some(result) = large(stamp)
+                            && sender.send((*index, result)).is_err()
+                        {
+                            return;
+                        }
                         continue;
                     }
                     let read = |side: usize, entry: &Option<Entry>| match entry {
@@ -106,6 +117,22 @@ impl<T: Send + 'static> PairWork<T> {
     }
 }
 
+/// A number for the sizes, the ids and the times of change of two files.
+fn stamp(sides: &[Arc<Source>; 2], pair: &Pair, sizes: [u64; 2]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    sizes.hash(&mut hasher);
+    for (side, entry) in sides.iter().zip([&pair.left, &pair.right]) {
+        let Some(entry) = entry else {
+            continue;
+        };
+        entry.id.hash(&mut hasher);
+        let path = side.disk_path().map(|root| root.join(&entry.path));
+        let time = path.and_then(|path| path.metadata().ok()?.modified().ok());
+        time.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use anydiff_core::{CompareOptions, Locator, compare::compare};
@@ -136,6 +163,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
                 None
             },
+            |_| None,
         );
         std::thread::sleep(Duration::from_millis(30));
         drop(work);

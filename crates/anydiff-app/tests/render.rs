@@ -2103,9 +2103,27 @@ fn marks_and_results_follow_the_saved_files() {
     };
     assert_eq!(viewed(&mut harness).as_deref(), Some("1 of 2 viewed"));
 
-    // The marks stay when the sides are swapped.
+    // A file that is saved from the question about its edits is counted again too.
+    press(&mut harness, Modifiers::COMMAND, Key::Home);
+    type_text(&mut harness, "y");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
     press(&mut harness, Modifiers::COMMAND, Key::W);
+    harness.get_by_label("Save").click();
+    harness.run();
     assert!(!harness.state().shows_file());
+    let start = Instant::now();
+    loop {
+        let view = harness.state_mut().folder_view().unwrap();
+        let counts = view.line_counts(0).unwrap();
+        if (counts.added, counts.removed) == (3, 1) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{counts:?}");
+        std::thread::sleep(Duration::from_millis(20));
+        harness.run();
+    }
+
+    // The marks stay when the sides are swapped.
     harness
         .get_by_label(egui_phosphor::regular::ARROWS_LEFT_RIGHT)
         .click();

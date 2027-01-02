@@ -39,15 +39,22 @@ impl LineCounter {
         options: DiffOptions,
         ctx: &egui::Context,
     ) -> LineCounter {
-        let pairs = pairs.filter(|(_, pair)| is_counted(pair.status)).collect();
-        let work = PairWork::start(sides, pairs, ctx, move |left, right| {
+        let pairs = pairs.collect();
+        let count_pair = move |left: Vec<u8>, right: Vec<u8>| {
             let mut hasher = DefaultHasher::new();
             (&left, &right).hash(&mut hasher);
             Some(Counted {
                 content: hasher.finish(),
                 lines: count(left, right, &options),
             })
-        });
+        };
+        let large = |content| {
+            Some(Counted {
+                lines: None,
+                content,
+            })
+        };
+        let work = PairWork::start(sides, pairs, ctx, count_pair, large);
         LineCounter { options, work }
     }
 

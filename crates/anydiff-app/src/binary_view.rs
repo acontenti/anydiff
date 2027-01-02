@@ -79,25 +79,32 @@ impl Zoom {
         Rect::from_min_size(pos2(x, y), size)
     }
 
-    /// Sets the points for each pixel. The point of the image at `at` stays there.
-    fn scale_at(&mut self, scale: f32, at: Pos2, view: Rect, image: Vec2) {
+    /// Sets the points for each pixel. The point of the image at `at` stays there. `largest` is
+    /// the size of the larger image, which limits the part on the screen.
+    fn scale_at(&mut self, scale: f32, at: Pos2, view: Rect, image: Vec2, largest: Vec2) {
         let before = self.place(view, image);
         let scale = scale.clamp(MIN_PIXEL, MAX_PIXEL);
         self.scale = Some(scale);
         let point = (at - before.min) / before.size();
         let size = image * scale;
-        self.center = (view.center() - (at - point * size)) / size;
-        self.keep_inside(view, image);
+        let center = (view.center() - (at - point * size)) / size;
+        // An image that fits stays in the middle, and does not move the other one.
+        for axis in 0..2 {
+            if size[axis] > view.size()[axis] {
+                self.center[axis] = center[axis];
+            }
+        }
+        self.keep_inside(view, largest);
     }
 
-    fn move_by(&mut self, delta: Vec2, view: Rect, image: Vec2) {
-        self.center -= delta / (image * self.scale(view.size(), image));
-        self.keep_inside(view, image);
+    fn move_by(&mut self, delta: Vec2, view: Rect, largest: Vec2) {
+        self.center -= delta / (largest * self.scale(view.size(), largest));
+        self.keep_inside(view, largest);
     }
 
     /// Takes the middle of the view as it is drawn, so that it does not go on past the edges.
-    fn keep_inside(&mut self, view: Rect, image: Vec2) {
-        let drawn = self.place(view, image);
+    fn keep_inside(&mut self, view: Rect, largest: Vec2) {
+        let drawn = self.place(view, largest);
         self.center = (view.center() - drawn.min) / drawn.size();
     }
 }
@@ -279,13 +286,28 @@ impl BinaryView {
             self.zoom = Zoom::default();
         }
         if let Some(to) = to {
-            self.zoom.scale_at(to / ppp, view.center(), view, image);
+            let largest = self.largest();
+            self.zoom
+                .scale_at(to / ppp, view.center(), view, image, largest);
         }
+    }
+
+    /// The larger width and the larger height of the two images.
+    fn largest(&self) -> Vec2 {
+        let pictures = self
+            .decoded
+            .iter()
+            .flat_map(|d| d.pictures.iter().flatten());
+        pictures.fold(vec2(1.0, 1.0), |largest, picture| {
+            let [w, h] = picture.image.resolution();
+            largest.max(vec2(w as f32, h as f32))
+        })
     }
 
     /// Zooms with the wheel and moves the images with a drag in a view of an image.
     fn handle_view(&mut self, ui: &Ui, response: &egui::Response, image: Vec2) {
         let view = response.rect;
+        let largest = self.largest();
         if response.double_clicked() {
             self.zoom = Zoom::default();
         }
@@ -294,11 +316,11 @@ impl BinaryView {
             let by = (scroll / 200.0).exp() * pinch;
             if by != 1.0 {
                 let scale = self.zoom.scale(view.size(), image) * by;
-                self.zoom.scale_at(scale, at, view, image);
+                self.zoom.scale_at(scale, at, view, image, largest);
             }
         }
         if response.dragged() && !self.moves_line {
-            self.zoom.move_by(response.drag_delta(), view, image);
+            self.zoom.move_by(response.drag_delta(), view, largest);
         }
     }
 
@@ -825,11 +847,15 @@ mod tests {
         let point =
             |zoom: &Zoom| (at - zoom.place(view, image).min) / zoom.place(view, image).size();
         let before = point(&zoom);
-        zoom.scale_at(2.0, at, view, image);
+        zoom.scale_at(2.0, at, view, image, image);
         assert!((point(&zoom) - before).length() < 1e-3);
         // Another image has the same size of its pixels.
         let small = vec2(50.0, 40.0);
         assert_eq!(zoom.place(view, small).size(), small * 2.0);
+        // A zoom at the smaller one, which fits, does not move the larger one.
+        let center = zoom.center;
+        zoom.scale_at(2.0, view.center(), view, small, image);
+        assert!((zoom.center - center).length() < 1e-4);
         // A drag stops at the edge of the image.
         zoom.move_by(vec2(9999.0, 9999.0), view, image);
         assert_eq!(zoom.place(view, image).min, view.min);
