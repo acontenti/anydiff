@@ -161,3 +161,21 @@ fn a_merge_that_is_not_committed_has_the_lines_of_both_sides() {
         assert_eq!(found[0], "base");
     }
 }
+
+#[test]
+fn a_merge_has_the_lines_of_a_file_that_one_side_renamed() {
+    let repo = TestRepo::new();
+    let base = numbered("base", 0..20);
+    repo.write("old.txt", &base).commit("base");
+    repo.branch("side").checkout("side");
+    let side = base.replace("base line 3\n", "side line 3\n");
+    repo.write("old.txt", &side).commit("side");
+    repo.checkout("main");
+    repo.rename("old.txt", "new.txt");
+    repo.commit("main");
+    repo.git(&["merge", "--no-commit", "side"]);
+    let source = Source::open(&Locator::disk(repo.path().join("new.txt"))).unwrap();
+    let found = summaries(&source, &side);
+    assert_eq!(found[3], "side");
+    assert_eq!(found.iter().filter(|line| *line == "base").count(), 19);
+}

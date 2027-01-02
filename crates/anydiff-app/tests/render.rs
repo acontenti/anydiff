@@ -2169,6 +2169,14 @@ fn files_with_conflicts_open_as_merges() {
     // The working tree has other line breaks than the repository.
     let marked = repo.read("both.txt").replace('\n', "\r\n");
     repo.write("both.txt", &marked);
+    // As if Git had written them
+    let before = std::time::SystemTime::now() - Duration::from_secs(60);
+    let file = std::fs::File::options()
+        .write(true)
+        .open(repo.path().join("both.txt"))
+        .unwrap();
+    file.set_modified(before).unwrap();
+    drop(file);
     let mut harness = start_harness(App::start(), [1100.0, 420.0]);
     let ctx = harness.ctx.clone();
     let open = anydiff_app::Open {
@@ -2273,13 +2281,21 @@ fn conflicts_keep_the_encoding_and_ask_about_edits() {
         units.encode_utf16().flat_map(u16::to_le_bytes).collect()
     };
     let write = |name: &str, bytes: &[u8]| std::fs::write(repo.path().join(name), bytes).unwrap();
-    repo.write("base.txt", "1\n").commit("base");
+    repo.write("base.txt", "1\n")
+        .write(".gitattributes", "*.json -merge\n")
+        .write("a.json", "base\n");
+    write("both.txt", "\u{feff}base\n".as_bytes());
+    repo.commit("base");
     repo.branch("side").checkout("side");
+    repo.write("a.json", "side\n");
+    write("both.txt", "\u{feff}side\n".as_bytes());
     write("wide.txt", &utf16("side\n"));
     write("bom.txt", "\u{feff}side\n".as_bytes());
     write("data.bin", b"side\0");
     repo.commit("side");
     repo.checkout("main");
+    repo.write("a.json", "main\n");
+    write("both.txt", "\u{feff}main\n".as_bytes());
     write("wide.txt", &utf16("main\n"));
     write("bom.txt", "\u{feff}main\n".as_bytes());
     write("data.bin", b"main\0");
@@ -2287,7 +2303,8 @@ fn conflicts_keep_the_encoding_and_ask_about_edits() {
     repo.git_fails(&["merge", "side"]);
 
     let mut harness = open_conflicts(&repo);
-    // Git leaves ours without markers in a binary file, so it is not offered as resolved.
+    // Git leaves ours without markers in a binary file and in one that it is told not to merge, so
+    // they are not offered as resolved.
     assert_eq!(harness.query_all_by_label("Binary file").count(), 2);
     let copy = format!("{}  Copy git add command", egui_phosphor::regular::COPY);
     assert!(harness.query_by_label(&copy).is_none());
@@ -2301,6 +2318,9 @@ fn conflicts_keep_the_encoding_and_ask_about_edits() {
     assert!(take_ours(&mut harness));
     let read = |name: &str| std::fs::read(repo.path().join(name)).unwrap();
     assert_eq!(read("wide.txt"), utf16("main\n"));
+    open_conflict(&mut harness, "both.txt");
+    assert!(take_ours(&mut harness));
+    assert_eq!(read("both.txt"), "\u{feff}main\n".as_bytes());
     open_conflict(&mut harness, "data.bin");
     assert!(harness.state_mut().file_view().unwrap().binary().is_some());
 
@@ -2353,6 +2373,17 @@ fn the_next_conflict_of_a_rebase_opens_again() {
     repo.git_fails(&["-c", "core.editor=true", "rebase", "--continue"]);
     open_conflict(&mut harness, "a.txt");
     assert_eq!(sides(&mut harness), ["resolved\n", "topic two\n"]);
+
+    // The same conflict after the merge was saved and the file has its markers again
+    let marked = repo.read("a.txt");
+    let view = harness.state_mut().file_view().unwrap();
+    view.take(0, Side::Left, false);
+    view.reject(0, Side::Right);
+    assert!(view.save_all());
+    harness.run();
+    repo.write("a.txt", &marked);
+    open_conflict(&mut harness, "a.txt");
+    assert_eq!(harness.state_mut().file_view().unwrap().unresolved(), 1);
 }
 
 #[test]

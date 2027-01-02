@@ -1,6 +1,5 @@
 use std::collections::{BinaryHeap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use gix::ObjectId;
 use gix::bstr::ByteSlice;
@@ -68,15 +67,12 @@ impl Conflict {
 }
 
 impl Repository {
-    /// False if a file on disk is as the command that left the conflicts wrote it. Git writes the
-    /// message of the commit after the files. True if that cannot be known.
-    pub fn is_edited_since_conflict(&self, path: &Path) -> bool {
+    /// True if a file on disk was written after the command that left the conflicts ended. Git
+    /// writes the message of the commit after the files. None if there is no message to tell it.
+    pub fn is_edited_since_conflict(&self, path: &Path) -> Option<bool> {
         let message = self.repo.to_thread_local().git_dir().join("MERGE_MSG");
         let time = |path: &Path| path.metadata().and_then(|file| file.modified()).ok();
-        match (time(path), time(&message)) {
-            (Some(file), Some(message)) => file > message + Duration::from_secs(1),
-            _ => true,
-        }
+        Some(time(path)? > time(&message)?)
     }
 
     /// The files with a conflict, sorted by path.

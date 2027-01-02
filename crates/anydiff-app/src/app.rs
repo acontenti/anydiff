@@ -1291,6 +1291,7 @@ impl Session {
                             sides: sides.to_vec(),
                             output: None,
                             ask: false,
+                            marked: false,
                             stages: [None; 3],
                         });
                         step_file = view.step_past_end.take().filter(|_| folders.is_some());
@@ -2162,12 +2163,14 @@ impl Session {
         tab
     }
 
-    /// True if the tab is the merge of a conflict, with the same versions of the file.
+    /// True if the tab is the merge of a conflict, with the same versions of the file. A merge that
+    /// was saved is over if the file has conflict markers again.
     pub(crate) fn merges(&self, new: &NewTab) -> bool {
         let loading = self.loading.as_ref().map(|load| &load.request);
         let request = loading.or(self.shown_request.as_ref());
         new.output.is_some()
             && self.stages == new.stages
+            && (!new.marked || loading.is_some() || self.has_unsaved_edits())
             && request.is_some_and(|request| request.output == new.output)
     }
 
@@ -3701,21 +3704,23 @@ fn line_break_of(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Gives the result of a merge the encoding of the first version that shows one: a text of ASCII
-/// without a BOM is the same in most encodings.
+/// Gives the result of a merge the encoding and the BOM of the file on disk, ours or theirs.
 fn set_encoding(
     result: &mut Option<anydiff_core::Content>,
-    versions: [Option<&anydiff_core::Content>; 3],
+    [disk, ours, theirs]: [Option<&anydiff_core::Content>; 3],
 ) {
     use anydiff_core::Content::Text;
-    let shown = versions
-        .into_iter()
-        .flatten()
-        .find_map(|content| match content {
-            Text { text, format, .. } if format.bom || !text.is_ascii() => Some(*format),
-            _ => None,
-        });
-    if let (Some(shown), Some(Text { format, .. })) = (shown, result) {
+    let format = |content: Option<&anydiff_core::Content>| match content {
+        Some(Text { text, format, .. }) => Some((text.is_ascii(), *format)),
+        _ => None,
+    };
+    // Git can write a conflict marker before the BOM of a file in UTF-8, which then does not show.
+    // The sides tell it.
+    let other = format(disk).filter(|(_, f)| f.bom || f.encoding != encoding_rs::UTF_8);
+    // A text of ASCII without a BOM is the same in most encodings.
+    let shown = [ours, theirs, disk].into_iter().filter_map(format);
+    let shown = other.or_else(|| { shown }.find(|(ascii, f)| f.bom || !ascii));
+    if let (Some((_, shown)), Some(Text { format, .. })) = (shown, result) {
         (format.encoding, format.bom) = (shown.encoding, shown.bom);
     }
 }

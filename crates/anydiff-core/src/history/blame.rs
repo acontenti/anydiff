@@ -149,13 +149,12 @@ pub fn blame(source: &Source, text: &str, go_on: &dyn Fn() -> bool) -> Result<Bl
         here: 0,
         len: total,
     }];
-    for (index, (commit, mut path)) in starts.into_iter().enumerate() {
+    for (commit, mut path) in starts {
         let tree = walker.commit_data(commit)?.tree;
         let mut found = walker.lookup(tree, &path)?;
         if found.is_none()
-            && index == 0
             && source.commit_id().is_none()
-            && let Some(old) = path_in_head(&blame.root, &path, source.disk_path().is_some())?
+            && let Some(old) = path_before(&blame.root, commit, &path, source.disk_path().is_some())
         {
             found = walker.lookup(tree, &old)?;
             path = old;
@@ -263,31 +262,33 @@ fn uncommitted_starts(repo: &gix::Repository, locator: &Locator) -> Vec<ObjectId
                 None,
             ],
             _ => [
-                commit("CHERRY_PICK_HEAD^").or_else(|| commit("REBASE_HEAD^")),
+                commit("CHERRY_PICK_HEAD^")
+                    .or_else(|| commit("REBASE_HEAD^"))
+                    .or_else(|| commit("REVERT_HEAD")),
                 None,
             ],
         },
-        Some(Rev::Stage(3)) => [merged.or_else(picked), None],
+        Some(Rev::Stage(3)) => [
+            merged.or_else(picked).or_else(|| commit("REVERT_HEAD^")),
+            None,
+        ],
         Some(Rev::Stage(_)) => [head, None],
         _ => [head, merged],
     };
     starts.into_iter().flatten().collect()
 }
 
-/// The path at `HEAD` of a file that was renamed since, in the index or on disk.
-fn path_in_head(root: &Path, path: &str, on_disk: bool) -> Result<Option<String>> {
-    let head = Source::open(&Locator::at_rev(root, "HEAD"))?;
-    let sides = [
-        Some(Locator::at_rev(root, "index")),
-        on_disk.then(|| Locator::disk(root)),
-    ];
-    for side in sides.into_iter().flatten() {
-        let comparison = compare(&head, &Source::open(&side)?, &CompareOptions::default())?;
-        if let Some(old) = old_file(&comparison.pairs, path) {
-            return Ok(Some(old));
-        }
-    }
-    Ok(None)
+/// The path in a commit of a file that was renamed since, in the index or on disk. None also if
+/// the renames cannot be found, as with a file that another program locks.
+fn path_before(root: &Path, commit: ObjectId, path: &str, on_disk: bool) -> Option<String> {
+    let before = Source::open(&Locator::at_rev(root, &commit.to_string())).ok()?;
+    let index = Locator::at_rev(root, "index");
+    let sides = [Some(index), on_disk.then(|| Locator::disk(root))];
+    sides.into_iter().flatten().find_map(|side| {
+        let now = Source::open(&side).ok()?;
+        let comparison = compare(&before, &now, &CompareOptions::default()).ok()?;
+        old_file(&comparison.pairs, path)
+    })
 }
 
 impl Walker<'_> {

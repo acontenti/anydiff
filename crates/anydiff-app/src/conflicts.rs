@@ -1,5 +1,6 @@
 //! The list of the files with conflicts of a repository, in the place of the start screen.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anydiff_core::content::decode;
@@ -23,6 +24,8 @@ pub(crate) struct NewTab {
     pub ask: bool,
     /// The blobs of the base, ours and theirs of a conflict.
     pub stages: [Option<ObjectId>; 3],
+    /// The file on disk has conflict markers.
+    pub marked: bool,
 }
 
 /// What the file on disk says about its conflict.
@@ -36,45 +39,63 @@ enum Marks {
     Unknown,
 }
 
+/// What the two sides of a conflict are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Sides {
+    /// A side is not a text that can be merged.
+    binary: bool,
+    /// Git takes a side for binary, and writes no conflict markers.
+    binary_for_git: bool,
+}
+
+impl Sides {
+    fn read(path: &Path) -> Sides {
+        let versions = [2, 3].map(|stage| {
+            let locator = Locator::at_rev(path, &format!(":{stage}"));
+            let bytes = Source::open(&locator).and_then(|source| source.read());
+            bytes.unwrap_or_default()
+        });
+        Sides {
+            binary_for_git: versions
+                .iter()
+                .any(|bytes| bytes[..bytes.len().min(GIT_PROBE)].contains(&0)),
+            binary: versions
+                .into_iter()
+                .any(|bytes| matches!(decode(bytes), Content::Binary(_))),
+        }
+    }
+}
+
 struct Row {
     conflict: Conflict,
     marks: Marks,
-    /// A side is not a text that can be merged.
-    binary: bool,
-    /// The user or another program changed the file after the merge.
-    edited: bool,
+    sides: Sides,
+    /// The user or another program wrote the file after the merge. None if that is not known.
+    edited: Option<bool>,
 }
 
 impl Row {
-    fn new(root: &Path, repo: &Repository, conflict: Conflict) -> Row {
+    fn new(root: &Path, repo: &Repository, sides: Sides, conflict: Conflict) -> Row {
         let path = disk_path(root, &conflict);
-        let versions = [2, 3].map(|stage| {
-            let locator = Locator::at_rev(&path, &format!(":{stage}"));
-            Source::open(&locator).and_then(|source| source.read()).ok()
-        });
-        let for_git = versions
-            .iter()
-            .flatten()
-            .any(|bytes| bytes[..bytes.len().min(GIT_PROBE)].contains(&0));
-        let binary = versions
-            .into_iter()
-            .flatten()
-            .any(|bytes| matches!(decode(bytes), Content::Binary(_)));
         Row {
-            marks: match for_git {
+            marks: match sides.binary_for_git {
                 true => Marks::Binary,
                 false => marks(&path),
             },
-            binary,
+            sides,
             edited: repo.is_edited_since_conflict(&path),
             conflict,
         }
     }
 
-    /// The file can be marked as resolved: it is a text without conflict markers.
+    /// The file can be marked as resolved: it is a text without conflict markers that somebody
+    /// wrote after the merge. Git leaves no markers in a file whose attributes say not to merge it.
     fn can_be_added(&self) -> bool {
         let conflict = &self.conflict;
-        self.marks == Marks::Absent && conflict.has_both_sides() && conflict.is_file
+        self.marks == Marks::Absent
+            && self.edited == Some(true)
+            && conflict.has_both_sides()
+            && conflict.is_file
     }
 }
 
@@ -109,9 +130,20 @@ impl ConflictList {
             Repository::discover(&self.path).and_then(|(repo, _)| Ok((repo.conflicts()?, repo)));
         match found {
             Ok((conflicts, repo)) => {
-                let row = |conflict| Row::new(repo.root(), &repo, conflict);
+                let root = repo.root();
+                // The sides are read once for each conflict.
+                let mut known: HashMap<_, _> = self
+                    .rows
+                    .drain(..)
+                    .map(|row| (row.conflict.stages, row.sides))
+                    .collect();
+                let row = |conflict: Conflict| {
+                    let sides = known.entry(conflict.stages);
+                    let sides = sides.or_insert_with(|| Sides::read(&disk_path(root, &conflict)));
+                    Row::new(root, &repo, *sides, conflict)
+                };
                 self.rows = conflicts.into_iter().map(row).collect();
-                self.root = repo.root().to_path_buf();
+                self.root = root.to_path_buf();
                 self.error = None;
             }
             Err(error) => self.error = Some(error.to_string()),
@@ -135,10 +167,12 @@ impl ConflictList {
         let stage = |stage: usize| Locator::at_rev(&path, &format!(":{stage}"));
         let stages = row.conflict.stages;
         let [base, ours, theirs] = stages.map(|stage| stage.is_some());
-        if ours && theirs && !row.binary {
+        let marked = row.marks == Marks::Present;
+        if ours && theirs && !row.sides.binary {
             return NewTab {
                 sides: vec![stage(2), stage(1), stage(3)],
-                ask: row.edited,
+                ask: row.edited != Some(false) && path.exists(),
+                marked,
                 output: Some(path),
                 stages,
             };
@@ -157,6 +191,7 @@ impl ConflictList {
             sides,
             output: None,
             ask: false,
+            marked,
             stages,
         }
     }
@@ -266,16 +301,17 @@ fn disk_path(root: &Path, conflict: &Conflict) -> PathBuf {
     root.join(Path::new(&conflict.path).components().collect::<PathBuf>())
 }
 
-/// A word of a command line, in quotes if it has characters that a shell would change. `sh` and
-/// PowerShell change nothing inside single quotes.
+/// A word of a command line, in quotes if it has characters that a shell would change. All shells
+/// know double quotes. `sh` and PowerShell change some characters inside them, and none inside
+/// single quotes, which cmd does not know.
 fn quoted(text: &str) -> String {
     let plain = |c: char| c.is_alphanumeric() || "/._-+:".contains(c);
     if text.chars().all(plain) {
         return text.to_string();
     }
-    match text.contains('\'') {
-        true => format!("\"{}\"", text.replace('"', "\\\"")),
-        false => format!("'{text}'"),
+    match text.contains(['$', '`', '"', '!']) && !text.contains('\'') {
+        true => format!("'{text}'"),
+        false => format!("\"{}\"", text.replace('"', "\\\"")),
     }
 }
 
@@ -308,7 +344,7 @@ mod tests {
     fn words_of_a_command() {
         assert_eq!(quoted("src/a-b.txt"), "src/a-b.txt");
         assert_eq!(quoted("C:/work/repo"), "C:/work/repo");
-        assert_eq!(quoted("a file.txt"), "'a file.txt'");
+        assert_eq!(quoted("a file.txt"), "\"a file.txt\"");
         assert_eq!(quoted("users.$id.tsx"), "'users.$id.tsx'");
         assert_eq!(quoted("it's.txt"), "\"it's.txt\"");
     }
