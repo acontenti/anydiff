@@ -14,6 +14,8 @@ pub struct Tools {
     pub history: Option<bool>,
     /// How far the conflict of the file is, if it has one.
     pub resolve: Option<Resolve>,
+    /// A side deleted the file, and the conflict waits.
+    pub deletion: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +32,7 @@ pub enum Tool {
     Files,
     History,
     Resolve,
+    AcceptDeletion,
 }
 
 impl Tools {
@@ -62,6 +65,16 @@ impl Tools {
             .on_hover_text("git add")
             .clicked()
             .then_some(Tool::Resolve)
+    }
+
+    /// Draws the button that deletes a file with a conflict, if a side deleted it.
+    pub fn deletion_button(&self, ui: &mut Ui) -> Option<Tool> {
+        if !self.deletion {
+            return None;
+        }
+        ui.button(format!("{}  Accept deletion", icon::TRASH))
+            .clicked()
+            .then_some(Tool::AcceptDeletion)
     }
 
     /// Draws the button that swaps the sides, if they can be swapped.

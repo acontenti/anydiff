@@ -406,6 +406,7 @@ impl BinaryView {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 tool = tool.or(tools.history_button(ui));
                 tool = tool.or(tools.resolve_button(ui));
+                tool = tool.or(tools.deletion_button(ui));
             });
         });
         ui.separator();

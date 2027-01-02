@@ -2485,6 +2485,34 @@ fn a_merge_of_the_last_step_of_a_rebase_does_not_resolve_the_next_one() {
 }
 
 #[test]
+fn the_deletion_of_a_side_is_accepted() {
+    let repo = repo_with_conflicts();
+    let mut harness = open_conflicts(&repo);
+    let button = format!("{}  Accept deletion", egui_phosphor::regular::TRASH);
+    assert!(harness.query_by_label(&button).is_none());
+    harness.get_by_label_contains("gone.txt, ").click();
+    harness.run();
+    save(&mut harness, "conflicts_deletion");
+    click_label(&mut harness, &button);
+    let question = "Deleted by them. The file in the working tree will be moved to Trash.";
+    harness.get_by_label(question);
+    click_label(&mut harness, "Cancel");
+    assert_eq!(repo.git(&["status", "--short", "gone.txt"]), "UD gone.txt");
+
+    open_conflict(&mut harness, "both.txt");
+    assert!(harness.query_by_label(&button).is_none());
+    open_conflict(&mut harness, "gone.txt");
+    click_label(&mut harness, &button);
+    save(&mut harness, "conflict_deletion");
+    // The test does not use the Trash of the system.
+    std::fs::remove_file(repo.path().join("gone.txt")).unwrap();
+    click_label(&mut harness, "Move to Trash");
+    wait_until_resolved(&mut harness, "1 of 3 resolved");
+    assert_eq!(repo.git(&["status", "--short", "gone.txt"]), "D  gone.txt");
+    assert!(harness.query_by_label(&button).is_none());
+}
+
+#[test]
 fn a_file_that_changes_after_it_was_resolved_is_added_again() {
     let repo = repo_with_conflicts();
     let mut harness = open_conflicts(&repo);

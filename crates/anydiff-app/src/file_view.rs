@@ -3155,6 +3155,7 @@ impl FileView {
                     ui.separator();
                 }
                 self.tool_request = self.tool_request.or(self.tools.resolve_button(ui));
+                self.tool_request = self.tool_request.or(self.tools.deletion_button(ui));
                 if self.panes.iter().any(Pane::writable) {
                     let dirty = self.is_dirty();
                     if ui

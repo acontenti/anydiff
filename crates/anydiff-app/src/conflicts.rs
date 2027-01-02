@@ -233,6 +233,13 @@ impl Row {
         }
     }
 
+    /// True if the conflict waits and one side deleted the file that the other changed.
+    fn has_deletion(&self) -> bool {
+        let [base, ours, theirs] = self.conflict.stages.map(|stage| stage.is_some());
+        let deleted = base && ours != theirs && self.conflict.is_file;
+        deleted && self.state() != State::Resolved
+    }
+
     /// The row after the conflict left the index.
     fn into_resolved(self, root: &Path, repo: &Repository) -> Row {
         let path = disk_path(root, &self.conflict);
@@ -290,6 +297,8 @@ pub struct ConflictList {
     /// The file that the user wants to open, and the one to mark as resolved. The app takes them.
     pub(crate) open_request: Option<String>,
     pub(crate) resolve_request: Option<String>,
+    /// The file to delete, as a side did.
+    pub(crate) deletion_request: Option<String>,
 }
 
 impl ConflictList {
@@ -310,6 +319,7 @@ impl ConflictList {
             adding: None,
             open_request: None,
             resolve_request: None,
+            deletion_request: None,
         };
         list.reload();
         list
@@ -423,6 +433,17 @@ impl ConflictList {
         Some(&row.conflict)
     }
 
+    /// True if the user can accept that a side deleted the file.
+    pub(crate) fn has_deletion(&self, path: &str) -> bool {
+        self.row(path).is_some_and(Row::has_deletion)
+    }
+
+    /// The file with a conflict on disk. None if it is not there.
+    pub(crate) fn on_disk(&self, conflict: &Conflict) -> Option<PathBuf> {
+        let path = disk_path(&self.root, conflict);
+        path.symlink_metadata().is_ok().then_some(path)
+    }
+
     /// True if the index has conflicts.
     pub(crate) fn has_unresolved(&self) -> bool {
         self.rows.iter().any(|row| !row.resolved)
@@ -482,17 +503,11 @@ impl ConflictList {
         if row.state() != State::Unresolved {
             return None;
         }
-        if disk_path(&self.root, &row.conflict)
-            .symlink_metadata()
-            .is_err()
-        {
+        if self.on_disk(&row.conflict).is_none() {
             return Some("File not in the working tree. Its deletion will be staged.".to_string());
         }
         let reason = match row.marks {
-            _ if !row.conflict.has_both_sides() => {
-                let state = row.conflict.state();
-                format!("{}{}", state[..1].to_uppercase(), &state[1..])
-            }
+            _ if !row.conflict.has_both_sides() => state_text(&row.conflict),
             _ if !row.conflict.is_file => "Not a regular file".to_string(),
             Marks::Present => "Conflict markers in the file".to_string(),
             Marks::Unresolved => "Unresolved changes".to_string(),
@@ -582,6 +597,7 @@ impl ConflictList {
                 let path = row.map(|row| row.conflict.path.clone());
                 let unresolved = row.is_some_and(|row| row.state() != State::Resolved);
                 let is_file = row.is_some_and(|row| row.conflict.is_file);
+                let has_deletion = row.is_some_and(Row::has_deletion);
                 let resolve = egui::Button::new(format!("{}  Mark as resolved", icon::CHECK));
                 if ui
                     .add_enabled(unresolved && !self.is_adding(), resolve)
@@ -592,7 +608,11 @@ impl ConflictList {
                 }
                 let open = egui::Button::new(format!("{}  Open", icon::GIT_MERGE));
                 if ui.add_enabled(is_file, open).clicked() {
-                    self.open_request = path;
+                    self.open_request.clone_from(&path);
+                }
+                let delete = egui::Button::new(format!("{}  Accept deletion", icon::TRASH));
+                if has_deletion && ui.add_enabled(!self.is_adding(), delete).clicked() {
+                    self.deletion_request = path;
                 }
                 ui.add_space(8.0);
                 let root = self.root.display().to_string();
@@ -647,7 +667,7 @@ impl ConflictList {
         }
         let selected = self.selected_row();
         let can_add = !self.is_adding();
-        let (mut select, mut open, mut resolve) = (None, None, None);
+        let (mut select, mut open, mut resolve, mut delete) = (None, None, None, None);
         let output = scroll.show_rows(ui, row_height, self.rows.len(), |ui, range| {
             for index in range {
                 let (rect, response) =
@@ -691,6 +711,13 @@ impl ConflictList {
                     {
                         resolve = Some(index);
                     }
+                    if row.has_deletion()
+                        && ui
+                            .add_enabled(can_add, button("Accept deletion", icon::TRASH))
+                            .clicked()
+                    {
+                        delete = Some(index);
+                    }
                     ui.separator();
                     if ui.add(button("Copy relative path", icon::COPY)).clicked() {
                         ui.ctx().copy_text(conflict.path.clone());
@@ -716,13 +743,15 @@ impl ConflictList {
         let view = (output.state.clamped_offset().y, output.inner_rect.height());
         self.views[usize::from(compact)] = view;
         let path = |index: usize| self.rows[index].conflict.path.clone();
-        let (select, open, resolve) = (select.map(path), open.map(path), resolve.map(path));
+        let (select, open) = (select.map(path), open.map(path));
+        let (resolve, delete) = (resolve.map(path), delete.map(path));
         // The panel shows the file on the screen as the selected one.
         if let Some(path) = select.filter(|_| !compact) {
             self.selected = Some(path);
         }
         self.open_request = self.open_request.take().or(open);
         self.resolve_request = self.resolve_request.take().or(resolve);
+        self.deletion_request = self.deletion_request.take().or(delete);
     }
 
     fn keys(&mut self, ui: &Ui) {
@@ -836,6 +865,12 @@ fn paint_compact_row(ui: &Ui, rect: Rect, row: &Row, selected: bool) {
         egui::TextStyle::Body.resolve(ui.style()),
         now.color(ui.visuals()),
     );
+}
+
+/// The state of a conflict as the start of a sentence.
+pub(crate) fn state_text(conflict: &Conflict) -> String {
+    let state = conflict.state();
+    format!("{}{}", state[..1].to_uppercase(), &state[1..])
 }
 
 /// The path of a file on disk, with the separators of the system.

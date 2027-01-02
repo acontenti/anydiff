@@ -99,8 +99,8 @@ The menu bar has the commands of the window with their keys. These are different
 - `Merged` is a file without conflict markers and with every change resolved, that was written after the merge. The index does not have it yet. `Resolved` is a file that was added to the index during this merge or rebase, and that did not change since. Every other file is `Unresolved`, also a binary file and a file that one side deleted.
 - Double-click a file, or press Enter, to open it in a file tab of the group. The list stays at the left of the file, as with folders: a click there opens another file, and Alt+Down and Alt+Up go to the next and the previous one.
 - A file opens as a merge of ours, the base and theirs. The result is saved to the file on disk, with its line breaks. If that file was changed after the merge, the first save asks before it replaces the file. The two sides of a binary file open as a comparison.
-- A file that one side deleted opens as the comparison of the base with the other side. To accept the deletion, delete the file on disk and mark it as resolved.
-- `Mark as resolved` runs `git add` for the file. An open merge with edits is saved first. If the conflict does not look resolved, a question comes first. It is the only command of anydiff that changes the index of a repository.
+- A file that one side deleted opens as the comparison of the base with the other side. `Accept deletion` moves the file on disk to the Trash and adds its deletion to the index. `Mark as resolved` keeps the file.
+- `Mark as resolved` runs `git add` for the file. An open merge with edits is saved first. If the conflict does not look resolved, a question comes first. These two buttons are the only ones in anydiff that change the index of a repository.
 - The list is read again when its tab or the window comes back to the front, and with F5.
 
 ## Editing

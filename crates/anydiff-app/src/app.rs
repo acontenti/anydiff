@@ -395,6 +395,14 @@ struct ChangeSide {
     picker: Option<Box<PointPicker>>,
 }
 
+/// A question before a conflict is marked as resolved.
+struct ResolveQuestion {
+    conflict: Conflict,
+    text: String,
+    /// The file is deleted, as a side of the conflict did.
+    deletion: bool,
+}
+
 pub struct Session {
     /// The side that arrived last for an older left side.
     late_side: Option<LateSide>,
@@ -424,8 +432,7 @@ pub struct Session {
     pub(crate) new_comparison: Option<[Locator; 2]>,
     /// The files with conflicts of a repository, if the tab lists them.
     conflicts: Option<Box<ConflictList>>,
-    /// The conflict to mark as resolved after the answer to a question, and the question.
-    resolve_question: Option<(Conflict, String)>,
+    resolve_question: Option<ResolveQuestion>,
     /// The conflict to mark as resolved once the questions about saving its file are answered, and
     /// whether the user confirmed it.
     resolve_after_save: Option<(Conflict, bool)>,
@@ -1125,6 +1132,7 @@ impl Session {
         }
         list.reload_if_old(ctx);
         let (open, resolve) = (list.open_request.take(), list.resolve_request.take());
+        let delete = list.deletion_request.take();
         if let Some(path) = open {
             self.open_conflict(&path, ctx);
         }
@@ -1135,19 +1143,61 @@ impl Session {
                 self.mark_resolved(&conflict, false, ctx);
             }
         }
+        if let Some(path) = delete {
+            let list = self.conflicts.as_ref();
+            let conflict = list.and_then(|list| list.unresolved(&path)).cloned();
+            if let Some(conflict) = conflict {
+                self.accept_deletion(&conflict, false, ctx);
+            }
+        }
+    }
+
+    /// The list of conflicts, read again, if it still has this conflict and runs no `git add`.
+    fn current_conflict(&mut self, conflict: &Conflict) -> Option<&mut ConflictList> {
+        self.message = None;
+        let list = self.conflicts.as_mut().filter(|list| !list.is_adding())?;
+        // Another program can have ended the merge, or started the next one of a rebase.
+        list.reload();
+        if list.unresolved(&conflict.path) != Some(conflict) {
+            self.message = Some(format!("{}: the conflict has changed", conflict.path));
+            return None;
+        }
+        Some(list)
+    }
+
+    /// Moves the file of a conflict to the Trash and its deletion to the index, for a file that a
+    /// side deleted. Asks first if the file is on disk, unless `confirmed`.
+    fn accept_deletion(&mut self, conflict: &Conflict, confirmed: bool, ctx: &egui::Context) {
+        let Some(list) = self.current_conflict(conflict) else {
+            return;
+        };
+        if !list.has_deletion(&conflict.path) {
+            return;
+        }
+        if let Some(file) = list.on_disk(conflict) {
+            if !confirmed {
+                let state = crate::conflicts::state_text(conflict);
+                self.resolve_question = Some(ResolveQuestion {
+                    conflict: conflict.clone(),
+                    text: format!("{state}. The file in the working tree will be moved to Trash."),
+                    deletion: true,
+                });
+                return;
+            }
+            if let Err(error) = to_trash(&file) {
+                self.message = Some(error);
+                return;
+            }
+        }
+        if let Some(list) = &mut self.conflicts {
+            list.add(&conflict.path, ctx);
+        }
     }
 
     /// Saves the merge of a conflict if it is open with edits, and adds the file to the index. Asks
     /// first if the conflict does not look resolved, unless `confirmed`.
     fn mark_resolved(&mut self, conflict: &Conflict, confirmed: bool, ctx: &egui::Context) {
-        self.message = None;
-        let Some(list) = self.conflicts.as_mut().filter(|list| !list.is_adding()) else {
-            return;
-        };
-        // Another program can have ended the merge, or started the next one of a rebase.
-        list.reload();
-        if list.unresolved(&conflict.path) != Some(conflict) {
-            self.message = Some(format!("{}: the conflict has changed", conflict.path));
+        if self.current_conflict(conflict).is_none() {
             return;
         }
         let of_conflict = |tab: &FileTab| tab.conflict.as_ref() == Some(conflict);
@@ -1166,8 +1216,11 @@ impl Session {
             let unresolved = view.unresolved();
             if unresolved > 0 && !confirmed {
                 let count = count_text(unresolved, "unresolved change", "unresolved changes");
-                let question = format!("{count}. The result will be saved and staged.");
-                self.resolve_question = Some((conflict.clone(), question));
+                self.resolve_question = Some(ResolveQuestion {
+                    conflict: conflict.clone(),
+                    text: format!("{count}. The result will be saved and staged."),
+                    deletion: false,
+                });
                 return;
             }
             if !view.save_all() {
@@ -1180,7 +1233,13 @@ impl Session {
         };
         list.reload();
         match list.doubt(&conflict.path).filter(|_| !confirmed) {
-            Some(question) => self.resolve_question = Some((conflict.clone(), question)),
+            Some(text) => {
+                self.resolve_question = Some(ResolveQuestion {
+                    conflict: conflict.clone(),
+                    text,
+                    deletion: false,
+                });
+            }
             None => list.add(&conflict.path, ctx),
         }
     }
@@ -1204,23 +1263,31 @@ impl Session {
     }
 
     fn resolve_dialog(&mut self, ctx: &egui::Context) {
-        let Some((conflict, question)) = &self.resolve_question else {
+        let Some(question) = &self.resolve_question else {
             return;
+        };
+        let deletion = question.deletion;
+        let (title, verb) = match deletion {
+            true => ("Accept deletion?", "Move to Trash"),
+            false => ("Mark as resolved?", "Mark as resolved"),
         };
         let (mut confirm, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::unique("anydiff resolve dialog")).show(ctx, |ui| {
-            ui.strong("Mark as resolved?");
-            ui.label(&conflict.path);
-            ui.label(question);
+            ui.strong(title);
+            ui.label(&question.conflict.path);
+            ui.label(&question.text);
             ui.horizontal(|ui| {
-                confirm = ui.button("Mark as resolved").clicked();
+                confirm = ui.button(verb).clicked();
                 cancel = ui.button("Cancel").clicked();
             });
         });
         if confirm {
-            let conflict = conflict.clone();
+            let conflict = question.conflict.clone();
             self.resolve_question = None;
-            self.mark_resolved(&conflict, true, ctx);
+            match deletion {
+                true => self.accept_deletion(&conflict, true, ctx),
+                false => self.mark_resolved(&conflict, true, ctx),
+            }
         } else if cancel || modal.should_close() {
             self.resolve_question = None;
         }
@@ -1578,6 +1645,11 @@ impl Session {
                     self.mark_resolved(&conflict, false, &ctx);
                 }
             }
+            Some(Tool::AcceptDeletion) => {
+                if let Some(conflict) = self.shown_conflict().cloned() {
+                    self.accept_deletion(&conflict, false, &ctx);
+                }
+            }
             None => {}
         }
         self.note_saved(&ctx);
@@ -1631,11 +1703,19 @@ impl Session {
         // A window that a merge tool waits for stays on its merge.
         let free = self.merge_outcome.is_none() && self.loading.is_none();
         let can_list = free && (self.history.is_some() || self.history_listable());
+        let resolve = self.resolve_state();
+        let deletion = resolve == Some(Resolve::Unresolved)
+            && self
+                .conflicts
+                .as_ref()
+                .zip(self.shown_conflict())
+                .is_some_and(|(list, conflict)| list.has_deletion(&conflict.path));
         Tools {
             swap: free && self.shown_sides().is_some(),
             files: self.shows_files_panel_button().then_some(self.files_panel),
             history: can_list.then_some(self.history.is_some()),
-            resolve: self.resolve_state(),
+            resolve,
+            deletion,
         }
     }
 
