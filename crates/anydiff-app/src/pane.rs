@@ -237,6 +237,21 @@ impl Pane {
         (no_file || self.is_new_file()) && self.editor.text().is_empty()
     }
 
+    /// The name of the file, without its folder.
+    pub fn file_name(&self) -> String {
+        let name = self.path.file_name();
+        name.map_or_else(
+            || self.label.clone(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    }
+
+    /// The folder of the file, if the path has one.
+    pub fn folder(&self) -> Option<&Path> {
+        let parent = self.path.parent();
+        parent.filter(|parent| !parent.as_os_str().is_empty())
+    }
+
     /// Encoding, BOM and line endings.
     pub fn info(&self) -> String {
         if self.note.is_some() {

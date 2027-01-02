@@ -8,7 +8,7 @@ use egui::{Color32, FontId, Pos2, Rect, Sense, TextFormat, Ui, Vec2, pos2, vec2}
 
 use crate::colors::Palette;
 use crate::notice::Notice;
-use crate::tools::{Tool, Tools};
+use crate::tools::{NARROW_TOOLBAR, Tool, Tools};
 
 /// Bytes in one row of the hexadecimal view.
 const ROW_BYTES: usize = 16;
@@ -385,6 +385,7 @@ impl BinaryView {
         }
         let differing_bytes = self.differing_bytes();
         ui.horizontal(|ui| {
+            let width = ui.available_width();
             tool = tools_at_left(ui, tools);
             if self.has_images() {
                 let before = self.mode;
@@ -417,8 +418,9 @@ impl BinaryView {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 tool = tool.or(tools.history_button(ui));
-                tool = tool.or(tools.resolve_button(ui));
-                tool = tool.or(tools.deletion_button(ui));
+                let narrow = width < NARROW_TOOLBAR;
+                tool = tool.or(tools.resolve_button(ui, narrow));
+                tool = tool.or(tools.deletion_button(ui, narrow));
             });
         });
         ui.separator();

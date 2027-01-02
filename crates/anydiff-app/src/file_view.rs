@@ -30,7 +30,7 @@ use crate::merge_file::{Block, Choice, Followed, Written};
 use crate::notice::Notice;
 use crate::pane::{FileInput, Pane, SaveError, SaveOptions};
 use crate::text::{byte_at_expanded, expanded_index, galley_index, line_job};
-use crate::tools::{Tool, Tools};
+use crate::tools::{NARROW_TOOLBAR, Tool, Tools, button_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ViewMode {
@@ -625,6 +625,8 @@ const SYNC_DIFF_BYTES: usize = 256 * 1024;
 
 /// Geometry of the side by side view in the current frame.
 struct Geometry {
+    /// The rows of the headers, 1 or 2.
+    header_rows: usize,
     panes: Vec<Rect>,
     texts: Vec<Rect>,
     /// Line number columns: at the right edge of the first pane and at the left edge of the others.
@@ -3303,19 +3305,20 @@ impl FileView {
     fn toolbar(&mut self, ui: &mut Ui) {
         use egui_phosphor::regular as icon;
         ui.horizontal(|ui| {
+            let narrow = ui.available_width() < NARROW_TOOLBAR;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.tools.history.is_some() {
                     self.tool_request = self.tool_request.or(self.tools.history_button(ui));
                     ui.separator();
                 }
-                self.tool_request = self.tool_request.or(self.tools.resolve_button(ui));
-                self.tool_request = self.tool_request.or(self.tools.deletion_button(ui));
+                self.tool_request = self.tool_request.or(self.tools.resolve_button(ui, narrow));
+                self.tool_request = self.tool_request.or(self.tools.deletion_button(ui, narrow));
                 if self.panes.iter().any(Pane::writable) {
                     let dirty = self.is_dirty();
                     if ui
                         .add_enabled(
                             dirty,
-                            egui::Button::new(format!("{}  Save", icon::FLOPPY_DISK)),
+                            egui::Button::new(button_text(icon::FLOPPY_DISK, "Save", narrow)),
                         )
                         .on_hover_text(Command::Save.hint("Save"))
                         .clicked()
@@ -3353,6 +3356,8 @@ impl FileView {
 
     fn toolbar_left(&mut self, ui: &mut Ui) {
         use egui_phosphor::regular as icon;
+        // A text that does not fit in the row goes to the next one as a whole.
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         if self.tools.files.is_some() || self.tools.swap {
             self.tool_request = self.tool_request.or(self.tools.files_button(ui));
             self.tool_request = self.tool_request.or(self.tools.swap_button(ui));
@@ -4102,12 +4107,6 @@ impl FileView {
         let font = text_font(ui);
         let line_height = ui.fonts_mut(|f| f.row_height(&font));
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
-        // The buttons of the headers have the size of the other buttons, also with a small text.
-        let header_height = line_height.max(ui.spacing().interact_size.y) + 6.0;
-        let body = Rect::from_min_max(
-            pos2(rect.left(), rect.top() + header_height),
-            pos2(rect.right(), rect.bottom() - SCROLL_BAR_HEIGHT),
-        );
         let count = self.panes.len();
         let middle_width = if self.merge.is_some() {
             MERGE_MIDDLE_WIDTH
@@ -4115,9 +4114,20 @@ impl FileView {
             MIDDLE_WIDTH
         };
         let pane_width =
-            ((body.width() - 2.0 * OVERVIEW_WIDTH - (count - 1) as f32 * middle_width)
+            ((rect.width() - 2.0 * OVERVIEW_WIDTH - (count - 1) as f32 * middle_width)
                 / count as f32)
                 .max(0.0);
+        // The buttons of the headers have the size of the other buttons, also with a small text.
+        let row_height = line_height.max(ui.spacing().interact_size.y);
+        let fits = (0..count).all(|side| self.header_width(ui, side) <= pane_width);
+        let header_height = match fits {
+            true => row_height + 6.0,
+            false => 2.0 * row_height + 2.0,
+        };
+        let body = Rect::from_min_max(
+            pos2(rect.left(), rect.top() + header_height),
+            pos2(rect.right(), rect.bottom() - SCROLL_BAR_HEIGHT),
+        );
         let left_overview = Rect::from_min_size(body.min, vec2(OVERVIEW_WIDTH, body.height()));
         let mut panes = Vec::with_capacity(count);
         let mut middles = Vec::with_capacity(count - 1);
@@ -4216,6 +4226,7 @@ impl FileView {
             )
         };
         Geometry {
+            header_rows: if fits { 1 } else { 2 },
             horizontal_bars: texts.iter().map(bar).collect(),
             panes,
             gutters,
@@ -4305,13 +4316,8 @@ impl FileView {
                 pos2(pane_rect.left(), rect.top()),
                 vec2(pane_rect.width(), header_height),
             );
-            let mut header_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(header.shrink2(vec2(TEXT_MARGIN, 0.0)))
-                    .layout(egui::Layout::right_to_left(egui::Align::Center)),
-            );
-            header_ui.shrink_clip_rect(header);
-            let (change, pick, external) = self.header(&mut header_ui, side);
+            let inner = header.shrink2(vec2(TEXT_MARGIN, 0.0));
+            let (change, pick, external) = self.header(ui, inner, side, geometry.header_rows);
             if change || pick {
                 self.change_request = Some((side, pick));
             }
@@ -4368,18 +4374,95 @@ impl FileView {
         }
     }
 
-    /// Draws the header of a side, laid out right to left.
+    /// The width of the header of a side in one row, with little of the path of its folder.
+    fn header_width(&self, ui: &Ui, side: usize) -> f32 {
+        use egui_phosphor::regular as icon;
+        const MIN_FOLDER_WIDTH: f32 = 40.0;
+        let pane = &self.panes[side];
+        let body = |text: &str| text_width(ui, text, egui::TextStyle::Body);
+        let small = |text: &str| text_width(ui, text, egui::TextStyle::Small);
+        let mut total = body(icon::LOCK_SIMPLE) + body(&pane.file_name()) + small(&pane.info());
+        total += match self.merge.is_some() {
+            true => body(SIDE_LABELS[side]),
+            false => body(icon::FOLDER_OPEN) + body(icon::GIT_BRANCH),
+        };
+        if pane.writable() {
+            // The place of the mark of unsaved edits, so that the first edit moves no row.
+            total += body(icon::CIRCLE);
+        }
+        if let Some(revision) = &pane.revision {
+            total += small(&revision_text(revision)) + REVISION_PADDING;
+        }
+        if pane.folder().is_some() {
+            total += MIN_FOLDER_WIDTH;
+        }
+        total + 2.0 * TEXT_MARGIN
+    }
+
+    /// Draws the header of a side in one row, or in two if one is too short for it: the name with
+    /// the buttons, and the revision, the folder and the format.
     /// Returns whether to change the side, whether to choose a Git point for it,
     /// and a file to open with the default app, or in the file manager if the flag is set.
-    fn header(&self, ui: &mut Ui, side: usize) -> (bool, bool, Option<(std::path::PathBuf, bool)>) {
+    fn header(
+        &self,
+        ui: &mut Ui,
+        rect: Rect,
+        side: usize,
+        rows: usize,
+    ) -> (bool, bool, Option<(std::path::PathBuf, bool)>) {
         use egui::RichText;
         use egui_phosphor::regular as icon;
         let pane = &self.panes[side];
-        let mut change = false;
-        let mut pick = false;
+        let change;
+        let mut pick;
         let mut external = None;
-        ui.weak(RichText::new(pane.info()).small());
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        let row = |index: usize| {
+            let height = rect.height() / rows as f32;
+            let top = rect.top() + index as f32 * height;
+            let rect = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), height));
+            (rect, egui::Layout::left_to_right(egui::Align::Center))
+        };
+        // The format is at the right of the last row, and the rest does not go over it.
+        let (last, _) = row(rows - 1);
+        let mut info_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(last)
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        info_ui.shrink_clip_rect(last);
+        let revision = pane.revision.as_deref().map_or(0.0, |revision| {
+            let text = text_width(ui, &revision_text(revision), egui::TextStyle::Small);
+            text + REVISION_PADDING
+        });
+        // The status bar has the format too. It gives its place to the revision.
+        let info = pane.info();
+        let end = match rows == 1
+            || revision + text_width(ui, &info, egui::TextStyle::Small) <= last.width()
+        {
+            true => {
+                let info = info_ui.weak(RichText::new(info).small()).rect;
+                info.left() - ui.spacing().item_spacing.x
+            }
+            false => last.right(),
+        };
+        let child = |ui: &mut Ui, index: usize| {
+            let (rect, layout) = row(index);
+            let rect = match index == rows - 1 {
+                true => rect.with_max_x(end),
+                false => rect,
+            };
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .id_salt(("anydiff header", side, index))
+                    .max_rect(rect)
+                    .layout(layout),
+            );
+            child.shrink_clip_rect(rect);
+            child
+        };
+        let mut first = child(ui, 0);
+        {
+            let ui = &mut first;
             let (state, tip) = if pane.note.is_some() {
                 (icon::FILE, "No text to edit")
             } else if pane.is_new_file() {
@@ -4390,21 +4473,27 @@ impl FileView {
                 (icon::LOCK_SIMPLE, "Read-only")
             };
             ui.label(state).on_hover_text(tip);
-            if self.merge.is_some() {
-                ui.weak(["Left", "Result", "Right"][side]);
+            if self.merge.is_some() && rect.width() > MIN_LABELLED_WIDTH {
+                ui.weak(SIDE_LABELS[side]);
             }
-            let name = pane
-                .path
-                .file_name()
-                .map_or_else(|| pane.label.clone(), |n| n.to_string_lossy().into_owned());
+            let name = pane.file_name();
             let on_disk = pane
                 .disk
                 .as_ref()
                 .map(|disk| disk.path.clone())
                 .filter(|path| path.exists());
-            let name = ui
-                .add(egui::Label::new(RichText::new(name).strong()).sense(egui::Sense::click()))
-                .on_hover_text(&pane.label);
+            // A long name leaves the place of the buttons and of the mark after it.
+            let icon_width = 2.0 * ui.spacing().item_spacing.x + 14.0;
+            let after = match self.merge.is_some() {
+                true => icon_width,
+                false => 3.0 * icon_width,
+            };
+            let name = ui.scope(|ui| {
+                ui.set_max_width((ui.available_width() - after).max(0.0));
+                let name = egui::Label::new(RichText::new(name).strong());
+                ui.add(name.sense(egui::Sense::click()).truncate())
+            });
+            let name = name.inner.on_hover_text(&pane.label);
             // The path of the side: the file on disk, or where it is in the folder of the repository.
             let full_path = on_disk
                 .clone()
@@ -4462,18 +4551,22 @@ impl FileView {
                 ui.label(RichText::new(icon::CIRCLE).color(ui.visuals().warn_fg_color))
                     .on_hover_text("Unsaved edits");
             }
+        }
+        let mut second = (rows > 1).then(|| child(ui, 1));
+        {
+            let ui = second.as_mut().unwrap_or(&mut first);
             if let Some(revision) = &pane.revision {
                 let chip = revision_chip(ui, revision, self.merge.is_none());
                 pick |= chip.clicked();
             }
-            if let Some(parent) = pane.path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            if let Some(parent) = pane.folder() {
                 ui.add(
                     egui::Label::new(RichText::new(parent.display().to_string()).weak().small())
                         .truncate(),
                 )
                 .on_hover_text(&pane.label);
             }
-        });
+        }
         (change, pick, external)
     }
 
@@ -6570,14 +6663,27 @@ pub(crate) fn convert_line_breaks(text: &str, line_break: &str) -> String {
 /// The font of the text of the panes: the monospace style, which the zoom of the window scales.
 /// Draws the revision of a side in a rounded box, lower than the buttons.
 /// The box is a button if `clickable` is set.
+/// A narrower header has no name of its side.
+const MIN_LABELLED_WIDTH: f32 = 150.0;
+
+/// The names of the panes of a merge.
+const SIDE_LABELS: [&str; 3] = ["Left", "Result", "Right"];
+
+/// Space at the left and right of the text of a revision, in all.
+const REVISION_PADDING: f32 = 12.0;
+
+fn revision_text(revision: &str) -> String {
+    format!("{}  {revision}", egui_phosphor::regular::GIT_COMMIT)
+}
+
 fn revision_chip(ui: &mut Ui, revision: &str, clickable: bool) -> egui::Response {
-    let text = format!("{}  {revision}", egui_phosphor::regular::GIT_COMMIT);
+    let text = revision_text(revision);
     let font = egui::TextStyle::Small.resolve(ui.style());
     let galley = ui
         .painter()
         .layout_no_wrap(text.clone(), font, ui.visuals().text_color());
     let height = ui.spacing().interact_size.y - 4.0;
-    let size = vec2(galley.size().x + 12.0, height);
+    let size = vec2(galley.size().x + REVISION_PADDING, height);
     let sense = if clickable {
         Sense::click()
     } else {
@@ -6601,6 +6707,15 @@ fn revision_chip(ui: &mut Ui, revision: &str, clickable: bool) -> egui::Response
     } else {
         response
     }
+}
+
+/// The width of a text in one line, with the space after it.
+fn text_width(ui: &Ui, text: &str, style: egui::TextStyle) -> f32 {
+    let font = style.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font, Color32::WHITE);
+    galley.size().x + ui.spacing().item_spacing.x
 }
 
 fn text_font(ui: &Ui) -> FontId {

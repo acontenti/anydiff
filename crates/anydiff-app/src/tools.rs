@@ -55,26 +55,30 @@ impl Tools {
     }
 
     /// Draws the button that marks a file with a conflict as resolved.
-    pub fn resolve_button(&self, ui: &mut Ui) -> Option<Tool> {
+    pub fn resolve_button(&self, ui: &mut Ui, narrow: bool) -> Option<Tool> {
         let state = self.resolve?;
-        let text = match state {
-            Resolve::Resolved => format!("{}  Resolved", icon::CHECK_CIRCLE),
-            _ => format!("{}  Mark as resolved", icon::CHECK),
+        let (glyph, name) = match state {
+            Resolve::Resolved => (icon::CHECK_CIRCLE, "Resolved"),
+            _ => (icon::CHECK, "Mark as resolved"),
         };
+        let text = button_text(glyph, name, narrow);
         ui.add_enabled(state == Resolve::Unresolved, egui::Button::new(text))
-            .on_hover_text("git add")
+            .on_hover_text(if narrow { name } else { "git add" })
             .clicked()
             .then_some(Tool::Resolve)
     }
 
     /// Draws the button that deletes a file with a conflict, if a side deleted it.
-    pub fn deletion_button(&self, ui: &mut Ui) -> Option<Tool> {
+    pub fn deletion_button(&self, ui: &mut Ui, narrow: bool) -> Option<Tool> {
         if !self.deletion {
             return None;
         }
-        ui.button(format!("{}  Accept deletion", icon::TRASH))
-            .clicked()
-            .then_some(Tool::AcceptDeletion)
+        let name = "Accept deletion";
+        let mut button = ui.button(button_text(icon::TRASH, name, narrow));
+        if narrow {
+            button = button.on_hover_text(name);
+        }
+        button.clicked().then_some(Tool::AcceptDeletion)
     }
 
     /// Draws the button that swaps the sides, if they can be swapped.
@@ -86,6 +90,16 @@ impl Tools {
             .on_hover_text("Swap sides")
             .clicked()
             .then_some(Tool::Swap)
+    }
+}
+
+/// A toolbar with less space has buttons without text.
+pub const NARROW_TOOLBAR: f32 = 640.0;
+
+pub fn button_text(glyph: &str, name: &str, narrow: bool) -> String {
+    match narrow {
+        true => glyph.to_string(),
+        false => format!("{glyph}  {name}"),
     }
 }
 

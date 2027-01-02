@@ -2745,6 +2745,41 @@ fn a_merge_saved_with_a_conflict_is_not_resolved() {
     later.get_by_label(merged);
 }
 
+#[test]
+fn the_headers_of_a_narrow_window_do_not_overlap() {
+    let repo = repo_with_conflicts();
+    for width in [640.0, 800.0, 1000.0, 1100.0, 1400.0, 1900.0] {
+        let mut harness = open_conflicts(&repo);
+        harness.set_size(egui::vec2(width, 420.0));
+        open_conflict(&mut harness, "both.txt");
+        save(&mut harness, &format!("header_{width}"));
+        // The format of each side, and the name or the revision at its left
+        let formats: Vec<egui::Rect> = harness
+            .query_all_by_label_contains("UTF-8 \u{b7} LF")
+            .map(|node| node.rect())
+            .collect();
+        let names = harness.query_all_by_label("both.txt");
+        let chips = harness.query_all_by_label_contains(egui_phosphor::regular::GIT_COMMIT);
+        let mut checked = 0;
+        for node in names.chain(chips) {
+            let rect = node.rect();
+            // The header is under the toolbar, and the tab and the list are not in it.
+            if formats
+                .iter()
+                .all(|format| (format.center().y - rect.center().y).abs() > 40.0)
+            {
+                continue;
+            }
+            checked += 1;
+            for format in &formats {
+                let over = rect.shrink(1.0).intersect(format.shrink(1.0));
+                assert!(!over.is_positive(), "{width}: {rect:?} {format:?}");
+            }
+        }
+        assert!(checked >= 3 || width < 900.0, "{width}: {checked}");
+    }
+}
+
 /// Opens the list of conflicts of a repository.
 fn open_conflicts(repo: &anydiff_testutil::TestRepo) -> Harness<'static, App> {
     let mut harness = start_harness(App::start(), [1100.0, 420.0]);
