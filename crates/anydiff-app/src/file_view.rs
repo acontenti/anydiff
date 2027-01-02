@@ -2965,6 +2965,9 @@ impl FileView {
                 if let Some(merge) = &mut self.merge {
                     let unresolved = merge.unresolved();
                     merge.saved_unresolved = Some(unresolved);
+                    if let Some(disk) = &self.panes[side].disk {
+                        crate::conflicts::note_saved(&disk.path, unresolved);
+                    }
                     if unresolved > 0 {
                         self.message = Some(format!(
                             "Saved with {} unresolved",

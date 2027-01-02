@@ -2249,6 +2249,41 @@ fn files_with_conflicts_open_as_merges() {
     assert_eq!(view.text(Side::Right), "1\nchanged\n");
 }
 
+#[test]
+fn a_merge_saved_with_a_conflict_is_not_resolved() {
+    let repo = repo_with_conflicts();
+    let mut harness = open_conflicts(&repo);
+    open_conflict(&mut harness, "both.txt");
+    let view = harness.state_mut().file_view().unwrap();
+    view.apply_non_conflicting();
+    assert!(view.save_all());
+    assert_eq!(view.unresolved(), 1);
+    let text = repo.read("both.txt");
+    assert!(text.contains("line 2\n") && !text.contains("<<<<<<<"));
+
+    let title = harness.state().tabs().0[0].clone();
+    let add = format!("{}  Copy git add command", egui_phosphor::regular::COPY);
+    let list = |harness: &mut Harness<'_, App>| {
+        harness.get_by_label(&title).click();
+        harness.run();
+    };
+    list(&mut harness);
+    harness.get_by_label("Unresolved changes");
+    assert!(harness.query_by_label(&add).is_none());
+    save(&mut harness, "conflicts_unresolved");
+    // The file alone shows it too, as in a window that starts later.
+    repo.write("both.txt", &text);
+    let mut later = open_conflicts(&repo);
+    later.get_by_label("Unresolved changes");
+    // Another text in the place of the conflict resolves it.
+    repo.write("both.txt", &text.replace("line 2\n", "by hand\n"));
+    let refresh = egui_phosphor::regular::ARROW_CLOCKWISE;
+    later.get_by_label(refresh).click();
+    later.run();
+    later.get_by_label("No conflict markers");
+    assert!(later.query_by_label(&add).is_some());
+}
+
 /// Opens the list of conflicts of a repository.
 fn open_conflicts(repo: &anydiff_testutil::TestRepo) -> Harness<'static, App> {
     let mut harness = start_harness(App::start(), [1100.0, 420.0]);

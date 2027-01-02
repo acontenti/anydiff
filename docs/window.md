@@ -95,7 +95,7 @@ The menu bar has the commands of the window with their keys. These are different
 ## Conflicts of a repository
 
 - `anydiff --conflicts` opens the list of the files that a merge, a rebase or a cherry-pick left with conflicts. The folder comparison of a working tree has a button with their number that opens the same list.
-- Each file has its state, with the names of `git status`, and says if the file on disk has conflict markers. Click a file to open it as a merge of ours, the base and theirs. The result is saved to the file on disk, with its line breaks. If that file was changed after the merge, the first save asks before it replaces the file. The two sides of a binary file open as a comparison.
+- Each file has its state, with the names of `git status`, and says if the file on disk has conflict markers, or unresolved changes: lines of the base where a side has others. Click a file to open it as a merge of ours, the base and theirs. The result is saved to the file on disk, with its line breaks. If that file was changed after the merge, the first save asks before it replaces the file. The two sides of a binary file open as a comparison.
 - A file that one side deleted opens as the comparison of the base with the other side. Keep it with `git add`, or delete it with `git rm`.
 - anydiff does not change the repository. "Copy git add command" copies the command that marks the files without conflict markers as resolved.
 - The list is read again when its tab or the window comes back to the front, and with the round arrow.

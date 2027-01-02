@@ -37,7 +37,7 @@ pub struct Reference {
 }
 
 /// A file that a merge, a rebase or a similar command left with a conflict.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Conflict {
     /// Path relative to the working tree, with `/`.
     pub path: String,

@@ -3704,24 +3704,29 @@ fn line_break_of(path: &Path) -> Option<&'static str> {
     }
 }
 
-/// Gives the result of a merge the encoding and the BOM of the file on disk, ours or theirs.
+/// Gives the result of a merge the encoding and the BOM of the file on disk, or of a side if the
+/// file on disk does not show them.
 fn set_encoding(
     result: &mut Option<anydiff_core::Content>,
     [disk, ours, theirs]: [Option<&anydiff_core::Content>; 3],
 ) {
     use anydiff_core::Content::Text;
-    let format = |content: Option<&anydiff_core::Content>| match content {
-        Some(Text { text, format, .. }) => Some((text.is_ascii(), *format)),
+    let parts = |content: Option<&anydiff_core::Content>| match content {
+        Some(Text { text, format, .. }) => Some((text.clone(), *format)),
         _ => None,
     };
-    // Git can write a conflict marker before the BOM of a file in UTF-8, which then does not show.
-    // The sides tell it.
-    let other = format(disk).filter(|(_, f)| f.bom || f.encoding != encoding_rs::UTF_8);
+    let sides: Vec<_> = [ours, theirs].into_iter().filter_map(parts).collect();
     // A text of ASCII without a BOM is the same in most encodings.
-    let shown = [ours, theirs, disk].into_iter().filter_map(format);
-    let shown = other.or_else(|| { shown }.find(|(ascii, f)| f.bom || !ascii));
-    if let (Some((_, shown)), Some(Text { format, .. })) = (shown, result) {
-        (format.encoding, format.bom) = (shown.encoding, shown.bom);
+    let side = sides.iter().find(|(text, f)| f.bom || !text.is_ascii());
+    let shown = match parts(disk) {
+        // Git wrote a conflict marker before the BOM, which then is a character of the text.
+        Some((text, _)) if text.contains('\u{feff}') => side.map(|(_, f)| (f.encoding, f.bom)),
+        Some((text, f)) if f.bom || !text.is_ascii() => Some((f.encoding, f.bom)),
+        Some((_, f)) => Some((side.map_or(f.encoding, |(_, side)| side.encoding), false)),
+        None => side.map(|(_, f)| (f.encoding, f.bom)),
+    };
+    if let (Some((encoding, bom)), Some(Text { format, .. })) = (shown, result) {
+        (format.encoding, format.bom) = (encoding, bom);
     }
 }
 

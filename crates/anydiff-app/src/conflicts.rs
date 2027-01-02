@@ -2,9 +2,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::SystemTime;
 
 use anydiff_core::content::decode;
-use anydiff_core::{Conflict, Content, Locator, ObjectId, Repository, Source};
+use anydiff_core::diff::line_changes;
+use anydiff_core::{
+    ChunkKind, Conflict, Content, DiffOptions, Locator, ObjectId, Repository, Source, merge,
+};
 use egui::{RichText, Ui};
 
 /// Files larger than this are not read for conflict markers.
@@ -33,6 +38,8 @@ pub(crate) struct NewTab {
 enum Marks {
     Present,
     Absent,
+    /// Without markers, but a change of a side is in no version of the file.
+    Unresolved,
     /// Git writes no markers in a binary file, and leaves ours on disk.
     Binary,
     /// The file is not on disk, or cannot be read.
@@ -66,30 +73,95 @@ impl Sides {
     }
 }
 
+/// The files that merges of this process were saved to: when, and how many changes were left.
+static SAVED: LazyLock<Mutex<HashMap<PathBuf, (SystemTime, usize)>>> =
+    LazyLock::new(Mutex::default);
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    path.metadata().and_then(|file| file.modified()).ok()
+}
+
+/// A merge was saved to a file with this many changes that were not resolved.
+pub(crate) fn note_saved(path: &Path, unresolved: usize) {
+    if let (Some(time), Ok(mut saved)) = (modified(path), SAVED.lock()) {
+        saved.insert(path.to_path_buf(), (time, unresolved));
+    }
+}
+
+/// True if a file without conflict markers still has the base where a side changed it, as after a
+/// merge that was saved before every change was resolved. `time` is when the file was written.
+fn is_unresolved(path: &Path, time: Option<SystemTime>) -> bool {
+    let saved = SAVED.lock().ok().and_then(|saved| saved.get(path).copied());
+    if let Some((_, unresolved)) = saved.filter(|(saved, _)| Some(*saved) == time) {
+        return unresolved > 0;
+    }
+    let text = |bytes: Vec<u8>| match decode(bytes) {
+        Content::Text { text, .. } => text,
+        Content::Binary(_) => String::new(),
+    };
+    // Both sides can have added the file, which then has no base.
+    let [base, ours, theirs] = [1, 2, 3].map(|stage| {
+        let source = Source::open(&Locator::at_rev(path, &format!(":{stage}")));
+        source
+            .and_then(|source| source.read())
+            .map(text)
+            .unwrap_or_default()
+    });
+    let Ok(disk) = std::fs::read(path).map(text) else {
+        return true;
+    };
+    let options = DiffOptions::default();
+    let changes = line_changes(&base, &disk, &options);
+    let chunks = merge::merge(&ours, &base, &theirs, &options).chunks;
+    chunks
+        .iter()
+        .filter(|chunk| chunk.kind != ChunkKind::Equal)
+        .any(|chunk| {
+            let lines = &chunk.base;
+            !changes
+                .iter()
+                .any(|(old, _)| match old.is_empty() || lines.is_empty() {
+                    true => old.start <= lines.end && lines.start <= old.end,
+                    false => old.start < lines.end && lines.start < old.end,
+                })
+        })
+}
+
 struct Row {
     conflict: Conflict,
     marks: Marks,
+    /// When the file was written.
+    time: Option<SystemTime>,
     sides: Sides,
     /// The user or another program wrote the file after the merge. None if that is not known.
     edited: Option<bool>,
 }
 
 impl Row {
-    fn new(root: &Path, repo: &Repository, sides: Sides, conflict: Conflict) -> Row {
+    /// `old` is the row of the same conflict, from the last time that the list was read.
+    fn new(root: &Path, repo: &Repository, old: Option<&Row>, conflict: Conflict) -> Row {
         let path = disk_path(root, &conflict);
+        let time = modified(&path);
+        let sides = old.map_or_else(|| Sides::read(&path), |old| old.sides);
+        let known = old.filter(|old| old.time == time && time.is_some());
+        let marks = || match marks(&path) {
+            _ if sides.binary_for_git => Marks::Binary,
+            Marks::Absent if conflict.has_both_sides() && is_unresolved(&path, time) => {
+                Marks::Unresolved
+            }
+            marks => marks,
+        };
         Row {
-            marks: match sides.binary_for_git {
-                true => Marks::Binary,
-                false => marks(&path),
-            },
+            marks: known.map_or_else(marks, |old| old.marks),
+            time,
             sides,
             edited: repo.is_edited_since_conflict(&path),
             conflict,
         }
     }
 
-    /// The file can be marked as resolved: it is a text without conflict markers that somebody
-    /// wrote after the merge. Git leaves no markers in a file whose attributes say not to merge it.
+    /// The file can be marked as resolved: it is a text without conflict markers, with every change
+    /// of both sides resolved, that somebody wrote after the merge. Git leaves no markers in a file whose attributes say not to merge it.
     fn can_be_added(&self) -> bool {
         let conflict = &self.conflict;
         self.marks == Marks::Absent
@@ -131,17 +203,13 @@ impl ConflictList {
         match found {
             Ok((conflicts, repo)) => {
                 let root = repo.root();
-                // The sides are read once for each conflict.
-                let mut known: HashMap<_, _> = self
+                // What did not change is not read again.
+                let old: HashMap<Conflict, Row> = self
                     .rows
                     .drain(..)
-                    .map(|row| (row.conflict.stages, row.sides))
+                    .map(|row| (row.conflict.clone(), row))
                     .collect();
-                let row = |conflict: Conflict| {
-                    let sides = known.entry(conflict.stages);
-                    let sides = sides.or_insert_with(|| Sides::read(&disk_path(root, &conflict)));
-                    Row::new(root, &repo, *sides, conflict)
-                };
+                let row = |conflict| Row::new(root, &repo, old.get(&conflict), conflict);
                 self.rows = conflicts.into_iter().map(row).collect();
                 self.root = root.to_path_buf();
                 self.error = None;
@@ -221,7 +289,7 @@ impl ConflictList {
         let frame = ui.ctx().cumulative_frame_nr();
         let mut reload = (focused && !self.focused) || frame > self.frame + 1;
         (self.focused, self.frame) = (focused, frame);
-        let mut open = None;
+        let mut clicked = None;
         ui.horizontal(|ui| {
             ui.heading(RichText::new("Merge conflicts").strong());
             reload |= ui
@@ -257,7 +325,7 @@ impl ConflictList {
                                 .add_enabled(row.conflict.is_file, button)
                                 .on_disabled_hover_text("Not a regular file");
                             if button.clicked() {
-                                open = Some(self.versions(row));
+                                clicked = Some(row.conflict.clone());
                             }
                             ui.weak(row.conflict.state());
                             if row.conflict.has_both_sides() && row.conflict.is_file {
@@ -267,6 +335,9 @@ impl ConflictList {
                                     }
                                     Marks::Present => {
                                         ("Conflict markers", ui.visuals().warn_fg_color)
+                                    }
+                                    Marks::Unresolved => {
+                                        ("Unresolved changes", ui.visuals().warn_fg_color)
                                     }
                                     Marks::Binary => ("Binary file", ui.visuals().warn_fg_color),
                                     Marks::Unknown => {
@@ -292,7 +363,11 @@ impl ConflictList {
                 }
             });
         }
-        open
+        // Another program can have written the file since the list was read.
+        let clicked = clicked?;
+        self.reload();
+        let row = self.rows.iter().find(|row| row.conflict == clicked)?;
+        Some(self.versions(row))
     }
 }
 
