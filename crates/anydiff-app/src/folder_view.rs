@@ -1279,141 +1279,9 @@ impl FolderView {
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
-        let dark = ui.visuals().dark_mode;
-        let colors = StatusColors::new(dark);
         ui.horizontal(|ui| {
-            if self.tools.swap {
-                self.tool_request = self.tool_request.or(self.tools.swap_button(ui));
-                ui.separator();
-            }
-            let c = &self.comparison;
-            let counts = [
-                c.count(Status::Modified),
-                c.count(Status::Moved) + c.count(Status::MovedModified),
-                c.count(Status::OnlyLeft),
-                c.count(Status::OnlyRight),
-                c.count(Status::Equal),
-            ];
-            let similarity_skipped = c.similarity_skipped;
-            let missing_content = c.missing_content;
-            let mut filters = self.filters;
-            let chips = [
-                (
-                    &mut filters.modified,
-                    "Modified",
-                    counts[0],
-                    colors.modified,
-                ),
-                (&mut filters.moved, "Moved", counts[1], colors.moved),
-                (
-                    &mut filters.only_left,
-                    "Only left",
-                    counts[2],
-                    colors.deleted,
-                ),
-                (
-                    &mut filters.only_right,
-                    "Only right",
-                    counts[3],
-                    colors.added,
-                ),
-                (
-                    &mut filters.equal,
-                    "Equal",
-                    counts[4],
-                    ui.visuals().weak_text_color(),
-                ),
-            ];
-            for (value, name, count, color) in chips {
-                let text = egui::RichText::new(format!(
-                    "{}  {name}  {count}",
-                    egui_phosphor::regular::CIRCLE
-                ));
-                let response = ui.selectable_label(
-                    *value,
-                    text.color(if *value {
-                        color
-                    } else {
-                        ui.visuals().weak_text_color()
-                    }),
-                );
-                if response
-                    .on_hover_text(format!("Show or hide: {name}"))
-                    .clicked()
-                {
-                    *value = !*value;
-                }
-            }
-            if filters != self.filters {
-                self.set_filters(filters);
-            }
-            ui.separator();
-            if ui
-                .button(egui_phosphor::regular::ARROW_CLOCKWISE)
-                .on_hover_text(Command::Refresh.hint("Refresh"))
-                .clicked()
-            {
-                self.refresh_request = true;
-            }
-            if ui
-                .button(egui_phosphor::regular::ARROWS_OUT_LINE_VERTICAL)
-                .on_hover_text("Expand all folders")
-                .clicked()
-            {
-                self.collapsed.clear();
-                self.rebuild_rows();
-            }
-            if ui
-                .button(egui_phosphor::regular::ROWS)
-                .on_hover_text("Collapse all folders")
-                .clicked()
-            {
-                let mut folders = Vec::new();
-                collect_folders(&self.root, "", &mut folders);
-                self.collapsed = folders.into_iter().collect();
-                self.rebuild_rows();
-            }
-            // A narrow window has no place for it next to the filter field.
-            if let Some(viewed) = self.viewed_text().filter(|_| ui.available_width() > 360.0) {
-                ui.separator();
-                ui.weak(viewed);
-            }
-            if self.conflicts > 0 {
-                ui.separator();
-                let count = count_text(self.conflicts, "conflict", "conflicts");
-                let text = format!("{}  {count}", egui_phosphor::regular::GIT_MERGE);
-                let text = egui::RichText::new(text).color(ui.visuals().warn_fg_color);
-                let button = ui.button(text).on_hover_text("Show merge conflicts");
-                self.conflicts_request |= button.clicked();
-            }
-            if similarity_skipped {
-                ui.separator();
-                ui.weak("Too many files: modified moves not detected");
-            }
-            if missing_content {
-                ui.separator();
-                ui.weak("Partial clone: some modified moves may not be detected");
-            }
-            if !self.rules.is_empty() {
-                ui.separator();
-                let count = self.rules.len();
-                let unused = &self.comparison.unused_rules;
-                let mut tip = format!("Command-line rules:\n{}", self.rules.join("\n"));
-                if !unused.is_empty() {
-                    tip.push_str(&format!("\n\nUnused rules:\n{}", unused.join("\n")));
-                }
-                let text = format!(
-                    "{}  {count} {}",
-                    egui_phosphor::regular::FUNNEL,
-                    if count == 1 { "rule" } else { "rules" }
-                );
-                let label = if unused.is_empty() {
-                    egui::RichText::new(text).weak()
-                } else {
-                    egui::RichText::new(text).color(ui.visuals().warn_fg_color)
-                };
-                ui.label(label).on_hover_text(tip);
-            }
+            // The buttons at the left go on in another row if the window is narrow.
+            let width = ui.available_width();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if self.tools.history.is_some() {
                     self.tool_request = self.tool_request.or(self.tools.history_button(ui));
@@ -1423,10 +1291,151 @@ impl FolderView {
                     .button(egui_phosphor::regular::MAGNIFYING_GLASS)
                     .on_hover_text(Command::FindInFiles.hint("Find in files"))
                     .clicked();
-                let width = (ui.available_width() - 48.0).clamp(60.0, 220.0);
-                self.name_filter_field(ui, width);
+                self.name_filter_field(ui, (width * 0.15).clamp(100.0, 220.0));
+                ui.add_space(8.0);
+                ui.with_layout(
+                    egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+                    |ui| self.toolbar_left(ui, width),
+                );
             });
         });
+    }
+
+    fn toolbar_left(&mut self, ui: &mut Ui, width: f32) {
+        let dark = ui.visuals().dark_mode;
+        let colors = StatusColors::new(dark);
+        if self.tools.swap {
+            self.tool_request = self.tool_request.or(self.tools.swap_button(ui));
+            ui.separator();
+        }
+        let c = &self.comparison;
+        let counts = [
+            c.count(Status::Modified),
+            c.count(Status::Moved) + c.count(Status::MovedModified),
+            c.count(Status::OnlyLeft),
+            c.count(Status::OnlyRight),
+            c.count(Status::Equal),
+        ];
+        let similarity_skipped = c.similarity_skipped;
+        let missing_content = c.missing_content;
+        let mut filters = self.filters;
+        let chips = [
+            (
+                &mut filters.modified,
+                "Modified",
+                counts[0],
+                colors.modified,
+            ),
+            (&mut filters.moved, "Moved", counts[1], colors.moved),
+            (
+                &mut filters.only_left,
+                "Only left",
+                counts[2],
+                colors.deleted,
+            ),
+            (
+                &mut filters.only_right,
+                "Only right",
+                counts[3],
+                colors.added,
+            ),
+            (
+                &mut filters.equal,
+                "Equal",
+                counts[4],
+                ui.visuals().weak_text_color(),
+            ),
+        ];
+        for (value, name, count, color) in chips {
+            let text = egui::RichText::new(format!(
+                "{}  {name}  {count}",
+                egui_phosphor::regular::CIRCLE
+            ));
+            let response = ui.selectable_label(
+                *value,
+                text.color(if *value {
+                    color
+                } else {
+                    ui.visuals().weak_text_color()
+                }),
+            );
+            if response
+                .on_hover_text(format!("Show or hide: {name}"))
+                .clicked()
+            {
+                *value = !*value;
+            }
+        }
+        if filters != self.filters {
+            self.set_filters(filters);
+        }
+        ui.separator();
+        if ui
+            .button(egui_phosphor::regular::ARROW_CLOCKWISE)
+            .on_hover_text(Command::Refresh.hint("Refresh"))
+            .clicked()
+        {
+            self.refresh_request = true;
+        }
+        if ui
+            .button(egui_phosphor::regular::ARROWS_OUT_LINE_VERTICAL)
+            .on_hover_text("Expand all folders")
+            .clicked()
+        {
+            self.collapsed.clear();
+            self.rebuild_rows();
+        }
+        if ui
+            .button(egui_phosphor::regular::ROWS)
+            .on_hover_text("Collapse all folders")
+            .clicked()
+        {
+            let mut folders = Vec::new();
+            collect_folders(&self.root, "", &mut folders);
+            self.collapsed = folders.into_iter().collect();
+            self.rebuild_rows();
+        }
+        // A narrow window has no place for it next to the filter field.
+        if let Some(viewed) = self.viewed_text().filter(|_| width > 1100.0) {
+            ui.separator();
+            ui.weak(viewed);
+        }
+        if self.conflicts > 0 {
+            ui.separator();
+            let count = count_text(self.conflicts, "conflict", "conflicts");
+            let text = format!("{}  {count}", egui_phosphor::regular::GIT_MERGE);
+            let text = egui::RichText::new(text).color(ui.visuals().warn_fg_color);
+            let button = ui.button(text).on_hover_text("Show merge conflicts");
+            self.conflicts_request |= button.clicked();
+        }
+        if similarity_skipped {
+            ui.separator();
+            ui.weak("Too many files: modified moves not detected");
+        }
+        if missing_content {
+            ui.separator();
+            ui.weak("Partial clone: some modified moves may not be detected");
+        }
+        if !self.rules.is_empty() {
+            ui.separator();
+            let count = self.rules.len();
+            let unused = &self.comparison.unused_rules;
+            let mut tip = format!("Command-line rules:\n{}", self.rules.join("\n"));
+            if !unused.is_empty() {
+                tip.push_str(&format!("\n\nUnused rules:\n{}", unused.join("\n")));
+            }
+            let text = format!(
+                "{}  {count} {}",
+                egui_phosphor::regular::FUNNEL,
+                if count == 1 { "rule" } else { "rules" }
+            );
+            let label = if unused.is_empty() {
+                egui::RichText::new(text).weak()
+            } else {
+                egui::RichText::new(text).color(ui.visuals().warn_fg_color)
+            };
+            ui.label(label).on_hover_text(tip);
+        }
     }
 
     /// The field of the name filter, with a button that clears it, laid out from the right.
