@@ -45,6 +45,10 @@ pub struct App {
     about: Option<About>,
     /// The settings window, while it is open.
     settings: Option<SettingsWindow>,
+    /// What had the keyboard before one of these windows opened. It gets it back.
+    focus_before: Option<egui::Id>,
+    /// What had the keyboard when the mouse button was pressed. The press takes it away.
+    focus_at_press: Option<egui::Id>,
     /// The font of the text of the files. None for that of the system.
     text_font: Option<TextFont>,
     /// The comparisons that other anydiff commands send to this window.
@@ -83,6 +87,8 @@ impl App {
             sheet: false,
             about: None,
             settings: None,
+            focus_before: None,
+            focus_at_press: None,
             text_font: None,
             incoming: None,
             focused: false,
@@ -435,8 +441,21 @@ impl App {
                 i.consume_key(Modifiers::COMMAND, Key::Comma),
             )
         });
-        let overlay =
-            self.palette.is_some() || self.sheet || self.about.is_some() || self.settings.is_some();
+        let overlay = self.has_overlay();
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            self.focus_at_press = ctx.memory(|m| m.focused());
+        }
+        // In the frame that closes a window, egui still keeps the keyboard from what is under it.
+        if !overlay && self.focus_before.is_some() {
+            if crate::app::dialog_is_open(&ctx) {
+                ctx.request_repaint();
+            } else if let Some(id) = self.focus_before.take()
+                && ctx.memory(|m| m.focused().is_none())
+            {
+                // A command of the palette can have given it to a field, as that of Find.
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
         // A question of the tab, such as the one about unsaved edits, is answered first.
         let question = !overlay && crate::app::dialog_is_open(&ctx);
         if !overlay && !question {
@@ -506,7 +525,13 @@ impl App {
         }
         self.show_settings(&ctx);
         if let Some(command) = command.filter(|c| c.available(&context)) {
+            let clicked = ctx.input(|i| i.pointer.any_released());
+            let at_press = self.focus_at_press.filter(|_| clicked);
+            let focused = ctx.memory(|m| m.focused()).or(at_press);
             event = event.or(self.run_command(command, &ctx));
+            if !overlay && self.has_overlay() {
+                self.focus_before = focused;
+            }
         }
         // The text of the window has one size for all the tabs.
         self.zoom = self.tab().zoom();
@@ -583,6 +608,11 @@ impl App {
         if now != drawn || self.shown_in_strip(&strip) != index {
             ctx.request_repaint();
         }
+    }
+
+    /// True if the palette, the sheet of keys, the About window or the settings are open.
+    fn has_overlay(&self) -> bool {
+        self.palette.is_some() || self.sheet || self.about.is_some() || self.settings.is_some()
     }
 
     /// Draws the settings window, if it is open, and applies what it changes to every tab.

@@ -4265,6 +4265,47 @@ fn a_patch_of_a_link_and_of_a_new_file_of_a_folder() {
 }
 
 #[test]
+fn the_text_has_the_keyboard_again_after_a_window_closes() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    repo.write("a", "one\n").write("b", "two\n");
+    let mut harness = start_harness(App::start(), [1000.0, 640.0]);
+    open_and_edit(&mut harness, repo.path().join("a"), repo.path().join("b"));
+    let palette = Modifiers::COMMAND | Modifiers::SHIFT;
+    for (i, (modifiers, key)) in [
+        (Modifiers::COMMAND, Key::Comma),
+        (palette, Key::P),
+        (Modifiers::NONE, Key::F1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        press(&mut harness, modifiers, key);
+        press(&mut harness, Modifiers::NONE, Key::Escape);
+        type_text(&mut harness, &i.to_string());
+    }
+    // A click on Find in the palette gives the keyboard to its field.
+    press(&mut harness, palette, Key::P);
+    type_text(&mut harness, "find");
+    harness.get_by_label("Find").click();
+    harness.run();
+    type_text(&mut harness, "7");
+    let view = harness.state_mut().file_view().unwrap();
+    assert!(!view.text(Side::Right).contains('7'));
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    // The button of the title bar opens the settings too.
+    click_label(&mut harness, egui_phosphor::regular::GEAR);
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    type_text(&mut harness, "3");
+    let view = harness.state_mut().file_view().unwrap();
+    assert!(
+        view.text(Side::Right).contains("x0123"),
+        "{}",
+        view.text(Side::Right)
+    );
+}
+
+#[test]
 fn settings_apply_to_every_tab() {
     use egui::{Key, Modifiers};
     use egui_phosphor::regular as icon;
