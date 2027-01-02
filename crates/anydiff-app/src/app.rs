@@ -112,7 +112,9 @@ impl Folders {
             self.conflicts = Some(receiver);
         }
         let pairs = self.view.comparison.pairs.iter().cloned().enumerate();
-        let pairs = pairs.filter(|(_, pair)| is_counted(pair.status));
+        // A file that was saved can have counts whatever its status is.
+        let has_counts = |index| self.view.line_counts(index).is_some();
+        let pairs = pairs.filter(|(index, pair)| is_counted(pair.status) || has_counts(*index));
         self.counter = Some(LineCounter::start(self.sides(), pairs, options, ctx));
     }
 

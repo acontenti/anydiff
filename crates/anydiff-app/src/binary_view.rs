@@ -97,8 +97,22 @@ impl Zoom {
         self.keep_inside(view, largest);
     }
 
-    fn move_by(&mut self, delta: Vec2, view: Rect, largest: Vec2) {
-        self.center -= delta / (largest * self.scale(view.size(), largest));
+    /// Sets the points for each pixel. The middle of the view stays there.
+    fn scale_in_middle(&mut self, scale: f32, view: Rect, largest: Vec2) {
+        self.scale = Some(scale.clamp(MIN_PIXEL, MAX_PIXEL));
+        self.keep_inside(view, largest);
+    }
+
+    /// Moves the dragged `image` by `delta`, or the larger one where the dragged one fits.
+    fn move_by(&mut self, delta: Vec2, view: Rect, image: Vec2, largest: Vec2) {
+        let scale = self.scale(view.size(), image);
+        for axis in 0..2 {
+            let size = match image[axis] * scale > view.size()[axis] {
+                true => image[axis] * scale,
+                false => largest[axis] * self.scale(view.size(), largest),
+            };
+            self.center[axis] -= delta[axis] / size;
+        }
         self.keep_inside(view, largest);
     }
 
@@ -263,7 +277,7 @@ impl BinaryView {
     fn zoom_buttons(&mut self, ui: &mut Ui) {
         use egui_phosphor::regular as icon;
         let ppp = ui.ctx().pixels_per_point();
-        let (Some((view, image)), Some(scale)) = (self.view, self.image_scale(ppp)) else {
+        let (Some((view, _)), Some(scale)) = (self.view, self.image_scale(ppp)) else {
             return;
         };
         let mut to = None;
@@ -287,8 +301,7 @@ impl BinaryView {
         }
         if let Some(to) = to {
             let largest = self.largest();
-            self.zoom
-                .scale_at(to / ppp, view.center(), view, image, largest);
+            self.zoom.scale_in_middle(to / ppp, view, largest);
         }
     }
 
@@ -320,7 +333,8 @@ impl BinaryView {
             }
         }
         if response.dragged() && !self.moves_line {
-            self.zoom.move_by(response.drag_delta(), view, largest);
+            self.zoom
+                .move_by(response.drag_delta(), view, image, largest);
         }
     }
 
@@ -501,7 +515,12 @@ impl BinaryView {
         if self.moves_line || near(x, response.hover_pos()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
-        self.handle_view(ui, &response, left);
+        // The larger image is the one that is not only in the middle.
+        let larger = match right.x * right.y > left.x * left.y {
+            true => right,
+            false => left,
+        };
+        self.handle_view(ui, &response, larger);
         self.view = Some((view, left));
         let (images, x) = line_x(self);
         for (side, size) in [left, right].into_iter().enumerate() {
@@ -857,11 +876,22 @@ mod tests {
         zoom.scale_at(2.0, view.center(), view, small, image);
         assert!((zoom.center - center).length() < 1e-4);
         // A drag stops at the edge of the image.
-        zoom.move_by(vec2(9999.0, 9999.0), view, image);
+        zoom.scale_in_middle(4.0, view, image);
+        assert!((zoom.center - center).length() < 1e-4);
+        zoom.scale_in_middle(2.0, view, image);
+        zoom.move_by(vec2(9999.0, 9999.0), view, image, image);
         assert_eq!(zoom.place(view, image).min, view.min);
-        zoom.move_by(vec2(-10.0, -5.0), view, image);
+        zoom.move_by(vec2(-10.0, -5.0), view, image, image);
         let moved = zoom.place(view, image).min - view.min;
         assert!((moved - vec2(-10.0, -5.0)).length() < 0.1, "{moved}");
+        // A drag moves the image under the pointer as far as the pointer.
+        let half = image / 2.0;
+        zoom.scale_in_middle(4.0, view, image);
+        zoom.center = vec2(0.5, 0.5);
+        let before = zoom.place(view, half).min;
+        zoom.move_by(vec2(-20.0, -10.0), view, half, image);
+        let moved = zoom.place(view, half).min - before;
+        assert!((moved - vec2(-20.0, -10.0)).length() < 0.1, "{moved}");
     }
 
     #[test]
