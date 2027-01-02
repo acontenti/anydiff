@@ -6,8 +6,8 @@ use std::sync::mpsc::{Receiver, channel};
 use anydiff_core::content::{encode, missing_character};
 use anydiff_core::diff::diff_aligned;
 use anydiff_core::{
-    ChunkKind, DiffOptions, Merge, MergeChunk, MovedBlock, TextDiff, TextFormat, Whitespace,
-    moved_blocks,
+    ChunkKind, DiffOptions, Locator, Merge, MergeChunk, MovedBlock, TextDiff, TextFormat,
+    Whitespace, moved_blocks,
 };
 use egui::epaint::text::cursor::CCursor;
 use egui::text::Galley;
@@ -18,6 +18,7 @@ use egui::{
 use regex::Regex;
 
 use crate::binary_view::BinaryView;
+use crate::blame_column::{BlameColumns, WIDTH_IN_DIGITS};
 use crate::colors::Palette;
 use crate::commands::{Command, system_keys};
 use crate::editor::{Editor, Motion, Selection, TextChange, TrackedEdit};
@@ -583,6 +584,8 @@ struct Geometry {
     texts: Vec<Rect>,
     /// Line number columns: at the right edge of the first pane and at the left edge of the others.
     gutters: Vec<Rect>,
+    /// The author and date of the lines, between the line numbers and the text.
+    blames: Vec<Option<Rect>>,
     /// A second line number column at the right edge of a pane between two others.
     right_gutters: Vec<Option<Rect>>,
     /// The band between pane `k` and pane `k + 1`.
@@ -659,6 +662,12 @@ pub struct FileView {
     auto_wrap: bool,
     /// Left lines that stay visible when unchanged lines are collapsed, in order and apart.
     opened: Vec<Range<u32>>,
+    /// The commits of the lines, while they are shown.
+    blame: Option<BlameColumns>,
+    /// Where the two files are, for their blame. The app sets it.
+    pub file_sides: Option<[Locator; 2]>,
+    /// The versions of the file that a click on the blame compares. The app takes them.
+    pub commit_request: Option<[Locator; 2]>,
     /// Left and right lines that the user put side by side, in order.
     aligned: Vec<(u32, u32)>,
     /// The pane and the line that wait for a line of the other pane to go with.
@@ -881,6 +890,9 @@ impl FileView {
             menu_line: None,
             auto_wrap,
             opened: Vec::new(),
+            blame: None,
+            file_sides: None,
+            commit_request: None,
             aligned: Vec::new(),
             aligning: None,
             lines_of: [(u64::MAX, 0); 2],
@@ -959,6 +971,126 @@ impl FileView {
             .iter()
             .map(|fold| (fold.left, fold.lines))
             .collect()
+    }
+
+    /// True if the commits of the lines can be shown: the files are two sides with known places.
+    fn has_blame(&self) -> bool {
+        self.merge.is_none() && self.is_text() && self.file_sides.is_some()
+    }
+
+    /// Shows or hides the commits of the lines.
+    pub fn toggle_blame(&mut self, ctx: &egui::Context) {
+        if self.blame.take().is_some() {
+            return;
+        }
+        if let Some(sides) = self.file_sides.as_ref().filter(|_| self.has_blame()) {
+            let editors = [0, 1].map(|side| {
+                let pane = &self.panes[side];
+                (!self.has_no_file(side)).then_some(&pane.editor)
+            });
+            self.blame = Some(BlameColumns::start(sides, editors, ctx));
+            // The unified view has no place for it.
+            self.mode = ViewMode::SideBySide;
+        }
+    }
+
+    /// Takes the commits that were found. Without any, the blame closes with the error.
+    fn update_blame(&mut self) {
+        let Some(blame) = &mut self.blame else {
+            return;
+        };
+        if let Some(error) = blame.update([&self.panes[0].editor, &self.panes[1].editor]) {
+            self.blame = None;
+            self.message = Some(error);
+        }
+    }
+
+    /// The pane and the line of the blame under a point.
+    fn blame_at(&self, geometry: &Geometry, point: egui::Pos2) -> Option<(usize, usize)> {
+        let contains = |rect: &Option<Rect>| rect.is_some_and(|rect| rect.contains(point));
+        let pane = geometry.blames.iter().position(contains)?;
+        let row = (point.y - geometry.panes[pane].top()) / geometry.line_height;
+        let row = row + self.offsets[pane];
+        if row >= self.total_rows(pane) as f32 || self.fold_at(pane, geometry, point).is_some() {
+            return None;
+        }
+        Some((pane, self.line_at_row(pane, row).0))
+    }
+
+    /// Shows the commit of the line under the pointer, and opens it with a click. Returns true if
+    /// the pointer is on the blame.
+    fn handle_blame(
+        &mut self,
+        ui: &Ui,
+        response: &egui::Response,
+        geometry: &Geometry,
+        point: egui::Pos2,
+    ) -> bool {
+        let Some((pane, line)) = self.blame_at(geometry, point) else {
+            return false;
+        };
+        let Some(blame) = self.blame.as_ref().filter(|_| response.hovered()) else {
+            return false;
+        };
+        if let Some(commit) = blame.commit(pane, line) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            let commit = &commit.commit;
+            response.clone().on_hover_ui_at_pointer(|ui| {
+                ui.strong(&commit.summary);
+                ui.label(&commit.author_name);
+                let id = crate::history_panel::short(commit.id);
+                let date = crate::history_panel::readable_date(&commit.date_time());
+                ui.weak(format!("{date}  {id}"));
+            });
+            if response.clicked() {
+                self.commit_request = blame.versions(pane, line);
+            }
+        }
+        true
+    }
+
+    /// Draws the date and the author of the first of the lines of a commit.
+    fn draw_blame(
+        &self,
+        ui: &Ui,
+        side: usize,
+        geometry: &Geometry,
+        palette: &Palette,
+        lines: &[(usize, f32)],
+    ) {
+        let (Some(blame), Some(rect)) = (&self.blame, geometry.blames[side]) else {
+            return;
+        };
+        let painter = ui.painter_at(rect.shrink2(vec2(4.0, 0.0)));
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        let draw = |y: f32, text: String| {
+            let at = pos2(rect.left() + 4.0, y + geometry.line_height / 2.0);
+            let color = palette.line_number;
+            painter.text(at, Align2::LEFT_CENTER, text, font.clone(), color);
+        };
+        if blame.is_loading(side) {
+            draw(rect.top(), "Loading…".to_string());
+            return;
+        }
+        let mut before = None;
+        for &(line, y) in lines {
+            let commit = blame.commit(side, line);
+            let id = commit.map(|commit| commit.commit.id);
+            if before != Some(id) {
+                before = Some(id);
+                draw(
+                    y,
+                    match commit {
+                        Some(found) => {
+                            let date = found.commit.date_time();
+                            let day = date.split('T').next().unwrap_or_default();
+                            format!("{day}  {}", found.commit.author_name)
+                        }
+                        None => "Uncommitted".to_string(),
+                    },
+                );
+            }
+        }
     }
 
     /// Keeps left lines visible when unchanged lines are collapsed.
@@ -1137,6 +1269,7 @@ impl FileView {
         let mut display = self.display;
         let mut wrap = self.wraps();
         let auto = self.auto_wrap;
+        let (mut blame, has_blame) = (self.blame.is_some(), self.has_blame());
         egui::containers::menu::MenuButton::new(icon::SLIDERS_HORIZONTAL)
             .ui(ui, |ui| {
                 ui.checkbox(&mut display.whitespace, "Show whitespace");
@@ -1148,6 +1281,9 @@ impl FileView {
                 ui.checkbox(&mut display.sync_scroll, "Synchronize scrolling")
                     .on_hover_text("Scroll both sides together");
                 ui.checkbox(&mut display.moved_lines, "Detect moved lines");
+                let button = egui::Checkbox::new(&mut blame, "Show blame");
+                ui.add_enabled(has_blame, button)
+                    .on_hover_text("Author and date of each line");
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.label("Tab width");
@@ -1158,6 +1294,9 @@ impl FileView {
             })
             .0
             .on_hover_text("View options");
+        if blame != self.blame.is_some() {
+            self.toggle_blame(ui.ctx());
+        }
         if wrap != self.wraps() {
             display.wrap = wrap;
             self.auto_wrap = false;
@@ -1250,6 +1389,7 @@ impl FileView {
             }
             ScrollTogether => display.sync_scroll = !display.sync_scroll,
             MovedLines => display.moved_lines = !display.moved_lines,
+            Blame => self.toggle_blame(ctx),
             TabWidth2 => display.tab_width = 2,
             TabWidth4 => display.tab_width = 4,
             TabWidth8 => display.tab_width = 8,
@@ -3619,15 +3759,33 @@ impl FileView {
                 })
             })
             .collect();
+        let blame_width = WIDTH_IN_DIGITS * digit_width;
+        let blames: Vec<Option<Rect>> = gutters
+            .iter()
+            .enumerate()
+            .map(|(i, gutter)| {
+                let blame = self.blame.as_ref()?;
+                blame.is_shown(i).then(|| match i {
+                    0 => gutter
+                        .with_min_x(gutter.left() - blame_width)
+                        .with_max_x(gutter.left()),
+                    _ => gutter
+                        .with_min_x(gutter.right())
+                        .with_max_x(gutter.right() + blame_width),
+                })
+            })
+            .collect();
         let texts: Vec<Rect> = panes
             .iter()
             .zip(&gutters)
             .enumerate()
             .map(|(i, (rect, gutter))| {
+                let gutter = blames[i].map_or(*gutter, |blame| gutter.union(blame));
                 if i == 0 {
+                    let left = rect.left() + TEXT_MARGIN;
                     Rect::from_min_max(
-                        pos2(rect.left() + TEXT_MARGIN, rect.top()),
-                        pos2(gutter.left() - TEXT_MARGIN, rect.bottom()),
+                        pos2(left, rect.top()),
+                        pos2((gutter.left() - TEXT_MARGIN).max(left), rect.bottom()),
                     )
                 } else {
                     let right = match right_gutters[i] {
@@ -3651,6 +3809,7 @@ impl FileView {
             horizontal_bars: texts.iter().map(bar).collect(),
             panes,
             gutters,
+            blames,
             right_gutters,
             texts,
             middles,
@@ -3673,6 +3832,7 @@ impl FileView {
         if takes_focus {
             response.request_focus();
         }
+        self.update_blame();
         let geometry = self.geometry(ui, rect);
         self.update_rows(&geometry);
         self.open_at_cursor(&geometry);
@@ -4107,6 +4267,9 @@ impl FileView {
         let Some(side) = side else {
             return;
         };
+        if self.handle_blame(ui, response, geometry, point) && !response.dragged() {
+            return;
+        }
         let fold = self.fold_at(side, geometry, point);
         if fold.is_some() && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -4622,6 +4785,9 @@ impl FileView {
         }
         let gutter = geometry.gutters[i];
         painter.rect_filled(gutter, 0.0, palette.gutter);
+        if let Some(blame) = geometry.blames[i] {
+            painter.rect_filled(blame, 0.0, palette.gutter);
+        }
         let right_gutter = geometry.right_gutters[i];
         if let Some(right_gutter) = right_gutter {
             painter.rect_filled(right_gutter, 0.0, palette.gutter);
@@ -4676,6 +4842,7 @@ impl FileView {
             painter.rect_filled(line_rect, 0.0, current_line_color);
         }
         let first = self.line_at_row(side, offset).0;
+        let mut shown = Vec::new();
         for line in first..editor.lines().len() {
             let y = y_of(line as u32);
             if y > rect.bottom() {
@@ -4691,6 +4858,7 @@ impl FileView {
                 }
                 continue;
             }
+            shown.push((line, y));
             let text = editor.line(line);
             let height = crate::text::wrapped_rows(text, wrap) as f32 * line_height;
             let line_rect = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), height));
@@ -4800,6 +4968,8 @@ impl FileView {
                 self.paint_moved_label(ui, &text_painter, side, other, at, line_height);
             }
         }
+
+        self.draw_blame(ui, side, geometry, palette, &shown);
 
         // Each block has an edge above and below it, which continue the edges of the band,
         // and an edge with round corners where it ends.

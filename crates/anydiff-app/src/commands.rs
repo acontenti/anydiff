@@ -59,6 +59,7 @@ pub enum Command {
     WrapLines,
     ScrollTogether,
     MovedLines,
+    Blame,
     TabWidth2,
     TabWidth4,
     TabWidth8,
@@ -93,7 +94,7 @@ use Command::*;
 
 impl Command {
     /// Every command, in the order of the sheet.
-    pub const ALL: [Command; 60] = [
+    pub const ALL: [Command; 61] = [
         Palette,
         Shortcuts,
         NewTab,
@@ -149,6 +150,7 @@ impl Command {
         WrapLines,
         ScrollTogether,
         MovedLines,
+        Blame,
         TabWidth2,
         TabWidth4,
         TabWidth8,
@@ -214,6 +216,7 @@ impl Command {
             WrapLines => "Toggle line wrap",
             ScrollTogether => "Toggle synchronized scrolling",
             MovedLines => "Toggle moved line detection",
+            Blame => "Toggle blame",
             TabWidth2 => "Tab width: 2",
             TabWidth4 => "Tab width: 4",
             TabWidth8 => "Tab width: 8",
@@ -237,7 +240,7 @@ impl Command {
             | ApplyNonConflicting => "Text",
             SideBySide | Unified | CollapseUnchanged | CompareWhitespace | TrimWhitespace
             | IgnoreWhitespace | IgnoreLineEndings | IgnoreCase | ShowWhitespace | WrapLines
-            | ScrollTogether | MovedLines | TabWidth2 | TabWidth4 | TabWidth8 => "View",
+            | ScrollTogether | MovedLines | Blame | TabWidth2 | TabWidth4 | TabWidth8 => "View",
         }
     }
 
@@ -341,6 +344,7 @@ impl Command {
             SideBySide | Unified | CollapseUnchanged | CompareWhitespace | TrimWhitespace
             | IgnoreWhitespace | IgnoreLineEndings | IgnoreCase | MovedLines | CopyPatch
             | SavePatch => c.file && c.text && !c.merge,
+            Blame => c.file && c.text && !c.merge && c.sides,
             ApplyNonConflicting | LeaveOut => c.merge,
         }
     }

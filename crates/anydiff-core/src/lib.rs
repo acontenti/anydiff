@@ -16,7 +16,7 @@ pub use compare::{CompareOptions, Comparison, Pair, PairedBy, Status};
 pub use content::{Content, LineEnding, TextFormat};
 pub use diff::{DiffOptions, Hunk, LinePattern, Span, TextDiff, Whitespace};
 pub use gix::ObjectId;
-pub use history::{CommitDetails, CommitInfo, HistoryEntry, HistoryOptions};
+pub use history::{Blame, BlameCommit, CommitDetails, CommitInfo, HistoryEntry, HistoryOptions};
 pub use locator::{Locator, Rev, parse_sides, sides_of_one};
 pub use merge::{ChunkKind, Merge, MergeChunk};
 pub use moved::{MovedBlock, moved_blocks};

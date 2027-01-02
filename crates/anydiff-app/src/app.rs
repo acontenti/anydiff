@@ -331,6 +331,8 @@ pub struct Session {
     pub(crate) tab_event: Option<TabEvent>,
     /// A command that the title bar asks for, such as the sheet of keys. The tabs take it.
     pub(crate) command: Option<Command>,
+    /// Two versions of a file to compare in a new tab. The tabs take them.
+    pub(crate) new_comparison: Option<[Locator; 2]>,
     /// The title of the window for this tab.
     pub(crate) window_title: String,
     /// Options of every file comparison that opens. They follow the toolbar of the file view.
@@ -406,6 +408,7 @@ impl Session {
             strip_index: 0,
             tab_event: None,
             command: None,
+            new_comparison: None,
             window_title: "anydiff".to_string(),
             options: DiffOptions::default(),
             given_options: None,
@@ -1160,6 +1163,7 @@ impl Session {
         if let Screen::Ready { folders, file } = &mut self.screen {
             if let Some(view) = file {
                 view.tools = tools;
+                view.file_sides.clone_from(&self.file_sides);
             }
             if let Some(folders) = folders {
                 folders.view.tools = tools;
@@ -1204,6 +1208,7 @@ impl Session {
                     if let Some(view) = file {
                         view.show(ui);
                         change = view.change_request.take();
+                        self.new_comparison = view.commit_request.take();
                         step_file = view.step_past_end.take().filter(|_| folders.is_some());
                         return;
                     }
@@ -2019,6 +2024,25 @@ impl Session {
 
     /// A new tab that opens a comparison sent by another anydiff command,
     /// or the start screen if it has no sides.
+    /// A new tab with two versions of a file, which can be missing. It is not added to the recent
+    /// list.
+    pub(crate) fn comparison_tab(&self, sides: [Locator; 2], ctx: &egui::Context) -> Session {
+        let mut tab = self.new_start();
+        let request = Request {
+            compare: CompareOptions::default(),
+            sides: sides.to_vec(),
+            output: None,
+            over_folders: false,
+            missing_ok: true,
+            remember: false,
+            texts: Texts::default(),
+            refresh: false,
+            from_list: false,
+        };
+        tab.open(request, ctx);
+        tab
+    }
+
     pub(crate) fn incoming(&self, open: Open, ctx: &egui::Context) -> Session {
         let mut tab = self.new_tab();
         let sides: Vec<String> = open.sides.iter().map(ToString::to_string).collect();

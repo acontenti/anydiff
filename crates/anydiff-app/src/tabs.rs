@@ -527,6 +527,11 @@ impl App {
             }
             _ => {}
         }
+        if let Some(sides) = self.tab_mut().new_comparison.take() {
+            let tab = self.tab().comparison_tab(sides, &ctx);
+            self.tabs.push(tab);
+            self.select(self.tabs.len() - 1, &ctx);
+        }
         self.remove_closed_tabs(&ctx);
         // The next time that the window closes, it asks about every tab again.
         if std::mem::take(&mut self.tab_mut().stay_open) {

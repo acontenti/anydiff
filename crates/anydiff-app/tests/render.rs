@@ -1981,6 +1981,54 @@ fn find_in_the_files_of_folders() {
 }
 
 #[test]
+fn blame_shows_the_commits_of_the_lines() {
+    let repo = anydiff_testutil::TestRepo::new();
+    let first: String = (1..=12).map(|i| format!("line {i}\n")).collect();
+    repo.write("a.txt", &first).commit("Add the file");
+    let second = first.replace("line 4\n", "line four\n");
+    repo.write("a.txt", &second)
+        .commit("Write a number in letters");
+    repo.write("a.txt", &second.replace("line 9\n", "line nine\n"));
+    let path = repo.path().join("a.txt");
+    let mut harness = start_harness(App::start(), [1100.0, 420.0]);
+    let sides = [
+        format!("{}@HEAD", path.display()),
+        path.display().to_string(),
+    ];
+    open_from_start(&mut harness, &sides[0], &sides[1]);
+    press(
+        &mut harness,
+        egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+        egui::Key::P,
+    );
+    type_text(&mut harness, "toggle blame");
+    harness.key_press(egui::Key::Enter);
+    let wait = |harness: &mut Harness<'_, App>| {
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(20));
+            harness.run();
+        }
+    };
+    wait(&mut harness);
+    save(&mut harness, "blame");
+
+    // The commit of a line is in its tooltip, and a click compares it in a new tab.
+    let line_four = egui::pos2(640.0, 169.0);
+    harness.hover_at(line_four);
+    wait(&mut harness);
+    harness.get_by_label("Write a number in letters");
+    save(&mut harness, "blame_tooltip");
+    let tabs = harness.state().tabs().0.len();
+    click(&mut harness, line_four);
+    wait_until_loaded(&mut harness);
+    assert_eq!(harness.state().tabs().0.len(), tabs + 1);
+    let view = harness.state_mut().file_view().unwrap();
+    assert_eq!(view.change_count(), 1);
+    assert_eq!(view.text(Side::Right), second);
+    save(&mut harness, "blame_commit");
+}
+
+#[test]
 fn folder_name_filter() {
     let (_repo, app) = folder_app();
     let mut harness = start_harness(app, [900.0, 300.0]);

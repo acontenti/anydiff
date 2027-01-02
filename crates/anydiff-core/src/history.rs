@@ -14,6 +14,10 @@ use crate::source::{
 };
 use crate::{Error, Result};
 
+mod blame;
+
+pub use blame::{Blame, BlameCommit, blame};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitInfo {
     pub id: ObjectId,

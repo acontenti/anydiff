@@ -3,6 +3,7 @@ mod about;
 mod alt_codes;
 mod app;
 pub mod binary_view;
+mod blame_column;
 mod colors;
 pub mod commands;
 mod editor;

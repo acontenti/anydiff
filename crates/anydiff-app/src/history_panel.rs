@@ -174,22 +174,11 @@ impl HistoryPanel {
 
     fn versions(&self, point: &Point, old_path: &str, path: &str) -> Option<[Locator; 2]> {
         let root = &self.listed.as_ref()?.root;
-        // The paths of the entries have `/` between folders: the separators of the system here.
-        let native = |path: &str| -> PathBuf {
-            root.join(Path::new(path).components().collect::<PathBuf>())
-        };
-        let (old, new) = (native(old_path), native(path));
+        let (old, new) = (in_root(root, old_path), in_root(root, path));
         Some(match point {
             Point::Unstaged => [Locator::at_rev(old, "index"), Locator::disk(new)],
             Point::Staged => [Locator::at_rev(old, "HEAD"), Locator::at_rev(new, "index")],
-            Point::Commit(commit) => {
-                let id = short(commit.id);
-                let parent = match commit.parents.first() {
-                    Some(parent) => short(*parent),
-                    None => format!("{id}^"),
-                };
-                [Locator::at_rev(old, &parent), Locator::at_rev(new, &id)]
-            }
+            Point::Commit(commit) => commit_versions(root, commit, old_path, path),
         })
     }
 
@@ -661,13 +650,37 @@ fn list(locator: &Locator) -> Result<Listed, String> {
     })
 }
 
-fn short(id: ObjectId) -> String {
+/// A path of a repository, which has `/` between folders, with the separators of the system.
+fn in_root(root: &Path, path: &str) -> PathBuf {
+    root.join(Path::new(path).components().collect::<PathBuf>())
+}
+
+/// A file in the first parent of a commit and in the commit. The version before a commit without
+/// a parent does not exist.
+pub(crate) fn commit_versions(
+    root: &Path,
+    commit: &CommitInfo,
+    old_path: &str,
+    path: &str,
+) -> [Locator; 2] {
+    let id = short(commit.id);
+    let parent = match commit.parents.first() {
+        Some(parent) => short(*parent),
+        None => format!("{id}^"),
+    };
+    [
+        Locator::at_rev(in_root(root, old_path), &parent),
+        Locator::at_rev(in_root(root, path), &id),
+    ]
+}
+
+pub(crate) fn short(id: ObjectId) -> String {
     let id = id.to_string();
     id[..SHORT_ID.min(id.len())].to_string()
 }
 
 /// `2026-01-31T14:05:09+01:00` as `2026-01-31 14:05:09 +01:00`.
-fn readable_date(date: &str) -> String {
+pub(crate) fn readable_date(date: &str) -> String {
     match (date.get(..10), date.get(11..19), date.get(19..)) {
         (Some(day), Some(time), Some(zone)) => format!("{day} {time} {zone}"),
         _ => date.to_string(),
