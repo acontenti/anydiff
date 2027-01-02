@@ -358,7 +358,10 @@ impl IndexStatCache {
 
 /// The index stat of a file on disk. On Windows it has only times and size, as in gix, so the scan metadata is enough.
 #[cfg(windows)]
-fn disk_stat(path: &Path, metadata: Option<&fs::Metadata>) -> Option<gix::index::entry::Stat> {
+pub(crate) fn disk_stat(
+    path: &Path,
+    metadata: Option<&fs::Metadata>,
+) -> Option<gix::index::entry::Stat> {
     use std::time::UNIX_EPOCH;
     let Some(meta) = metadata else {
         let meta = gix::index::fs::Metadata::from_path_no_follow(path).ok()?;
@@ -376,7 +379,10 @@ fn disk_stat(path: &Path, metadata: Option<&fs::Metadata>) -> Option<gix::index:
 }
 
 #[cfg(not(windows))]
-fn disk_stat(path: &Path, _metadata: Option<&fs::Metadata>) -> Option<gix::index::entry::Stat> {
+pub(crate) fn disk_stat(
+    path: &Path,
+    _metadata: Option<&fs::Metadata>,
+) -> Option<gix::index::entry::Stat> {
     let meta = gix::index::fs::Metadata::from_path_no_follow(path).ok()?;
     gix::index::entry::Stat::from_fs(&meta).ok()
 }

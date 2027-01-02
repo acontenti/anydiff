@@ -20,7 +20,7 @@ The About window shows the version, the copyright, the link to the repository an
 - The `+` button of the title bar, or Ctrl+T, opens a new tab with the start screen, filled with the sides of the comparison shown.
 - The button with two arrows, at the left of the toolbar, swaps the left and right sides.
 - The title bar shows the tabs, also when there is only one. Click a tab, or press Ctrl+Tab and Ctrl+Shift+Tab, to show it. Ctrl+W, the cross inside a tab or a middle click closes it. Closing the last tab leaves an empty start screen. A dot marks a tab with unsaved edits, and closing it, or the window, asks about them first. Ctrl+Shift+T opens again the tabs closed last, the last one first, with the files of the folders that were open. A window that a merge tool waits for has only its merge.
-- A folder comparison is a group of tabs in one box. Its first tab shows the folders, and each file opened from them has a smaller tab after it, in the same box. The cross of the first tab closes the whole group, and asks first if files are open in it. Swapping or changing a side of the folders opens the same files again in the new folders.
+- A folder comparison is a group of tabs in one box. Its first tab shows the folders, and each file opened from them has a smaller tab after it, in the same box. The cross of the first tab closes the whole group, and asks first if files are open in it. The files of a list of conflicts are a group too. Swapping or changing a side of the folders opens the same files again in the new folders.
 - The folder button in the header of a side replaces that side with another file or folder. A side that does not open leaves the comparison as it is and shows the error.
 - In a file comparison the same dialog has a "Pasted text" tab: the text pasted or typed there replaces the side, read-only, with the syntax colors of the file on the other side. It is not added to the recent list.
 - Files dropped on the start screen fill the fields. Two files or folders dropped on a comparison open a new comparison of them. One file asks which side it replaces.
@@ -95,10 +95,13 @@ The menu bar has the commands of the window with their keys. These are different
 ## Conflicts of a repository
 
 - `anydiff --conflicts` opens the list of the files that a merge, a rebase or a cherry-pick left with conflicts. The folder comparison of a working tree has a button with their number that opens the same list.
-- Each file has its state, with the names of `git status`, and says if the file on disk has conflict markers, or unresolved changes: lines of the base where a side has others. Click a file to open it as a merge of ours, the base and theirs. The result is saved to the file on disk, with its line breaks. If that file was changed after the merge, the first save asks before it replaces the file. The two sides of a binary file open as a comparison.
-- A file that one side deleted opens as the comparison of the base with the other side. Keep it with `git add`, or delete it with `git rm`.
-- anydiff does not change the repository. "Copy git add command" copies the command that marks the files without conflict markers as resolved.
-- The list is read again when its tab or the window comes back to the front, and with the round arrow.
+- Each file has what ours and theirs did to it, and its status. The headers of the two columns have the names of the branches.
+- `Merged` is a file without conflict markers and with every change resolved, that was written after the merge. The index does not have it yet. `Resolved` is a file that was added to the index during this merge or rebase, and that did not change since. Every other file is `Unresolved`, also a binary file and a file that one side deleted.
+- Double-click a file, or press Enter, to open it in a file tab of the group. The list stays at the left of the file, as with folders: a click there opens another file, and Alt+Down and Alt+Up go to the next and the previous one.
+- A file opens as a merge of ours, the base and theirs. The result is saved to the file on disk, with its line breaks. If that file was changed after the merge, the first save asks before it replaces the file. The two sides of a binary file open as a comparison.
+- A file that one side deleted opens as the comparison of the base with the other side. To accept the deletion, delete the file on disk and mark it as resolved.
+- `Mark as resolved` runs `git add` for the file. An open merge with edits is saved first. If the conflict does not look resolved, a question comes first. It is the only command of anydiff that changes the index of a repository.
+- The list is read again when its tab or the window comes back to the front, and with F5.
 
 ## Editing
 

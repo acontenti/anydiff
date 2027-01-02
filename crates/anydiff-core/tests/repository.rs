@@ -120,3 +120,39 @@ fn the_details_and_the_files_of_a_commit() {
     );
     assert_eq!(files("v1~1"), [(Status::OnlyRight, "a.txt".to_string())]);
 }
+
+#[test]
+fn the_command_that_left_conflicts_and_the_names_of_its_sides() {
+    let repo = TestRepo::new();
+    repo.write("a.txt", "base\n").commit("base");
+    repo.branch("topic").checkout("topic");
+    repo.write("a.txt", "topic\n");
+    let topic = repo.commit("topic");
+    repo.checkout("main");
+    repo.write("a.txt", "main\n").commit("main");
+    let found = || {
+        let (repo, _) = Repository::discover(&repo.path()).unwrap();
+        let operation = repo.operation()?;
+        Some((operation.name, repo.side_names(&operation)))
+    };
+    let names = |ours: &str, theirs: &str| [Some(ours.to_string()), Some(theirs.to_string())];
+    assert_eq!(found(), None);
+    repo.git_fails(&["merge", "topic"]);
+    assert_eq!(found(), Some(("Merge", names("main", "topic"))));
+    repo.git(&["merge", "--abort"]);
+    repo.git_fails(&["cherry-pick", "topic"]);
+    assert_eq!(found(), Some(("Cherry-pick", names("main", "topic"))));
+    repo.git(&["cherry-pick", "--abort"]);
+    // The commits of the branch that moves are theirs.
+    repo.checkout("topic");
+    for backend in ["--merge", "--apply"] {
+        repo.git_fails(&["rebase", backend, "main"]);
+        assert_eq!(found(), Some(("Rebase", names("main", "topic"))));
+        repo.git(&["rebase", "--abort"]);
+    }
+    // A commit without a name
+    repo.checkout("main");
+    repo.git(&["branch", "-D", "topic"]);
+    repo.git_fails(&["merge", topic.trim()]);
+    assert_eq!(found(), Some(("Merge", names("main", &topic.trim()[..8]))));
+}

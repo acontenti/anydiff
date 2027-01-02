@@ -12,6 +12,16 @@ pub struct Tools {
     pub files: Option<bool>,
     /// Whether the history is shown, if the comparison has one.
     pub history: Option<bool>,
+    /// How far the conflict of the file is, if it has one.
+    pub resolve: Option<Resolve>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resolve {
+    Unresolved,
+    /// `git add` runs.
+    Adding,
+    Resolved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +29,7 @@ pub enum Tool {
     Swap,
     Files,
     History,
+    Resolve,
 }
 
 impl Tools {
@@ -38,6 +49,19 @@ impl Tools {
             .on_hover_text("History")
             .clicked()
             .then_some(Tool::History)
+    }
+
+    /// Draws the button that marks a file with a conflict as resolved.
+    pub fn resolve_button(&self, ui: &mut Ui) -> Option<Tool> {
+        let state = self.resolve?;
+        let text = match state {
+            Resolve::Resolved => format!("{}  Resolved", icon::CHECK_CIRCLE),
+            _ => format!("{}  Mark as resolved", icon::CHECK),
+        };
+        ui.add_enabled(state == Resolve::Unresolved, egui::Button::new(text))
+            .on_hover_text("git add")
+            .clicked()
+            .then_some(Tool::Resolve)
     }
 
     /// Draws the button that swaps the sides, if they can be swapped.

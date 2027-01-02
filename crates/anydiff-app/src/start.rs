@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use anydiff_core::Locator;
 use egui::{RichText, Ui};
 
-use crate::conflicts::{ConflictList, NewTab};
 use crate::point_picker::{PickerAction, PointPicker, RecentRepos};
 
 /// Most comparisons kept in the recent list.
@@ -28,10 +27,6 @@ pub struct StartScreen {
     pub about: bool,
     /// When the command started that gave the left side.
     pub(crate) left_started: Option<std::time::SystemTime>,
-    /// The files with conflicts of a repository, shown in the place of the fields.
-    pub conflicts: Option<Box<ConflictList>>,
-    /// The versions of a file with a conflict to open. The app takes them.
-    pub(crate) new_tab: Option<Box<NewTab>>,
 }
 
 impl StartScreen {
@@ -78,9 +73,6 @@ impl StartScreen {
     /// one path goes to the first empty field, or to the right side if none is empty.
     pub fn drop_paths(&mut self, paths: &[PathBuf]) {
         let text = |p: &PathBuf| p.display().to_string();
-        if !paths.is_empty() {
-            self.conflicts = None;
-        }
         match paths {
             [] => {}
             [one] => {
@@ -114,10 +106,6 @@ impl StartScreen {
     /// A merge of the recent list has the file of the result after them.
     pub fn show(&mut self, ui: &mut Ui, recents: &mut Recents) -> Option<Vec<String>> {
         use egui_phosphor::regular as icon;
-        if let Some(conflicts) = &mut self.conflicts {
-            self.new_tab = conflicts.show(ui).map(Box::new);
-            return None;
-        }
         let mut open = None;
         let width = ui.available_width().min(720.0);
         let margin = (ui.available_width() - width) / 2.0;

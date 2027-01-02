@@ -5,13 +5,14 @@ use gix::ObjectId;
 use gix::bstr::ByteSlice;
 use gix::object::tree::EntryKind;
 use gix::revision::walk::Sorting;
+use gix::state::InProgress;
 use gix::traverse::commit::simple::CommitTimeOrder;
 
 use crate::compare::{CompareOptions, Pair, Status, compare_trees};
 use crate::history::{
     CommitDetails, CommitInfo, commit_details, commit_info, parents, shallow_commits,
 };
-use crate::source::{discover, find_revision, git_err, tree_files};
+use crate::source::{discover, disk_stat, find_revision, git_err, tree_files};
 use crate::{Error, Result};
 
 /// A Git repository with a working tree, to list the branches, tags and commits a side can show.
@@ -52,6 +53,11 @@ impl Conflict {
         self.stages[1].is_some() && self.stages[2].is_some()
     }
 
+    /// The name of the file, without its folder.
+    pub fn name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+
     /// The state of the file, as `git status` names it.
     pub fn state(&self) -> &'static str {
         match self.stages.map(|stage| stage.is_some()) {
@@ -66,13 +72,98 @@ impl Conflict {
     }
 }
 
+/// A merge, a rebase or a similar command that waits for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Operation {
+    /// The name of the command, as `Merge`.
+    pub name: &'static str,
+    /// The commits of ours and theirs. None if they are not known.
+    pub sides: [Option<ObjectId>; 2],
+    /// The branch that a rebase moves. Its commits are theirs.
+    pub branch: Option<String>,
+}
+
 impl Repository {
+    /// The command that waits for the user, if there is one that can leave conflicts.
+    pub fn operation(&self) -> Option<Operation> {
+        let repo = self.repo.to_thread_local();
+        let read = |file: &str| std::fs::read_to_string(repo.git_dir().join(file)).ok();
+        let id = |file: &str| ObjectId::from_hex(read(file)?.lines().next()?.as_bytes()).ok();
+        let head = || Some(repo.head_id().ok()?.detach());
+        let (name, sides) = match repo.state()? {
+            InProgress::Merge => ("Merge", [head(), id("MERGE_HEAD")]),
+            InProgress::CherryPick | InProgress::CherryPickSequence => {
+                ("Cherry-pick", [head(), id("CHERRY_PICK_HEAD")])
+            }
+            InProgress::Revert | InProgress::RevertSequence => ("Revert", [head(), None]),
+            InProgress::Rebase | InProgress::RebaseInteractive | InProgress::ApplyMailboxRebase => {
+                let onto = id("rebase-merge/onto").or_else(|| id("rebase-apply/onto"));
+                ("Rebase", [onto, id("REBASE_HEAD")])
+            }
+            InProgress::ApplyMailbox => ("Apply patches", [head(), None]),
+            InProgress::Bisect => return None,
+        };
+        let branch = read("rebase-merge/head-name").or_else(|| read("rebase-apply/head-name"));
+        let branch = branch.and_then(|name| {
+            let name = name.trim().strip_prefix("refs/heads/")?;
+            Some(name.to_string())
+        });
+        Some(Operation {
+            name,
+            sides,
+            branch,
+        })
+    }
+
+    /// The names of ours and theirs: a branch of the commit, or else its short hash.
+    pub fn side_names(&self, operation: &Operation) -> [Option<String>; 2] {
+        let repo = self.repo.to_thread_local();
+        // The commits of the branches are not read, as there can be thousands.
+        let branch = |id: ObjectId| {
+            let references = repo.references().ok()?;
+            let local = references.local_branches().ok()?;
+            let remote = references.remote_branches().ok()?;
+            let mut all = local.chain(remote).filter_map(|reference| reference.ok());
+            let found = all.find(|reference| {
+                let target = reference.try_id();
+                target.is_some_and(|target| target == id)
+            })?;
+            Some(found.name().shorten().to_string())
+        };
+        let name = |id: ObjectId| {
+            let head = self.head_branch().filter(|_| self.head() == Some(id));
+            let name = head.or_else(|| branch(id));
+            name.unwrap_or_else(|| id.to_hex_with_len(8).to_string())
+        };
+        let [ours, theirs] = operation.sides;
+        let theirs = match &operation.branch {
+            Some(branch) => Some(branch.clone()),
+            None => theirs.map(name),
+        };
+        [ours.map(name), theirs]
+    }
+
     /// True if a file on disk was written after the command that left the conflicts ended. Git
     /// writes the message of the commit after the files. None if there is no message to tell it.
     pub fn is_edited_since_conflict(&self, path: &Path) -> Option<bool> {
         let message = self.repo.to_thread_local().git_dir().join("MERGE_MSG");
         let time = |path: &Path| path.metadata().and_then(|file| file.modified()).ok();
         Some(time(path)? > time(&message)?)
+    }
+
+    /// True if the index has a file as it is on disk, by the size and the times of the file, or if
+    /// both do not have it. `path` is relative to the working tree, with `/`.
+    pub fn is_staged(&self, path: &str) -> bool {
+        let repo = self.repo.to_thread_local();
+        let Ok(index) = repo.index_or_empty() else {
+            return false;
+        };
+        let disk = disk_stat(&self.root.join(path), None);
+        match (index.entry_by_path(path.into()), disk) {
+            (Some(entry), Some(disk)) => entry.stat.matches(&disk, Default::default()),
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     /// The files with a conflict, sorted by path.

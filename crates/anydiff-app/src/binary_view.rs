@@ -403,11 +403,10 @@ impl BinaryView {
                 ui.separator();
                 self.zoom_buttons(ui);
             }
-            if tools.history.is_some() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    tool = tool.or(tools.history_button(ui));
-                });
-            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                tool = tool.or(tools.history_button(ui));
+                tool = tool.or(tools.resolve_button(ui));
+            });
         });
         ui.separator();
         match self.mode {

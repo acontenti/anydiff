@@ -1,6 +1,7 @@
 //! The window: tabs that each hold a comparison, and the preferences they share.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -13,6 +14,7 @@ use egui::{Key, Modifiers, Ui};
 use crate::about::About;
 use crate::app::{ClosedTab, Loaded, Session, StripTab, TabEvent, TabTarget};
 use crate::commands::{Command, Context};
+use crate::conflicts::ConflictList;
 use crate::file_view::{FileView, ViewMode};
 use crate::folder_view::FolderView;
 use crate::history_panel::HistoryPanel;
@@ -140,7 +142,16 @@ impl App {
             self.tab_mut().take_side(side, open.started, ctx);
             return;
         }
-        let tab = self.tab().incoming(open, ctx);
+        let tab = match &open.conflicts {
+            Some(path) => {
+                let found = anydiff_core::Repository::discover(path).ok();
+                if found.is_some_and(|(repo, _)| self.show_conflicts_of(repo.root(), ctx)) {
+                    return;
+                }
+                self.tab().conflicts_tab(ConflictList::new(path))
+            }
+            None => self.tab().incoming(open, ctx),
+        };
         if self.tabs.len() == 1 && self.tab().is_empty_start() {
             self.tabs.clear();
             self.active = 0;
@@ -153,6 +164,17 @@ impl App {
             ));
         }
         self.select(last, ctx);
+    }
+
+    /// Shows the tab that lists the conflicts of the repository with the working tree `root`.
+    /// Returns false if there is none.
+    fn show_conflicts_of(&mut self, root: &Path, ctx: &egui::Context) -> bool {
+        let mut tabs = self.tabs.iter_mut();
+        let Some(index) = tabs.position(|tab| tab.show_conflicts_of(root, ctx)) else {
+            return false;
+        };
+        self.select(index, ctx);
+        true
     }
 
     /// Opens the comparisons that arrived, and brings the window to the front for them.
@@ -495,7 +517,13 @@ impl App {
                 self.select(self.tabs.len() - 1, &ctx);
             }
             Some(TabEvent::Reopen) => {
-                if let Some(closed) = self.closed.pop() {
+                let mut closed = self.closed.pop();
+                if let Some(ClosedTab::Conflicts(root)) = &closed
+                    && self.show_conflicts_of(root, &ctx)
+                {
+                    closed = None;
+                }
+                if let Some(closed) = closed {
                     let tab = self.tab().reopen(closed, &ctx);
                     // An empty start screen gives its place to the tab.
                     if self.tabs.len() == 1 && self.tab().is_empty_start() {
@@ -527,15 +555,10 @@ impl App {
             }
             _ => {}
         }
-        if let Some(new) = self.tab_mut().new_comparison.take() {
-            // A conflict that a tab merges already is shown in its tab.
-            let merges = self.tabs.iter().position(|tab| tab.merges(&new));
-            let index = merges.unwrap_or_else(|| {
-                let tab = self.tab().comparison_tab(new, &ctx);
-                self.tabs.push(tab);
-                self.tabs.len() - 1
-            });
-            self.select(index, &ctx);
+        if let Some(sides) = self.tab_mut().new_comparison.take() {
+            let tab = self.tab().comparison_tab(sides, &ctx);
+            self.tabs.push(tab);
+            self.select(self.tabs.len() - 1, &ctx);
         }
         if let Some(path) = self.tab_mut().list_conflicts.take() {
             let open = Open {

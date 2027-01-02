@@ -12,7 +12,7 @@ A desktop tool to compare and merge files and folders. Each side is a path on di
 - Side by side and unified views, with syntax colors and changed words marked.
 - Free editing of files on disk. The comparison is updated while you type.
 - Three-way merge with a choice for each change. It also works as the merge tool of Git.
-- A list of the files with merge conflicts of a repository. Each one opens as a merge.
+- A list of the files with merge conflicts of a repository. Each one opens as a merge, and a button marks it as resolved.
 - Folder comparison that finds moved and renamed files. Each file opens in a tab of the folder's group.
 - Search in all the files of a folder comparison.
 - Rules that leave out files or pair files at different paths.

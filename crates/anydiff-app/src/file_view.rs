@@ -291,6 +291,8 @@ struct MergeState {
     base_lines: Vec<Range<usize>>,
     /// Changes left to do when the result was last saved. None before the first save.
     saved_unresolved: Option<usize>,
+    /// The version of the text of the result when the merge opened.
+    opened_version: u64,
     /// `choices` and `ranges` at each depth of the undo history of the result, so that undo and
     /// redo bring back what was chosen and where.
     history: Vec<MergePoint>,
@@ -326,6 +328,7 @@ impl MergeState {
             base: base.to_string(),
             base_lines,
             saved_unresolved: None,
+            opened_version: 0,
             seen_moves: 0,
         };
         state.ranges = state
@@ -892,6 +895,10 @@ impl FileView {
         view.merge = Some(MergeState::new(merge, &base));
         view.merge_version = u64::MAX;
         view.refresh_merge();
+        let version = view.panes[1].editor.version();
+        if let Some(merge) = &mut view.merge {
+            merge.opened_version = version;
+        }
         view
     }
 
@@ -2279,6 +2286,20 @@ impl FileView {
         self.merge.as_ref().map_or(0, MergeState::unresolved)
     }
 
+    /// True if the merge is as it opened: without a choice and without an edit of the result.
+    pub(crate) fn is_untouched_merge(&self) -> bool {
+        self.merge.as_ref().is_some_and(|merge| {
+            let mut choices = merge.choices.iter().zip(&merge.changes);
+            merge.opened_version == self.panes[1].editor.version()
+                && choices.all(|(choice, change)| *choice == MergeState::open(change.kind))
+        })
+    }
+
+    /// True if a question about saving is open.
+    pub(crate) fn asks(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     /// True if the merge result was saved with every change applied or resolved,
     /// and has no edits since.
     pub fn merge_succeeded(&self) -> bool {
@@ -3133,6 +3154,7 @@ impl FileView {
                     self.tool_request = self.tool_request.or(self.tools.history_button(ui));
                     ui.separator();
                 }
+                self.tool_request = self.tool_request.or(self.tools.resolve_button(ui));
                 if self.panes.iter().any(Pane::writable) {
                     let dirty = self.is_dirty();
                     if ui

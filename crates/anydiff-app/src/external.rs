@@ -1,6 +1,7 @@
 //! Opening files with other programs of the system.
 
 use std::path::Path;
+use std::process::Command;
 
 /// What the window calls the file manager.
 pub const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
@@ -20,4 +21,31 @@ pub fn open(path: &Path, reveal: bool) -> Result<(), String> {
         opener::open(path)
     };
     result.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Adds a file to the index of the repository with the working tree `root`, as `git add` does.
+/// A file that is not on disk is removed from the index. `path` is relative to `root`.
+pub fn git_add(root: &Path, path: &str) -> Result<(), String> {
+    let mut command = Command::new("git");
+    command
+        .args(["--literal-pathspecs", "add", "--", path])
+        .current_dir(root)
+        .stdin(std::process::Stdio::null());
+    // A git command that started this window can have set them for another repository.
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX"] {
+        command.env_remove(name);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = command
+        .output()
+        .map_err(|e| format!("Cannot run git: {e}"))?;
+    match output.status.success() {
+        true => Ok(()),
+        false => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+    }
 }

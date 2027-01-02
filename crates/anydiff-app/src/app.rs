@@ -9,14 +9,14 @@ use std::time::{Duration, SystemTime};
 use anydiff_core::compare::compare;
 use anydiff_core::content::decode;
 use anydiff_core::{
-    CompareOptions, DiffOptions, Entry, LineEnding, Locator, NodeKind, ObjectId, Pair, Rev, Source,
+    CompareOptions, Conflict, DiffOptions, Entry, LineEnding, Locator, NodeKind, Pair, Rev, Source,
     parse_sides, sides_of_one,
 };
 use egui::{Key, Ui};
 
 use crate::commands::{Command, Context};
-use crate::conflicts::{ConflictList, NewTab};
-use crate::file_view::{Collapse, Display, FileView, ViewMode};
+use crate::conflicts::{ConflictList, Versions};
+use crate::file_view::{Collapse, Display, FileView, ViewMode, count_text};
 use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
 use crate::instance::Open;
@@ -27,7 +27,7 @@ use crate::search_panel::{FoundLine, SearchAction, SearchPanel};
 use crate::settings::Settings;
 use crate::start::{Recents, StartScreen};
 use crate::theme;
-use crate::tools::{Tool, Tools};
+use crate::tools::{Resolve, Tool, Tools};
 use crate::window;
 
 /// What the background thread loaded.
@@ -137,12 +137,16 @@ impl Folders {
     }
 }
 
-/// A file of a folder comparison in a tab of its group.
+/// A file of a folder comparison or of a list of conflicts, in a tab of its group.
+#[derive(Default)]
 struct FileTab {
     /// The view, or None for the tab on the screen, whose view is in the screen.
     view: Option<Box<FileView>>,
-    /// The path of the pair of the folders. None for a file that is not a pair, as from the history.
+    /// The path of the pair of the folders, or of the file with a conflict. None for a file that is
+    /// neither, as from the history.
     path: Option<String>,
+    /// The conflict that the tab shows.
+    conflict: Option<Conflict>,
     sides: Option<[Locator; 2]>,
     texts: Texts,
 }
@@ -150,6 +154,7 @@ struct FileTab {
 enum Screen {
     /// Choose what to compare.
     Start(StartScreen),
+    /// Without folders and a file, the tab shows its list of conflicts.
     Ready {
         folders: Option<Box<Folders>>,
         /// A file comparison shown over the folder view.
@@ -159,13 +164,15 @@ enum Screen {
 
 /// A comparison to open.
 #[derive(Debug, Clone)]
-struct Request {
+pub(crate) struct Request {
     /// Left and right, or left, base and right for a merge.
     sides: Vec<Locator>,
     /// The file to save a merge to. Without it the base is the result, if it is a file on disk.
     output: Option<PathBuf>,
-    /// Two files to show over the folder comparison, which stays.
-    over_folders: bool,
+    /// Files to show in a file tab of the group on the screen, which stays.
+    in_group: bool,
+    /// The conflict that the files are the versions of.
+    conflict: Option<Conflict>,
     /// A file that does not exist is an empty side, as before a commit that added it.
     missing_ok: bool,
     /// Add the comparison to the recent list.
@@ -234,6 +241,12 @@ fn choose<T: PartialEq>(now: T, given: T, saved: T) -> T {
     if now == given { saved } else { now }
 }
 
+/// True if a file view has edits that are not saved. The merge of a conflict is not the file on disk
+/// when it opens, but without a choice or an edit it has nothing to lose.
+fn has_edits(view: &FileView, conflict: Option<&Conflict>) -> bool {
+    view.is_dirty() && !(conflict.is_some() && view.is_untouched_merge())
+}
+
 /// True if a question or a dialog is above the rest of the window. The keys belong to it.
 pub(crate) fn dialog_is_open(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.top_modal_layer().is_some())
@@ -247,20 +260,27 @@ enum Pending {
     CloseTab,
     /// Close a tab of a file in the group of a folder comparison. It is on the screen.
     CloseFileTab(usize),
-    Open(Request),
+    Open(Box<Request>),
     /// Open a pair of the folder view. With a step, it was the next file, or the previous one
     /// if false: the panel of files shows it, and the file view goes to its first or last change.
     OpenPair(usize, Option<bool>),
 }
 
 /// What a closed tab showed, to open it again.
-pub(crate) struct ClosedTab {
-    request: Request,
-    /// The files of the folders that were open in tabs, by their paths in the folders.
-    files: Vec<String>,
-    /// The file of `files` that was on the screen, if a file was.
-    shown: Option<usize>,
+pub(crate) enum ClosedTab {
+    Comparison {
+        request: Box<Request>,
+        /// The files of the folders that were open in tabs, by their paths in the folders.
+        files: Vec<String>,
+        /// The file of `files` that was on the screen, if a file was.
+        shown: Option<usize>,
+    },
+    /// The conflicts of the repository with this working tree.
+    Conflicts(PathBuf),
 }
+
+/// The start of the line of a closed list of conflicts. The lines of comparisons have more fields.
+const CONFLICTS_FIELD: &str = "conflicts";
 
 /// Separates the paths of the files of a closed tab in its line.
 const PATH_SEPARATOR: char = '\u{1f}';
@@ -270,33 +290,42 @@ impl ClosedTab {
     /// for files that may be missing, and the sides, all separated by tabs. None for a tab
     /// that cannot be opened again from its paths, such as pasted text or a merge to an output.
     pub(crate) fn to_line(&self) -> Option<String> {
-        let request = &self.request;
+        let (request, files, shown) = match self {
+            ClosedTab::Comparison {
+                request,
+                files,
+                shown,
+            } => (request, files, shown),
+            ClosedTab::Conflicts(root) => {
+                let root = root.to_str().filter(|root| !root.contains(['\t', '\n']))?;
+                return Some(format!("{CONFLICTS_FIELD}\t{root}"));
+            }
+        };
         if request.output.is_some() || request.texts.iter().any(Option::is_some) {
             return None;
         }
         // The file on the screen, then every file. One file on the screen is its path alone.
-        let shown = self
-            .shown
-            .and_then(|i| self.files.get(i))
+        let name = shown
+            .and_then(|i| files.get(i))
             .cloned()
             .unwrap_or_default();
-        let files = if self.files.len() == 1 && self.shown == Some(0) {
-            shown
-        } else if self.files.is_empty() {
+        let names = if files.len() == 1 && *shown == Some(0) {
+            name
+        } else if files.is_empty() {
             String::new()
         } else {
-            std::iter::once(shown)
-                .chain(self.files.iter().cloned())
+            std::iter::once(name)
+                .chain(files.iter().cloned())
                 .collect::<Vec<_>>()
                 .join(&PATH_SEPARATOR.to_string())
         };
-        if self.files.iter().any(|f| f.contains(PATH_SEPARATOR)) {
+        if files.iter().any(|f| f.contains(PATH_SEPARATOR)) {
             return None;
         }
         // A mark for files that may be missing, then the options of a folder comparison.
         let mut flags = vec![if request.missing_ok { "missing" } else { "" }.to_string()];
         flags.extend(crate::instance::compare_words(&request.compare)?);
-        let mut fields = vec![files, flags.join(&PATH_SEPARATOR.to_string())];
+        let mut fields = vec![names, flags.join(&PATH_SEPARATOR.to_string())];
         // Absolute paths, so that the next session finds them from any folder.
         fields.extend(
             request
@@ -309,6 +338,11 @@ impl ClosedTab {
 
     /// Reads a line of `to_line`.
     pub(crate) fn from_line(line: &str) -> Option<ClosedTab> {
+        if let Some((CONFLICTS_FIELD, root)) = line.split_once('\t')
+            && !root.contains('\t')
+        {
+            return Some(ClosedTab::Conflicts(PathBuf::from(root)));
+        }
         let mut fields = line.split('\t');
         let mut paths = fields.next()?.split(PATH_SEPARATOR);
         let shown = paths.next().unwrap_or_default();
@@ -324,18 +358,19 @@ impl ClosedTab {
         if !(2..=3).contains(&sides.len()) {
             return None;
         }
-        Some(ClosedTab {
-            request: Request {
+        Some(ClosedTab::Comparison {
+            request: Box::new(Request {
                 compare,
                 sides,
                 output: None,
-                over_folders: false,
+                in_group: false,
+                conflict: None,
                 missing_ok,
                 remember: false,
                 texts: Texts::default(),
                 refresh: false,
                 from_list: false,
-            },
+            }),
             files,
             shown,
         })
@@ -385,10 +420,15 @@ pub struct Session {
     pub(crate) tab_event: Option<TabEvent>,
     /// A command that the title bar asks for, such as the sheet of keys. The tabs take it.
     pub(crate) command: Option<Command>,
-    /// Versions of a file to open in a new tab. The tabs take them.
-    pub(crate) new_comparison: Option<NewTab>,
-    /// The blobs of the conflict that the tab merges.
-    stages: [Option<ObjectId>; 3],
+    /// Two versions of a file to open in a new tab. The tabs take them.
+    pub(crate) new_comparison: Option<[Locator; 2]>,
+    /// The files with conflicts of a repository, if the tab lists them.
+    conflicts: Option<Box<ConflictList>>,
+    /// The conflict to mark as resolved after the answer to a question, and the question.
+    resolve_question: Option<(Conflict, String)>,
+    /// The conflict to mark as resolved once the questions about saving its file are answered, and
+    /// whether the user confirmed it.
+    resolve_after_save: Option<(Conflict, bool)>,
     /// A path of a repository whose conflicts are to be listed in a new tab. The tabs take it.
     pub(crate) list_conflicts: Option<PathBuf>,
     /// The title of the window for this tab.
@@ -469,7 +509,9 @@ impl Session {
             tab_event: None,
             command: None,
             new_comparison: None,
-            stages: [None; 3],
+            conflicts: None,
+            resolve_question: None,
+            resolve_after_save: None,
             list_conflicts: None,
             window_title: "anydiff".to_string(),
             options: DiffOptions::default(),
@@ -522,7 +564,8 @@ impl Session {
                 compare,
                 sides: vec![left, right],
                 output: None,
-                over_folders: false,
+                in_group: false,
+                conflict: None,
                 missing_ok: false,
                 remember: true,
                 texts: Texts::default(),
@@ -548,7 +591,8 @@ impl Session {
                 compare: CompareOptions::default(),
                 sides: sides.to_vec(),
                 output: Some(output),
-                over_folders: false,
+                in_group: false,
+                conflict: None,
                 missing_ok: false,
                 remember: true,
                 texts: Texts::default(),
@@ -736,16 +780,14 @@ impl Session {
     /// True if a file view of the tab, on the screen or in a file tab, has edits that are
     /// not saved.
     pub fn has_unsaved_edits(&self) -> bool {
-        self.shown_is_dirty()
-            || self
-                .file_tabs
-                .iter()
-                .any(|tab| tab.view.as_ref().is_some_and(|view| view.is_dirty()))
+        self.shown_is_dirty() || (0..self.file_tabs.len()).any(|tab| self.tab_is_dirty(tab))
     }
 
     /// True if the file view on the screen has edits that are not saved.
     fn shown_is_dirty(&self) -> bool {
-        matches!(&self.screen, Screen::Ready { file: Some(view), .. } if view.is_dirty())
+        let tab = self.file_tab.and_then(|tab| self.file_tabs.get(tab));
+        let conflict = tab.and_then(|tab| tab.conflict.as_ref());
+        matches!(&self.screen, Screen::Ready { file: Some(view), .. } if has_edits(view, conflict))
     }
 
     /// True while a file comparison is shown.
@@ -756,13 +798,13 @@ impl Session {
     /// Opens a comparison, after asking about unsaved edits that it would close.
     /// Files over the folders replace only the file on the screen.
     fn request(&mut self, request: Request, ctx: &egui::Context) {
-        let dirty = if request.over_folders {
+        let dirty = if request.in_group {
             self.shown_is_dirty()
         } else {
             self.has_unsaved_edits()
         };
         if dirty {
-            self.pending = Some(Pending::Open(request));
+            self.pending = Some(Pending::Open(Box::new(request)));
         } else {
             self.open(request, ctx);
         }
@@ -772,7 +814,11 @@ impl Session {
     fn open(&mut self, request: Request, ctx: &egui::Context) {
         let (sender, receiver) = channel();
         let ctx = ctx.clone();
-        let options = self.options;
+        // Git compares every character of a conflict.
+        let options = match request.conflict {
+            Some(_) => DiffOptions::default(),
+            None => self.options,
+        };
         let job = request.clone();
         std::thread::spawn(move || {
             let result = match job.sides.as_slice() {
@@ -861,15 +907,11 @@ impl Session {
             }
             return;
         }
-        let over_folders = request.over_folders
-            && matches!(loaded, Loaded::Files(..))
-            && matches!(
-                self.screen,
-                Screen::Ready {
-                    folders: Some(_),
-                    ..
-                }
-            );
+        if let Some(conflict) = request.conflict {
+            self.show_conflict(conflict, &request.sides, loaded, request.from_list, ctx);
+            return;
+        }
+        let in_group = request.in_group && matches!(loaded, Loaded::Files(..)) && self.is_group();
         let file_sides = match request.sides.as_slice() {
             [left, right] if matches!(loaded, Loaded::Files(..)) => {
                 Some([left.clone(), right.clone()])
@@ -877,10 +919,11 @@ impl Session {
             _ => None,
         };
         // Folders that replace folders open again the files of their tabs.
-        let reopen = (!over_folders && matches!(loaded, Loaded::Folders(_)))
+        let folders = !in_group && self.conflicts.is_none();
+        let reopen = (folders && matches!(loaded, Loaded::Folders(_)))
             .then(|| self.group_files())
             .filter(|(files, _)| !files.is_empty());
-        if over_folders {
+        if in_group {
             if let Loaded::Files(left, right) = loaded {
                 // The files replace those of the tab that asked for them, also if another tab
                 // shows now.
@@ -889,17 +932,19 @@ impl Session {
                 }
                 let view = self.file_view_for(left, right);
                 if self.file_tab.is_none() {
-                    self.file_tabs.push(FileTab {
-                        view: None,
-                        path: None,
-                        sides: None,
-                        texts: Texts::default(),
-                    });
+                    self.file_tabs.push(FileTab::default());
                     self.file_tab = Some(self.file_tabs.len() - 1);
                 }
-                if let Some(tab) = self.file_tab {
+                let swapped = match (&self.file_sides, request.sides.as_slice()) {
+                    (Some([left, right]), sides) => sides == [right.clone(), left.clone()],
+                    _ => false,
+                };
+                if let Some(tab) = self.file_tab.map(|tab| &mut self.file_tabs[tab])
+                    && !(swapped && tab.conflict.is_some())
+                {
                     // A file of the history is no pair of the folders.
-                    self.file_tabs[tab].path = None;
+                    tab.path = None;
+                    tab.conflict = None;
                 }
                 self.replaced = None;
                 if let Screen::Ready { file, folders } = &mut self.screen {
@@ -913,6 +958,7 @@ impl Session {
             self.file_tabs.clear();
             self.file_tab = None;
             self.replaced = None;
+            self.conflicts = None;
             if reopen.is_some() && self.open_after_load.is_none() {
                 self.open_after_load = reopen;
             }
@@ -945,7 +991,7 @@ impl Session {
             Texts::default()
         };
         self.file_sides = file_sides;
-        if !over_folders
+        if !in_group
             && let Screen::Ready {
                 folders: Some(folders),
                 ..
@@ -959,6 +1005,224 @@ impl Session {
         }
         if let Some((files, shown)) = self.open_after_load.take() {
             self.open_files(&files, shown, ctx);
+        }
+    }
+
+    /// Shows the versions of a file with a conflict in a new file tab.
+    fn show_conflict(
+        &mut self,
+        conflict: Conflict,
+        sides: &[Locator],
+        loaded: Loaded,
+        ask: bool,
+        ctx: &egui::Context,
+    ) {
+        let options = match loaded {
+            Loaded::Merge(_) => DiffOptions::default(),
+            _ => self.options,
+        };
+        let screen = screen_for(loaded, options, self.mode, self.collapse, self.display);
+        let Screen::Ready {
+            file: Some(mut view),
+            ..
+        } = screen
+        else {
+            return;
+        };
+        if ask {
+            view.ask_before_replacing();
+        }
+        let at = self.file_tab.map_or(self.file_tabs.len(), |tab| tab + 1);
+        let sides = match sides {
+            [left, right] => Some([left.clone(), right.clone()]),
+            _ => None,
+        };
+        self.park();
+        let tab = FileTab {
+            view: Some(view),
+            path: Some(conflict.path.clone()),
+            conflict: Some(conflict),
+            sides,
+            texts: Texts::default(),
+        };
+        self.file_tabs.insert(at, tab);
+        self.select_file_tab(Some(at), ctx);
+    }
+
+    /// Opens a file with a conflict in a file tab, or shows the tab that has it.
+    fn open_conflict(&mut self, path: &str, ctx: &egui::Context) {
+        let Some(list) = &mut self.conflicts else {
+            return;
+        };
+        // Another program can have written the file since the list was read.
+        list.reload();
+        let Some(versions) = list.versions(path) else {
+            return;
+        };
+        let Versions {
+            conflict,
+            sides,
+            output,
+            ask,
+            marked,
+        } = versions;
+        let of_conflict = |tab: &FileTab| tab.conflict.as_ref() == Some(&conflict);
+        let of_path = |tab: &FileTab| tab.path.as_deref() == Some(path);
+        let tabs = &self.file_tabs;
+        let same = tabs.iter().position(of_conflict);
+        if let Some(tab) = same.or_else(|| tabs.iter().position(of_path)) {
+            let dirty = self.tab_is_dirty(tab);
+            let view = match self.file_tab == Some(tab) {
+                true => self.shown_view(),
+                false => self.file_tabs[tab].view.as_deref(),
+            };
+            // A merge that was saved is over if the file has conflict markers again.
+            let saved = view.is_some_and(|view| !view.is_dirty());
+            let over = marked && output.is_some() && saved;
+            if same.is_some() && !over {
+                // The conflict of an earlier rebase can be back.
+                self.file_tabs[tab].path = Some(path.to_string());
+                self.select_file_tab(Some(tab), ctx);
+                return;
+            }
+            // The tab has another conflict of the file, as of an earlier commit of a rebase.
+            if !dirty {
+                self.remove_file_tab(tab, ctx);
+            } else {
+                self.file_tabs[tab].path = None;
+            }
+        }
+        let request = Request {
+            sides,
+            output,
+            in_group: true,
+            conflict: Some(conflict),
+            missing_ok: true,
+            remember: false,
+            texts: Texts::default(),
+            refresh: false,
+            compare: CompareOptions::default(),
+            from_list: ask,
+        };
+        self.open(request, ctx);
+    }
+
+    /// The file view on the screen.
+    fn shown_view(&self) -> Option<&FileView> {
+        match &self.screen {
+            Screen::Ready { file, .. } => file.as_deref(),
+            Screen::Start(_) => None,
+        }
+    }
+
+    /// Does what the list of conflicts asks for, and shows the result of `git add`.
+    fn conflict_requests(&mut self, ctx: &egui::Context) {
+        let Some(list) = &mut self.conflicts else {
+            return;
+        };
+        if let Some(error) = list.poll() {
+            self.message = Some(error);
+        }
+        list.reload_if_old(ctx);
+        let (open, resolve) = (list.open_request.take(), list.resolve_request.take());
+        if let Some(path) = open {
+            self.open_conflict(&path, ctx);
+        }
+        if let Some(path) = resolve {
+            let list = self.conflicts.as_ref();
+            let conflict = list.and_then(|list| list.unresolved(&path)).cloned();
+            if let Some(conflict) = conflict {
+                self.mark_resolved(&conflict, false, ctx);
+            }
+        }
+    }
+
+    /// Saves the merge of a conflict if it is open with edits, and adds the file to the index. Asks
+    /// first if the conflict does not look resolved, unless `confirmed`.
+    fn mark_resolved(&mut self, conflict: &Conflict, confirmed: bool, ctx: &egui::Context) {
+        self.message = None;
+        let Some(list) = self.conflicts.as_mut().filter(|list| !list.is_adding()) else {
+            return;
+        };
+        // Another program can have ended the merge, or started the next one of a rebase.
+        list.reload();
+        if list.unresolved(&conflict.path) != Some(conflict) {
+            self.message = Some(format!("{}: the conflict has changed", conflict.path));
+            return;
+        }
+        let of_conflict = |tab: &FileTab| tab.conflict.as_ref() == Some(conflict);
+        let shown = self
+            .file_tab
+            .filter(|&tab| of_conflict(&self.file_tabs[tab]));
+        let tab = shown.or_else(|| self.file_tabs.iter().position(of_conflict));
+        if let Some(tab) = tab.filter(|&tab| self.tab_is_dirty(tab)) {
+            self.select_file_tab(Some(tab), ctx);
+            let Screen::Ready {
+                file: Some(view), ..
+            } = &mut self.screen
+            else {
+                return;
+            };
+            let unresolved = view.unresolved();
+            if unresolved > 0 && !confirmed {
+                let count = count_text(unresolved, "unresolved change", "unresolved changes");
+                let question = format!("{count}. The result will be saved and staged.");
+                self.resolve_question = Some((conflict.clone(), question));
+                return;
+            }
+            if !view.save_all() {
+                self.resolve_after_save = Some((conflict.clone(), confirmed));
+                return;
+            }
+        }
+        let Some(list) = &mut self.conflicts else {
+            return;
+        };
+        list.reload();
+        match list.doubt(&conflict.path).filter(|_| !confirmed) {
+            Some(question) => self.resolve_question = Some((conflict.clone(), question)),
+            None => list.add(&conflict.path, ctx),
+        }
+    }
+
+    /// Marks a conflict as resolved after the questions about saving its file, if it was saved.
+    fn resolve_after_save(&mut self, ctx: &egui::Context) {
+        if self.shown_view().is_some_and(FileView::asks) {
+            return;
+        }
+        if let Some((conflict, confirmed)) = self.resolve_after_save.take()
+            && self.shown_conflict() == Some(&conflict)
+            && self.shown_view().is_some_and(|view| !view.is_dirty())
+        {
+            self.mark_resolved(&conflict, confirmed, ctx);
+        }
+    }
+
+    /// The conflict of the file on the screen.
+    fn shown_conflict(&self) -> Option<&Conflict> {
+        self.file_tabs.get(self.file_tab?)?.conflict.as_ref()
+    }
+
+    fn resolve_dialog(&mut self, ctx: &egui::Context) {
+        let Some((conflict, question)) = &self.resolve_question else {
+            return;
+        };
+        let (mut confirm, mut cancel) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("anydiff resolve dialog")).show(ctx, |ui| {
+            ui.strong("Mark as resolved?");
+            ui.label(&conflict.path);
+            ui.label(question);
+            ui.horizontal(|ui| {
+                confirm = ui.button("Mark as resolved").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if confirm {
+            let conflict = conflict.clone();
+            self.resolve_question = None;
+            self.mark_resolved(&conflict, true, ctx);
+        } else if cancel || modal.should_close() {
+            self.resolve_question = None;
         }
     }
 
@@ -1012,13 +1276,10 @@ impl Session {
     /// The flag is true for files over a folder comparison.
     fn shown_sides(&self) -> Option<([Locator; 2], bool)> {
         match &self.screen {
-            Screen::Ready {
-                folders,
-                file: Some(_),
-            } => self
+            Screen::Ready { file: Some(_), .. } => self
                 .file_sides
                 .clone()
-                .map(|sides| (sides, folders.is_some())),
+                .map(|sides| (sides, self.is_group())),
             Screen::Ready {
                 folders: Some(_),
                 file: None,
@@ -1086,13 +1347,13 @@ impl Session {
         if self.swap_links() {
             return;
         }
-        if let Some(([left, right], over_folders)) = self.shown_sides() {
+        if let Some(([left, right], in_group)) = self.shown_sides() {
             let [left_text, right_text] = self.shown_texts();
             if let Screen::Ready {
                 folders: Some(folders),
                 ..
             } = &self.screen
-                && !over_folders
+                && !in_group
             {
                 let mut viewed = folders.view.viewed_paths();
                 viewed.iter_mut().for_each(|paths| paths.reverse());
@@ -1100,14 +1361,15 @@ impl Session {
             }
             self.request(
                 Request {
-                    compare: match over_folders {
+                    compare: match in_group {
                         // The folders stay as they are under the swapped files.
                         true => self.compare_options(),
                         false => swapped(self.compare_options()),
                     },
                     sides: vec![right, left],
                     output: None,
-                    over_folders,
+                    in_group,
+                    conflict: None,
                     // The sides were shown: one that does not exist was shown empty, and stays so.
                     missing_ok: true,
                     remember: true,
@@ -1137,7 +1399,7 @@ impl Session {
         text: Option<Arc<str>>,
         ctx: &egui::Context,
     ) {
-        if let Some((mut sides, over_folders)) = self.shown_sides() {
+        if let Some((mut sides, in_group)) = self.shown_sides() {
             let mut texts = self.shown_texts();
             sides[side] = locator;
             texts[side] = text;
@@ -1148,7 +1410,8 @@ impl Session {
                     compare: self.compare_options(),
                     sides: sides.to_vec(),
                     output: None,
-                    over_folders,
+                    in_group,
+                    conflict: None,
                     missing_ok,
                     remember: true,
                     texts,
@@ -1226,6 +1489,7 @@ impl Session {
                 self.step_file(next, &ctx);
             }
         }
+        self.conflict_requests(&ctx);
         if self.has_folders()
             && !question
             && ctx.input_mut(|i| {
@@ -1258,7 +1522,7 @@ impl Session {
         if self.shows_file() && !loading {
             frame = frame.inner_margin(egui::Margin::same(4));
         }
-        let merge_tool = self.is_merge_tool();
+        let (merge_tool, group) = (self.is_merge_tool(), self.is_group());
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             if loading {
                 ui.centered_and_justified(|ui| ui.spinner());
@@ -1275,7 +1539,6 @@ impl Session {
                 }
                 Screen::Start(start) => {
                     open = start.show(ui, &mut self.recents.borrow_mut());
-                    self.new_comparison = start.new_tab.take().map(|new| *new);
                     if std::mem::take(&mut start.about) {
                         self.command = Some(Command::About);
                     }
@@ -1287,18 +1550,14 @@ impl Session {
                     if let Some(view) = file {
                         view.show(ui);
                         change = view.change_request.take();
-                        self.new_comparison = view.commit_request.take().map(|sides| NewTab {
-                            sides: sides.to_vec(),
-                            output: None,
-                            ask: false,
-                            marked: false,
-                            stages: [None; 3],
-                        });
-                        step_file = view.step_past_end.take().filter(|_| folders.is_some());
+                        self.new_comparison = view.commit_request.take();
+                        step_file = view.step_past_end.take().filter(|_| group);
                         return;
                     }
                     if let Some(folders) = folders {
                         folders.view.show(ui);
+                    } else if let Some(conflicts) = &mut self.conflicts {
+                        conflicts.show(ui);
                     }
                 }
             }
@@ -1314,9 +1573,15 @@ impl Session {
             Some(Tool::Swap) => self.swap(&ctx),
             Some(Tool::Files) => self.files_panel = !self.files_panel,
             Some(Tool::History) => self.toggle_history(&ctx),
+            Some(Tool::Resolve) => {
+                if let Some(conflict) = self.shown_conflict().cloned() {
+                    self.mark_resolved(&conflict, false, &ctx);
+                }
+            }
             None => {}
         }
         self.note_saved(&ctx);
+        self.resolve_after_save(&ctx);
         let (folder_change, folder_refresh) = self.folder_requests(&ctx);
         change = change.or(folder_change);
         refresh |= folder_refresh;
@@ -1339,7 +1604,8 @@ impl Session {
                     compare: self.compare_options(),
                     sides,
                     output: None,
-                    over_folders: false,
+                    in_group: false,
+                    conflict: None,
                     // A folder that does not exist, as in the history, stays an empty folder.
                     missing_ok: self.shown_request.as_ref().is_some_and(|r| r.missing_ok),
                     remember: false,
@@ -1353,6 +1619,7 @@ impl Session {
         self.change_side_dialog(&ctx);
         self.dropped_file_dialog(&ctx);
         self.confirm_close_dialog(&ctx);
+        self.resolve_dialog(&ctx);
         self.ask_about_unsaved_edits(&ctx);
         self.show_found_line();
         self.paint_drop_hint(ui, window);
@@ -1368,23 +1635,51 @@ impl Session {
             swap: free && self.shown_sides().is_some(),
             files: self.shows_files_panel_button().then_some(self.files_panel),
             history: can_list.then_some(self.history.is_some()),
+            resolve: self.resolve_state(),
         }
     }
 
-    /// True if a file of a folder comparison is on the screen, which the panel of files goes with.
+    /// How far the conflict of the file on the screen is. None for a file without a conflict, and
+    /// for one that has another conflict now.
+    fn resolve_state(&self) -> Option<Resolve> {
+        let (list, shown) = (self.conflicts.as_ref()?, self.shown_conflict()?);
+        match list.unresolved(&shown.path) {
+            None => Some(Resolve::Resolved),
+            Some(now) if now != shown => None,
+            Some(_) if list.is_adding() => Some(Resolve::Adding),
+            Some(_) => Some(Resolve::Unresolved),
+        }
+    }
+
+    /// The path of the file on the screen in the folders or in the list of conflicts.
+    fn shown_path(&self) -> Option<String> {
+        self.file_tabs.get(self.file_tab?)?.path.clone()
+    }
+
+    /// True if a file of a group is on the screen, which the panel of files goes with.
     fn shows_files_panel_button(&self) -> bool {
-        self.loading.is_none()
-            && matches!(
-                self.screen,
-                Screen::Ready {
-                    folders: Some(_),
-                    file: Some(_)
-                }
-            )
+        self.loading.is_none() && self.shows_file() && self.is_group()
     }
 
     /// Counts the lines of the files of the folders that were saved.
     fn note_saved(&mut self, ctx: &egui::Context) {
+        if let Some(list) = &mut self.conflicts {
+            let shown = match &mut self.screen {
+                Screen::Ready { file, .. } => file.as_deref_mut(),
+                Screen::Start(_) => None,
+            };
+            let hidden = self.file_tabs.iter_mut();
+            let hidden = hidden.filter_map(|tab| tab.view.as_deref_mut());
+            let mut saved = false;
+            for view in hidden.chain(shown) {
+                saved |= std::mem::take(&mut view.saved);
+            }
+            if saved {
+                list.reload();
+                ctx.request_repaint();
+            }
+            return;
+        }
         let Screen::Ready {
             folders: Some(folders),
             file,
@@ -1478,14 +1773,12 @@ impl Session {
     /// Draws the files of the folder comparison at the left of the file on the screen.
     fn files_panel(&mut self, ui: &mut Ui) {
         use egui_phosphor::regular as icon;
-        if !self.files_panel || !self.shows_files_panel_button() {
+        // The panel stays while a file with a conflict loads beside it.
+        let loads = self.conflicts.is_some() && self.shows_file();
+        if !self.files_panel || !(loads || self.shows_files_panel_button()) {
             return;
         }
-        let Screen::Ready {
-            folders: Some(folders),
-            ..
-        } = &mut self.screen
-        else {
+        let Screen::Ready { folders, .. } = &mut self.screen else {
             return;
         };
         let mut close = false;
@@ -1496,25 +1789,28 @@ impl Session {
             .size_range(crate::settings::FILES_PANEL_WIDTHS)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.strong(format!("{}  Files", icon::TREE_VIEW));
-                    let changed = folders
-                        .view
-                        .comparison
-                        .pairs
-                        .iter()
-                        .filter(|p| p.status != anydiff_core::Status::Equal)
-                        .count();
-                    let viewed = folders.view.viewed_text();
-                    ui.weak(viewed.unwrap_or_else(|| format!("{changed} changed")));
+                    if let Some(folders) = folders {
+                        ui.strong(format!("{}  Files", icon::TREE_VIEW));
+                        let pairs = folders.view.comparison.pairs.iter();
+                        let changed = pairs
+                            .filter(|p| p.status != anydiff_core::Status::Equal)
+                            .count();
+                        let viewed = folders.view.viewed_text();
+                        ui.weak(viewed.unwrap_or_else(|| format!("{changed} changed")));
+                    } else if let Some(conflicts) = &self.conflicts {
+                        ui.strong(format!("{}  Conflicts", icon::GIT_MERGE));
+                        ui.weak(conflicts.count_text());
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close = ui
                             .add(egui::Button::new(icon::X).frame(false))
                             .on_hover_text(Command::FilesPanel.hint("Close"))
                             .clicked();
-                        if ui
-                            .add(egui::Button::new(icon::MAGNIFYING_GLASS).frame(false))
-                            .on_hover_text(Command::FindInFiles.hint("Find in files"))
-                            .clicked()
+                        if let Some(folders) = folders
+                            && ui
+                                .add(egui::Button::new(icon::MAGNIFYING_GLASS).frame(false))
+                                .on_hover_text(Command::FindInFiles.hint("Find in files"))
+                                .clicked()
                         {
                             folders.view.search_request = true;
                         }
@@ -1534,7 +1830,12 @@ impl Session {
                         }
                     });
                 });
-                folders.view.show_compact(ui);
+                if let Some(folders) = folders {
+                    folders.view.show_compact(ui);
+                } else if let Some(conflicts) = &mut self.conflicts {
+                    ui.add_space(4.0);
+                    conflicts.show_compact(ui);
+                }
             });
         self.files_panel_width = response.response.rect.width();
         if close {
@@ -1600,8 +1901,18 @@ impl Session {
         (change, refresh)
     }
 
-    /// Opens the next file of the folder comparison, or the previous one if not `forward`.
+    /// Opens the next file of the group, or the previous one if not `forward`.
     fn step_file(&mut self, forward: bool, ctx: &egui::Context) {
+        if let Some(list) = &self.conflicts {
+            let mut next = list.neighbour(self.shown_path().as_deref(), forward);
+            while let Some(path) = next.take_if(|path| !list.can_open(path)) {
+                next = list.neighbour(Some(&path), forward);
+            }
+            if let Some(path) = next {
+                self.open_conflict(&path, ctx);
+            }
+            return;
+        }
         let Screen::Ready {
             folders: Some(folders),
             file: Some(view),
@@ -1685,15 +1996,11 @@ impl Session {
             shown => {
                 self.park();
                 let at = shown.map_or(self.file_tabs.len(), |tab| tab + 1);
-                self.file_tabs.insert(
-                    at,
-                    FileTab {
-                        view: None,
-                        path: Some(path),
-                        sides: None,
-                        texts: Texts::default(),
-                    },
-                );
+                let tab = FileTab {
+                    path: Some(path),
+                    ..FileTab::default()
+                };
+                self.file_tabs.insert(at, tab);
                 self.file_tab = Some(at);
                 self.replaced = None;
             }
@@ -1737,6 +2044,7 @@ impl Session {
         FileTab {
             view,
             path: self.file_tabs[tab].path.clone(),
+            conflict: self.file_tabs[tab].conflict.take(),
             sides: self.file_sides.take(),
             texts: std::mem::take(&mut self.file_texts),
         }
@@ -1769,16 +2077,23 @@ impl Session {
                 path,
                 sides,
                 texts,
+                ..
             } = &mut self.file_tabs[tab];
+            if let Screen::Ready { file, .. } = &mut self.screen {
+                *file = view.take();
+            }
+            if let Some(list) = &mut self.conflicts
+                && let Some(path) = path
+            {
+                list.select(path);
+            }
             if let Screen::Ready {
                 folders: Some(folders),
-                file,
+                ..
             } = &mut self.screen
+                && let Some(index) = path.as_deref().and_then(|p| folders.view.pair_with_path(p))
             {
-                *file = view.take();
-                if let Some(index) = path.as_deref().and_then(|p| folders.view.pair_with_path(p)) {
-                    folders.view.select_pair(index, true);
-                }
+                folders.view.select_pair(index, true);
             }
             self.file_sides = sides.take();
             self.file_texts = std::mem::take(texts);
@@ -1787,20 +2102,22 @@ impl Session {
         self.follow_history(ctx);
     }
 
-    /// The file tab on the screen, in the group of a folder comparison.
+    /// The file tab on the screen, in a group.
     pub(crate) fn file_tab(&self) -> Option<usize> {
         self.file_tab
     }
 
-    /// True if the tab is a folder comparison, which has a group of tabs in the title bar.
+    /// True if the tab is a folder comparison or a list of conflicts, which have a group of tabs in
+    /// the title bar.
     pub(crate) fn is_group(&self) -> bool {
-        matches!(
+        let folders = matches!(
             self.screen,
             Screen::Ready {
                 folders: Some(_),
                 ..
             }
-        )
+        );
+        folders || self.conflicts.is_some()
     }
 
     /// After a click replaced the file on the screen with the pair `index`, and the double
@@ -1825,6 +2142,7 @@ impl Session {
             path,
             sides,
             texts,
+            ..
         } = old;
         if let Screen::Ready {
             folders: Some(folders),
@@ -1842,19 +2160,22 @@ impl Session {
         self.file_texts = texts;
     }
 
+    /// True if a file tab has edits that are not saved.
+    fn tab_is_dirty(&self, tab: usize) -> bool {
+        if self.file_tab == Some(tab) {
+            return self.shown_is_dirty();
+        }
+        let FileTab { view, conflict, .. } = &self.file_tabs[tab];
+        view.as_ref()
+            .is_some_and(|view| has_edits(view, conflict.as_ref()))
+    }
+
     /// Closes a file tab of the group, after asking about its unsaved edits.
     pub(crate) fn close_file_tab(&mut self, tab: usize, ctx: &egui::Context) {
         if tab >= self.file_tabs.len() {
             return;
         }
-        let dirty = if self.file_tab == Some(tab) {
-            self.shown_is_dirty()
-        } else {
-            self.file_tabs[tab]
-                .view
-                .as_ref()
-                .is_some_and(|view| view.is_dirty())
-        };
+        let dirty = self.tab_is_dirty(tab);
         if dirty {
             self.select_file_tab(Some(tab), ctx);
             self.pending = Some(Pending::CloseFileTab(tab));
@@ -1921,20 +2242,14 @@ impl Session {
         let Some(sides) = sides else {
             return;
         };
-        let over_folders = file
-            && matches!(
-                self.screen,
-                Screen::Ready {
-                    folders: Some(_),
-                    ..
-                }
-            );
+        let in_group = file && self.is_group();
         self.request(
             Request {
                 compare: self.compare_options(),
                 sides: sides.to_vec(),
                 output: None,
-                over_folders,
+                in_group,
+                conflict: None,
                 missing_ok: true,
                 remember: false,
                 texts: Texts::default(),
@@ -1948,12 +2263,12 @@ impl Session {
     /// The title of the tab: the file or folder names of the comparison.
     /// For a folder comparison, the names of the folders.
     pub(crate) fn tab_title(&self) -> String {
+        if let Some(conflicts) = &self.conflicts {
+            return conflicts.title();
+        }
         let file_sides = self.file_sides.as_ref().filter(|_| !self.is_group());
         match (&self.screen, file_sides, self.sides.as_slice()) {
-            (Screen::Start(start), ..) => match &start.conflicts {
-                Some(conflicts) => conflicts.title(),
-                None => "New comparison".to_string(),
-            },
+            (Screen::Start(_), ..) => "New comparison".to_string(),
             (_, Some([left, right]), _) => pair_title(left, right),
             (_, None, [_, base, _]) => format!("Merge {}", side_name(base)),
             (_, None, [left, right]) => pair_title(left, right),
@@ -1972,6 +2287,10 @@ impl Session {
                 file: None,
             },
             group,
+            icon: match self.conflicts {
+                Some(_) => egui_phosphor::regular::GIT_MERGE,
+                None => egui_phosphor::regular::FOLDERS,
+            },
         }];
         if !self.is_group() {
             return tabs;
@@ -1988,17 +2307,19 @@ impl Session {
                 (tab.view.as_deref(), tab.sides.as_ref())
             };
             tabs.push(StripTab {
-                title: match (sides, view) {
-                    (Some([left, right]), _) => pair_title(left, right),
-                    (None, Some(view)) => view.title(),
-                    (None, None) => "File".to_string(),
+                title: match (&tab.conflict, sides, view) {
+                    (Some(conflict), ..) => conflict.name().to_string(),
+                    (_, Some([left, right]), _) => pair_title(left, right),
+                    (_, None, Some(view)) => view.title(),
+                    (_, None, None) => "File".to_string(),
                 },
-                dirty: view.is_some_and(FileView::is_dirty),
+                dirty: self.tab_is_dirty(index),
                 target: TabTarget {
                     session,
                     file: Some(index),
                 },
                 group,
+                icon: "",
             });
         }
         tabs
@@ -2045,7 +2366,7 @@ impl Session {
         self.loading.is_none()
             && !self.is_merge_tool()
             && matches!(&self.screen, Screen::Start(start)
-                if !start.merge && start.conflicts.is_none() && start.right.trim().is_empty())
+                if !start.merge && start.right.trim().is_empty())
     }
 
     /// Puts a side in the first empty field of the start screen, and compares the two sides
@@ -2103,18 +2424,22 @@ impl Session {
         let loading = self
             .loading
             .as_ref()
-            .filter(|load| !load.request.over_folders && !load.request.refresh);
+            .filter(|load| !load.request.in_group && !load.request.refresh);
         if let Some(load) = loading {
             let (files, shown) = self.open_after_load.clone().unwrap_or_default();
-            return Some(ClosedTab {
-                request: load.request.clone(),
+            return Some(ClosedTab::Comparison {
+                request: Box::new(load.request.clone()),
                 files,
                 shown,
             });
         }
-        let request = self.shown_request.clone()?;
+        if let Some(list) = &self.conflicts {
+            let root = || ClosedTab::Conflicts(list.root().to_path_buf());
+            return list.has_unresolved().then(root);
+        }
+        let request = Box::new(self.shown_request.clone()?);
         let (files, shown) = self.group_files();
-        Some(ClosedTab {
+        Some(ClosedTab::Comparison {
             request,
             files,
             shown,
@@ -2123,67 +2448,80 @@ impl Session {
 
     /// A new tab that opens again what a closed tab showed.
     pub(crate) fn reopen(&self, closed: ClosedTab, ctx: &egui::Context) -> Session {
+        let (request, files, shown) = match closed {
+            ClosedTab::Comparison {
+                request,
+                files,
+                shown,
+            } => (*request, files, shown),
+            ClosedTab::Conflicts(root) => return self.conflicts_tab(ConflictList::new(&root)),
+        };
         let mut tab = self.new_tab();
-        let sides: Vec<String> = match closed.request.saves_to_base() {
+        let sides: Vec<String> = match request.saves_to_base() {
             true => {
-                let sides = closed.request.sides.iter();
+                let sides = request.sides.iter();
                 sides.map(ToString::to_string).collect()
             }
             false => Vec::new(),
         };
         tab.screen = Screen::Start(StartScreen::with_sides(&sides));
-        tab.open_after_load = Some((closed.files, closed.shown));
+        tab.open_after_load = Some((files, shown));
         let request = Request {
             remember: false,
             // The file can have the result of the merge that was closed.
-            from_list: closed.request.output.is_some(),
-            ..closed.request
+            from_list: request.output.is_some(),
+            ..request
         };
         tab.open(request, ctx);
         tab
     }
 
-    /// A new tab with versions of a file, which can be missing. It is not added to the recent
+    /// A new tab with two versions of a file, which can be missing. It is not added to the recent
     /// list.
-    pub(crate) fn comparison_tab(&self, new: NewTab, ctx: &egui::Context) -> Session {
+    pub(crate) fn comparison_tab(&self, sides: [Locator; 2], ctx: &egui::Context) -> Session {
         let mut tab = self.new_start();
-        tab.stages = new.stages;
         let request = Request {
             compare: CompareOptions::default(),
-            sides: new.sides,
-            output: new.output,
-            over_folders: false,
+            sides: sides.to_vec(),
+            output: None,
+            in_group: false,
+            conflict: None,
             missing_ok: true,
             remember: false,
             texts: Texts::default(),
             refresh: false,
-            from_list: new.ask,
+            from_list: false,
         };
         tab.open(request, ctx);
         tab
     }
 
-    /// True if the tab is the merge of a conflict, with the same versions of the file. A merge that
-    /// was saved is over if the file has conflict markers again.
-    pub(crate) fn merges(&self, new: &NewTab) -> bool {
-        let loading = self.loading.as_ref().map(|load| &load.request);
-        let request = loading.or(self.shown_request.as_ref());
-        new.output.is_some()
-            && self.stages == new.stages
-            && (!new.marked || loading.is_some() || self.has_unsaved_edits())
-            && request.is_some_and(|request| request.output == new.output)
+    /// Shows the list of conflicts, if this tab has that of the repository with the working tree
+    /// `root`.
+    pub(crate) fn show_conflicts_of(&mut self, root: &Path, ctx: &egui::Context) -> bool {
+        let Some(list) = self.conflicts.as_mut().filter(|list| list.root() == root) else {
+            return false;
+        };
+        list.reload();
+        self.select_file_tab(None, ctx);
+        true
+    }
+
+    /// A new tab with a list of conflicts.
+    pub(crate) fn conflicts_tab(&self, list: ConflictList) -> Session {
+        let mut tab = self.new_start();
+        tab.screen = Screen::Ready {
+            folders: None,
+            file: None,
+        };
+        tab.window_title = format!("{} - anydiff", list.title());
+        tab.conflicts = Some(Box::new(list));
+        tab
     }
 
     /// A new tab that opens a comparison sent by another anydiff command,
     /// or the start screen if it has no sides.
     pub(crate) fn incoming(&self, open: Open, ctx: &egui::Context) -> Session {
-        if let Some(path) = &open.conflicts {
-            let mut tab = self.new_start();
-            if let Screen::Start(start) = &mut tab.screen {
-                start.conflicts = Some(Box::new(ConflictList::new(path)));
-            }
-            return tab;
-        }
         let mut tab = self.new_tab();
         let sides: Vec<String> = open.sides.iter().map(ToString::to_string).collect();
         tab.screen = Screen::Start(StartScreen::with_sides(&sides));
@@ -2196,7 +2534,8 @@ impl Session {
                 compare: open.compare.unwrap_or_default(),
                 sides: open.sides,
                 output: open.output,
-                over_folders: false,
+                in_group: false,
+                conflict: None,
                 missing_ok: open.missing_ok,
                 remember: true,
                 texts: Texts::default(),
@@ -2234,7 +2573,7 @@ impl Session {
     pub(crate) fn is_empty_start(&self) -> bool {
         self.loading.is_none()
             && matches!(&self.screen, Screen::Start(start)
-                if start.conflicts.is_none() && start.sides().iter().all(String::is_empty))
+                if start.sides().iter().all(String::is_empty))
     }
 
     /// True if the window is a merge tool that waits for this merge.
@@ -2377,6 +2716,7 @@ impl Session {
         Context {
             merge_tool: !free,
             folders: folders && !loading,
+            conflicts: self.conflicts.is_some() && !loading,
             file: file.is_some() && !loading,
             merge: file.is_some_and(FileView::is_merge),
             text: file.is_some_and(FileView::is_text),
@@ -2412,6 +2752,11 @@ impl Session {
                     folders: Some(folders),
                     ..
                 } => folders.view.run(command),
+                _ if command == Refresh => {
+                    if let Some(conflicts) = &mut self.conflicts {
+                        conflicts.reload();
+                    }
+                }
                 _ => {}
             },
         }
@@ -2465,7 +2810,8 @@ impl Session {
                 sides,
                 from_list: output.is_some(),
                 output,
-                over_folders: false,
+                in_group: false,
+                conflict: None,
                 missing_ok,
                 remember: true,
                 texts: Texts::default(),
@@ -2507,7 +2853,8 @@ impl Session {
                             compare: CompareOptions::default(),
                             sides,
                             output: None,
-                            over_folders: false,
+                            in_group: false,
+                            conflict: None,
                             missing_ok: false,
                             remember: true,
                             texts: Texts::default(),
@@ -2720,8 +3067,7 @@ impl Session {
         let logo = window::logo(ui.ctx());
         // A window that a merge tool waits for stays on its merge.
         let free = self.merge_outcome.is_none();
-        let on_start =
-            !free || matches!(&self.screen, Screen::Start(start) if start.conflicts.is_none());
+        let on_start = !free || matches!(&self.screen, Screen::Start(_));
         egui::Panel::top("anydiff title bar")
             .exact_size(window::TITLE_BAR_HEIGHT)
             .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
@@ -2836,7 +3182,10 @@ impl Session {
         let (mut close, mut cancel) = (false, false);
         let modal =
             egui::Modal::new(egui::Id::unique("anydiff close group dialog")).show(ctx, |ui| {
-                ui.strong("Close the folder comparison?");
+                ui.strong(match self.conflicts {
+                    Some(_) => "Close the list of conflicts?",
+                    None => "Close the folder comparison?",
+                });
                 ui.label(if count == 1 {
                     "The open file tab will also be closed.".to_string()
                 } else {
@@ -2868,36 +3217,50 @@ impl Session {
             self.pending = None;
             return;
         }
+        let shown_has_edits = self.shown_is_dirty();
         // These leave only the file on the screen. The others leave the whole tab.
         let only_shown = match &pending {
             Pending::OpenPair(..) | Pending::CloseFileTab(_) => true,
-            Pending::Open(request) => request.over_folders,
+            Pending::Open(request) => request.in_group,
             Pending::Close | Pending::CloseTab => false,
         };
         let Screen::Ready { file, .. } = &mut self.screen else {
             self.pending = None;
             return;
         };
-        let mut views: Vec<&mut FileView> = file.as_deref_mut().into_iter().collect();
-        if !only_shown {
-            views.extend(
-                self.file_tabs
-                    .iter_mut()
-                    .filter_map(|tab| tab.view.as_deref_mut()),
-            );
+        // A conflict has the path of its file, as files of two folders can have the same name.
+        let name = |view: &FileView, conflict: Option<&Conflict>| match conflict {
+            Some(conflict) => conflict.path.clone(),
+            None if view.is_merge() => side_name(&Locator::disk(view.title())),
+            None => view.title(),
+        };
+        let mut names = Vec::new();
+        let mut views: Vec<&mut FileView> = Vec::new();
+        if let Some(view) = file.as_deref_mut().filter(|_| shown_has_edits) {
+            let tab = self.file_tab.and_then(|tab| self.file_tabs.get(tab));
+            names.push(name(view, tab.and_then(|tab| tab.conflict.as_ref())));
+            views.push(view);
         }
-        views.retain(|view| view.is_dirty());
+        if !only_shown {
+            for FileTab { view, conflict, .. } in &mut self.file_tabs {
+                if let Some(view) = view.as_deref_mut()
+                    && has_edits(view, conflict.as_ref())
+                {
+                    names.push(name(view, conflict.as_ref()));
+                    views.push(view);
+                }
+            }
+        }
         let (mut save, mut cancel) = (false, false);
         // Saved in the meantime, for example with Ctrl+S: nothing to ask.
         let mut discard = views.is_empty();
         let unresolved: usize = views.iter().map(|view| view.unresolved()).sum();
         let merge = views.first().is_some_and(|view| view.is_merge());
-        let names: Vec<String> = views.iter().map(|view| view.title()).collect();
         egui::Modal::new(egui::Id::unique("anydiff unsaved dialog")).show(ctx, |ui| {
             if discard {
                 return;
             }
-            if merge {
+            if merge && names.len() == 1 {
                 ui.strong("Unsaved merge result");
                 if unresolved > 0 {
                     let count = if unresolved == 1 {
@@ -2918,6 +3281,10 @@ impl Session {
                     names.len(),
                     names.join(", ")
                 ));
+                if unresolved > 0 {
+                    let count = count_text(unresolved, "unresolved change", "unresolved changes");
+                    ui.colored_label(ui.visuals().warn_fg_color, count);
+                }
                 ui.label("Save before closing?");
             } else {
                 ui.strong("Unsaved edits");
@@ -2942,7 +3309,7 @@ impl Session {
                 }
                 Pending::CloseTab => self.close_tab = true,
                 Pending::CloseFileTab(tab) => self.remove_file_tab(tab, ctx),
-                Pending::Open(request) => self.open(request, ctx),
+                Pending::Open(request) => self.open(*request, ctx),
                 Pending::OpenPair(index, step) => self.open_pair_at(index, step, false, ctx),
             }
         } else if cancel || save {
@@ -2951,10 +3318,7 @@ impl Session {
             self.stay_open = matches!(pending, Pending::Close);
             // A file that did not save shows the reason, as a conflict with the disk.
             if save && !self.shown_is_dirty() {
-                let dirty = self
-                    .file_tabs
-                    .iter()
-                    .position(|tab| tab.view.as_ref().is_some_and(|view| view.is_dirty()));
+                let dirty = (0..self.file_tabs.len()).find(|&tab| self.tab_is_dirty(tab));
                 if dirty.is_some() {
                     self.select_file_tab(dirty, ctx);
                 }
@@ -3001,8 +3365,10 @@ pub(crate) struct StripTab {
     /// The tab has unsaved edits.
     pub(crate) dirty: bool,
     pub(crate) target: TabTarget,
-    /// The group of a folder comparison that the tab is in, counted from the left.
+    /// The group that the tab is in, counted from the left.
     pub(crate) group: Option<usize>,
+    /// The icon before the name of the first tab of a group.
+    pub(crate) icon: &'static str,
 }
 
 /// The name of a side in a title.
@@ -3168,7 +3534,7 @@ impl StripLabel {
         }
         let head = first && tab.group.is_some();
         let shown = if head {
-            format!("{}  {}", egui_phosphor::regular::FOLDERS, tab.title)
+            format!("{}  {}", tab.icon, tab.title)
         } else {
             tab.title.clone()
         };
@@ -3229,7 +3595,7 @@ impl StripLabel {
                 egui::Sense::click(),
             )
             .on_hover_text(Command::CloseTab.hint(if self.head {
-                "Close folder comparison"
+                "Close group"
             } else {
                 "Close tab"
             }));
@@ -3995,7 +4361,8 @@ mod tests {
         let request = Request {
             sides: vec![file("a/two.txt"), file("a/one.txt")],
             output: None,
-            over_folders: true,
+            in_group: true,
+            conflict: None,
             missing_ok: false,
             remember: false,
             texts: Texts::default(),
@@ -4149,10 +4516,11 @@ mod tests {
             ..CompareOptions::default()
         };
         let side = |name: &str| Locator::disk(repo.path().join(name));
-        let request = |sides: Vec<Locator>, over_folders: bool| Request {
+        let request = |sides: Vec<Locator>, in_group: bool| Request {
             sides,
             output: None,
-            over_folders,
+            in_group,
+            conflict: None,
             missing_ok: true,
             remember: false,
             texts: Texts::default(),

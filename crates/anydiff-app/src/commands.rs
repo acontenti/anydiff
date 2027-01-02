@@ -78,6 +78,8 @@ pub struct Context {
     pub merge_tool: bool,
     /// A folder comparison, with or without a file of it over it.
     pub folders: bool,
+    /// A list of conflicts, with or without a file of it over it.
+    pub conflicts: bool,
     /// A file comparison or a merge.
     pub file: bool,
     /// The file is a merge.
@@ -323,6 +325,7 @@ impl Command {
     /// True if the command can run in `context`.
     pub fn available(self, c: &Context) -> bool {
         let free = !c.merge_tool;
+        let group = c.folders || c.conflicts;
         match self {
             Palette | Shortcuts | ZoomIn | ZoomOut | ZoomReset | Theme | Settings | About => true,
             NewTab | RestoreTabs => free,
@@ -332,8 +335,10 @@ impl Command {
             SwapSides => free && c.sides && !c.merge,
             ChangeLeft | ChangeRight => free && c.sides && !c.merge,
             History => free && c.history,
-            FilesPanel | NextFile | PreviousFile | ShowFolders => c.folders && c.file,
-            Refresh | ExpandFolders | CollapseFolders => c.folders && !c.file,
+            FilesPanel | NextFile | PreviousFile => group && c.file,
+            ShowFolders => c.folders && c.file,
+            Refresh => group && !c.file,
+            ExpandFolders | CollapseFolders => c.folders && !c.file,
             FilterFiles => c.folders && !c.file,
             FindInFiles => c.folders,
             NextChange | PreviousChange | TakeLeft | TakeRight | AddLeft | AddRight | Find

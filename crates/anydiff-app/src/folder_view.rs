@@ -800,34 +800,19 @@ impl FolderView {
         }
     }
 
-    /// Where a list scrolls to show the selected row, once after the selection moved. None if
-    /// the row is in full view. `view` is the offset and the height of the list. The row goes to
-    /// the middle if `centered`, and to the nearest end of the view if not.
+    /// Where a list scrolls to show the selected row, once after the selection moved, as
+    /// [`offset_to_row`] gives it.
     fn offset_to_selected(
         &mut self,
         view: (f32, f32),
         row_height: f32,
         centered: bool,
     ) -> Option<f32> {
-        let (offset, height) = view;
         // The height is known after the first frame of the list.
-        if height <= 0.0 || !std::mem::take(&mut self.scroll_to_selected) {
+        if view.1 <= 0.0 || !std::mem::take(&mut self.scroll_to_selected) {
             return None;
         }
-        let top = self.selected? as f32 * row_height;
-        if top >= offset && top + row_height <= offset + height {
-            return None;
-        }
-        let target = if centered {
-            top - (height - row_height) / 2.0
-        } else if top < offset {
-            top
-        } else {
-            top + row_height - height
-        };
-        // An offset past the ends of the list springs back.
-        let end = (self.rows.len() as f32 * row_height - height).max(0.0);
-        Some(target.clamp(0.0, end))
+        offset_to_row(view, self.selected?, self.rows.len(), row_height, centered)
     }
 
     /// The pairs that a row stands for: its pair, or the changed pairs under its folder.
@@ -1735,6 +1720,33 @@ impl FolderView {
     }
 }
 
+/// Where a list of `count` rows scrolls to show a row. None if the row is in full view. `view` is
+/// the offset and the height of the list. The row goes to the middle if `centered`, and to the
+/// nearest end of the view if not.
+pub(crate) fn offset_to_row(
+    view: (f32, f32),
+    row: usize,
+    count: usize,
+    row_height: f32,
+    centered: bool,
+) -> Option<f32> {
+    let (offset, height) = view;
+    let top = row as f32 * row_height;
+    if top >= offset && top + row_height <= offset + height {
+        return None;
+    }
+    let target = if centered {
+        top - (height - row_height) / 2.0
+    } else if top < offset {
+        top
+    } else {
+        top + row_height - height
+    };
+    // An offset past the ends of the list springs back.
+    let end = (count as f32 * row_height - height).max(0.0);
+    Some(target.clamp(0.0, end))
+}
+
 fn pair_paths(pair: &Pair) -> [Option<&str>; 2] {
     [&pair.left, &pair.right].map(|entry| entry.as_ref().map(|entry| entry.path.as_str()))
 }
@@ -1835,15 +1847,15 @@ fn columns(rect: egui::Rect) -> (egui::Rect, egui::Rect, egui::Rect) {
 
 /// Colors of file names and status badges.
 #[derive(Debug, Clone, Copy)]
-struct StatusColors {
-    modified: Color32,
+pub(crate) struct StatusColors {
+    pub modified: Color32,
     moved: Color32,
-    added: Color32,
-    deleted: Color32,
+    pub added: Color32,
+    pub deleted: Color32,
 }
 
 impl StatusColors {
-    fn new(dark: bool) -> Self {
+    pub fn new(dark: bool) -> Self {
         if dark {
             StatusColors {
                 modified: Color32::from_rgb(0x6c, 0x9e, 0xe0),
