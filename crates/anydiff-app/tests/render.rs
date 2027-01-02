@@ -1088,6 +1088,55 @@ fn single_sides_meet_on_the_start_screen() {
 }
 
 #[test]
+fn only_the_lists_of_the_start_screen_scroll() {
+    let recents = anydiff_app::Recents::default();
+    let mut harness = start_harness(App::start().with_recents(recents), [1000.0, 560.0]);
+    let repo = anydiff_testutil::TestRepo::new();
+    for i in 0..12 {
+        let name = format!("{i:02}.txt");
+        repo.write(&name, "text\n");
+        let open = anydiff_app::Open {
+            sides: vec![
+                anydiff_core::Locator::disk(repo.path().join(&name)),
+                anydiff_core::Locator::disk(repo.path().join("00.txt")),
+            ],
+            ..Default::default()
+        };
+        let ctx = harness.ctx.clone();
+        harness.state_mut().open_tab(open, &ctx);
+        wait_until_loaded(&mut harness);
+    }
+    press(&mut harness, egui::Modifiers::COMMAND, egui::Key::T);
+    save(&mut harness, "start_lists");
+    let compare = format!("{}  Compare", egui_phosphor::regular::ARROWS_LEFT_RIGHT);
+    let version = format!("anydiff {}", env!("CARGO_PKG_VERSION"));
+    let place = |harness: &Harness<'_, App>, label: &str| harness.get_by_label(label).rect();
+    let (button, about) = (place(&harness, &compare), place(&harness, &version));
+    let recent = place(&harness, "Recent");
+    assert!(about.bottom() < 560.0, "{about:?}");
+    harness.hover_at(egui::pos2(400.0, recent.bottom() + 30.0));
+    harness.run();
+    for _ in 0..5 {
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -3.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+    }
+    save(&mut harness, "start_lists_scrolled");
+    assert_eq!(place(&harness, &compare), button);
+    assert_eq!(place(&harness, &version), about);
+    assert!(
+        harness
+            .query_by_label("Recent")
+            .is_none_or(|label| label.rect().top() < recent.top())
+    );
+}
+
+#[test]
 fn the_start_screen_shows_uncommitted_changes() {
     use egui_phosphor::regular as icon;
     let repo = anydiff_testutil::TestRepo::new();

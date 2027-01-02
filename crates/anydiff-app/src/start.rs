@@ -12,6 +12,11 @@ const RECENT_LIMIT: usize = 12;
 /// Most repositories on the start screen.
 const REPOSITORIES_SHOWN: usize = 5;
 
+/// Space above the line at the bottom of the start screen.
+const FOOTER_SPACE: f32 = 20.0;
+/// The lists of the start screen are not lower than this.
+const MIN_LISTS_HEIGHT: f32 = 96.0;
+
 /// The fields of the start screen.
 #[derive(Default)]
 pub struct StartScreen {
@@ -109,7 +114,10 @@ impl StartScreen {
         let mut open = None;
         let width = ui.available_width().min(720.0);
         let margin = (ui.available_width() - width) / 2.0;
+        let height = ui.available_height();
+        // The lists scroll alone. The whole page scrolls only in a window too low for the fields.
         egui::ScrollArea::vertical().show(ui, |ui| {
+            let top = ui.cursor().top();
             ui.add_space(48.0);
             ui.horizontal(|ui| {
                 ui.add_space(margin);
@@ -199,72 +207,84 @@ impl StartScreen {
                             }
                         });
                     });
-                    if !recents.list.is_empty() {
-                        ui.add_space(28.0);
-                        ui.strong("Recent");
-                        ui.add_space(4.0);
-                        let mut remove = None;
-                        for (index, sides) in recents.list.iter().enumerate() {
-                            ui.horizontal(|ui| {
-                                let removed = ui
-                                    .add(egui::Button::new(icon::X).frame(false))
-                                    .on_hover_text("Remove")
-                                    .clicked();
-                                if removed {
-                                    remove = Some(index);
-                                }
-                                let text = describe(sides);
-                                let hint = match sides.len() {
-                                    3 => format!("{}\nClick to fill in the fields", sides.join("\n")),
-                                    _ => sides.join("\n"),
-                                };
-                                let row = ui
-                                    .add(egui::Button::new(text.clone()).frame(false).truncate())
-                                    .on_hover_text(hint);
-                                if row.clicked() {
-                                    *self = match sides.as_slice() {
-                                        // The fields have no place for another output.
-                                        [_, base, _, output] if output != base => {
-                                            StartScreen::default()
-                                        }
-                                        [left, base, right, _] => StartScreen::with_sides(
-                                            &[left, base, right].map(String::clone),
-                                        ),
-                                        _ => StartScreen::with_sides(sides),
-                                    };
-                                    // A merge without its output can be one that was saved to
-                                    // another file than the base. The fields say where the
-                                    // result goes, and the user starts it.
-                                    if sides.len() != 3 {
-                                        open = Some(sides.clone());
+                    ui.add_space(20.0);
+                    let footer = FOOTER_SPACE
+                        + ui.spacing().interact_size.y
+                        + 3.0 * ui.spacing().item_spacing.y;
+                    let left = height - (ui.cursor().top() - top) - footer;
+                    let left = left.max(MIN_LISTS_HEIGHT);
+                    let lists = egui::ScrollArea::vertical()
+                        .id_salt("anydiff recent")
+                        .min_scrolled_height(left)
+                        .max_height(left);
+                    lists.show(ui, |ui| {
+                        ui.set_width(width);
+                        if !recents.list.is_empty() {
+                            ui.strong("Recent");
+                            ui.add_space(4.0);
+                            let mut remove = None;
+                            for (index, sides) in recents.list.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    let removed = ui
+                                        .add(egui::Button::new(icon::X).frame(false))
+                                        .on_hover_text("Remove")
+                                        .clicked();
+                                    if removed {
+                                        remove = Some(index);
                                     }
-                                }
-                            });
-                        }
-                        if let Some(index) = remove {
-                            recents.remove(index);
-                        }
-                    }
-                    let repos = &recents.repos.list;
-                    if !repos.is_empty() {
-                        ui.add_space(20.0);
-                        ui.strong("Uncommitted changes");
-                        ui.add_space(4.0);
-                        for root in repos.iter().take(REPOSITORIES_SHOWN) {
-                            let text = root.display().to_string();
-                            let row = ui
-                                .add(
-                                    egui::Button::new(format!("{}  {text}", icon::GIT_BRANCH))
-                                        .frame(false)
-                                        .truncate(),
-                                )
-                                .on_hover_text("Compare HEAD with the working tree");
-                            if row.clicked() {
-                                open = Some(vec![text]);
+                                    let text = describe(sides);
+                                    let hint = match sides.len() {
+                                        3 => format!("{}\nClick to fill in the fields", sides.join("\n")),
+                                        _ => sides.join("\n"),
+                                    };
+                                    let row = ui
+                                        .add(egui::Button::new(text.clone()).frame(false).truncate())
+                                        .on_hover_text(hint);
+                                    if row.clicked() {
+                                        *self = match sides.as_slice() {
+                                            // The fields have no place for another output.
+                                            [_, base, _, output] if output != base => {
+                                                StartScreen::default()
+                                            }
+                                            [left, base, right, _] => StartScreen::with_sides(
+                                                &[left, base, right].map(String::clone),
+                                            ),
+                                            _ => StartScreen::with_sides(sides),
+                                        };
+                                        // A merge without its output can be one that was saved to
+                                        // another file than the base. The fields say where the
+                                        // result goes, and the user starts it.
+                                        if sides.len() != 3 {
+                                            open = Some(sides.clone());
+                                        }
+                                    }
+                                });
+                            }
+                            if let Some(index) = remove {
+                                recents.remove(index);
                             }
                         }
-                    }
-                    ui.add_space(32.0);
+                        let repos = &recents.repos.list;
+                        if !repos.is_empty() {
+                            ui.add_space(20.0);
+                            ui.strong("Uncommitted changes");
+                            ui.add_space(4.0);
+                            for root in repos.iter().take(REPOSITORIES_SHOWN) {
+                                let text = root.display().to_string();
+                                let row = ui
+                                    .add(
+                                        egui::Button::new(format!("{}  {text}", icon::GIT_BRANCH))
+                                            .frame(false)
+                                            .truncate(),
+                                    )
+                                    .on_hover_text("Compare HEAD with the working tree");
+                                if row.clicked() {
+                                    open = Some(vec![text]);
+                                }
+                            }
+                        }
+                    });
+                    ui.add_space(FOOTER_SPACE);
                     self.about |= crate::about::footer(ui);
                 });
             });
