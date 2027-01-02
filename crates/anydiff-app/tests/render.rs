@@ -2693,7 +2693,9 @@ fn a_question_about_saving_goes_on_to_mark_the_conflict() {
 
     // The swapped sides are still those of the conflict.
     open_conflict(&mut harness, "gone.txt");
-    click_label(&mut harness, egui_phosphor::regular::ARROWS_LEFT_RIGHT);
+    let swap = egui_phosphor::regular::ARROWS_LEFT_RIGHT;
+    harness.get_by_label(swap).click();
+    harness.step();
     wait_until_loaded(&mut harness);
     let view = harness.state_mut().file_view().unwrap();
     assert_eq!(view.text(Side::Left), "1\nchanged\n");
