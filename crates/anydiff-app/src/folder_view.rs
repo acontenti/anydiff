@@ -709,11 +709,21 @@ impl FolderView {
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
+        use egui_phosphor::regular as icon;
         self.toolbar(ui);
         self.handle_keys(ui);
 
         let row_height = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
         let dark = ui.visuals().dark_mode;
+        if self.comparison.is_equal() {
+            let colors = StatusColors::new(dark);
+            match self.comparison.count(Status::Equal) {
+                0 => crate::notice::bar(ui, icon::INFO, colors.modified, "No files"),
+                _ => {
+                    crate::notice::bar(ui, icon::CHECK_CIRCLE, colors.added, "All files are equal");
+                }
+            }
+        }
         self.column_headers(ui, row_height);
         let mut toggle = None;
         let mut select = None;

@@ -6,8 +6,8 @@ use std::sync::mpsc::{Receiver, channel};
 use anydiff_core::content::{encode, missing_character};
 use anydiff_core::diff::{diff_aligned, line_changes};
 use anydiff_core::{
-    ChunkKind, DiffOptions, Locator, Merge, MergeChunk, MovedBlock, TextDiff, TextFormat,
-    Whitespace, moved_blocks,
+    ChunkKind, DiffOptions, IgnoredDifferences, Locator, Merge, MergeChunk, MovedBlock, TextDiff,
+    TextFormat, Whitespace, moved_blocks,
 };
 use egui::epaint::text::cursor::CCursor;
 use egui::text::Galley;
@@ -25,6 +25,7 @@ use crate::editor::{Editor, Motion, Selection, TextChange, TrackedEdit};
 use crate::find::{FindBar, FindOptions, option_buttons};
 use crate::highlight::LineStyles;
 use crate::layout::{Blocks, HunkKind, Side, clamp_offset, follow_offset};
+use crate::notice::Notice;
 use crate::pane::{FileInput, Pane, SaveError, SaveOptions};
 use crate::text::{byte_at_expanded, expanded_index, galley_index, line_job};
 use crate::tools::{Tool, Tools};
@@ -250,6 +251,8 @@ impl Default for Display {
 struct Compared {
     diff: TextDiff,
     moved: Vec<MovedBlock>,
+    /// What differs without a visible change. None if there are changes.
+    ignored: Option<IgnoredDifferences>,
 }
 
 impl Compared {
@@ -258,6 +261,8 @@ impl Compared {
         let diff = diff_aligned(left, right, options, aligned);
         Compared {
             moved: moved_blocks(left, right, &diff.hunks, options),
+            ignored: (diff.hunks.is_empty())
+                .then(|| IgnoredDifferences::new(left, right, &diff, options)),
             diff,
         }
     }
@@ -668,6 +673,8 @@ pub struct FileView {
     diff: TextDiff,
     /// The lines that `diff` removes at one place and adds at another.
     moved: Vec<MovedBlock>,
+    /// What differs in two texts without a visible change. None if there are changes.
+    ignored: Option<IgnoredDifferences>,
     /// One link between each two neighbor panes.
     links: Vec<Link>,
     merge: Option<MergeState>,
@@ -922,6 +929,7 @@ impl FileView {
                 left_line_break: None,
             },
             moved: Vec::new(),
+            ignored: None,
             links: vec![Link::default(); count - 1],
             merge: None,
             merge_version: 0,
@@ -2817,6 +2825,7 @@ impl FileView {
         self.all_blocks
             .sort_by_key(|(left, right)| (left.start, right.start));
         self.moved = result.moved;
+        self.ignored = result.ignored;
         let [left, right] = &mut self.panes[..] else {
             unreachable!("a comparison has two panes");
         };
@@ -3027,8 +3036,10 @@ impl FileView {
         }
         if self.binary.is_some() {
             let labels = [self.panes[0].label.clone(), self.panes[1].label.clone()];
+            let notice = self.notice();
             if let Some(binary) = &mut self.binary {
-                self.tool_request = binary.show(ui, [&labels[0], &labels[1]], self.tools);
+                self.tool_request =
+                    binary.show(ui, [&labels[0], &labels[1]], self.tools, notice.as_ref());
             }
             return;
         }
@@ -3083,12 +3094,29 @@ impl FileView {
                 }
             }
         }
+        if let Some(notice) = self.notice() {
+            notice.show(ui);
+            ui.add_space(4.0);
+        }
         egui::Panel::bottom("anydiff file status").show(ui, |ui| self.status_bar(ui));
         match self.mode {
             ViewMode::Unified if self.merge.is_none() => self.unified(ui),
             _ => self.side_by_side(ui),
         }
         self.show_dialog(&ctx);
+    }
+
+    /// What to say about two files without a visible change.
+    pub(crate) fn notice(&self) -> Option<Notice> {
+        let [left, right] = &self.panes[..] else {
+            return None;
+        };
+        if let Some(binary) = &self.binary {
+            let same = binary.differing_bytes() == 0 && binary.is_ready();
+            return same.then(|| Notice::of_same_bytes(left, right));
+        }
+        let ignored = self.ignored.filter(|_| self.diff_ready())?;
+        Notice::of_texts(left, right, ignored)
     }
 
     fn show_dialog(&mut self, ctx: &egui::Context) {
@@ -3323,7 +3351,9 @@ impl FileView {
         {
             self.toggle_collapse();
         }
-        if self.diff.line_endings_differ && self.options.ignore_line_endings {
+        // The bar of files without a visible change says it too.
+        let seen = self.diff.hunks.is_empty();
+        if self.diff.line_endings_differ && self.options.ignore_line_endings && !seen {
             ui.separator();
             ui.weak("Line endings differ");
         }
@@ -6469,13 +6499,13 @@ mod tests {
 
     fn input(text: &str, disk: bool) -> FileInput {
         FileInput {
-            link: false,
             label: "x".to_string(),
             path: "x.txt".into(),
             revision: None,
             content: Some(decode(text.as_bytes().to_vec())),
             disk_path: disk.then(|| std::env::temp_dir().join("anydiff-never-written.txt")),
             disk_bytes: None,
+            ..FileInput::default()
         }
     }
 

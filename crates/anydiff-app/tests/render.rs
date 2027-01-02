@@ -50,13 +50,13 @@ const SHOW_ALL: anydiff_app::Collapse = anydiff_app::Collapse {
 
 fn input(label: &str, text: &str) -> FileInput {
     FileInput {
-        link: false,
         label: label.to_string(),
         path: label.split('@').next().unwrap().into(),
         revision: label.split_once('@').map(|(_, rev)| rev.to_string()),
         content: Some(decode(text.as_bytes().to_vec())),
         disk_path: None,
         disk_bytes: None,
+        ..FileInput::default()
     }
 }
 
@@ -266,6 +266,13 @@ fn click(harness: &mut Harness<'_, App>, pos: egui::Pos2) {
     harness.run();
 }
 
+/// Clicks a point of the text, with the place that it has below the toolbar. Equal files have a bar
+/// between the two.
+fn click_text(harness: &mut Harness<'_, App>, pos: egui::Pos2) {
+    let bar = harness.query_by_label("Contents are identical").is_some();
+    click(harness, pos + egui::vec2(0.0, if bar { 42.0 } else { 0.0 }));
+}
+
 #[test]
 fn edit_save_undo_and_find() {
     use anydiff_app::Side;
@@ -279,13 +286,13 @@ fn edit_save_undo_and_find() {
     let path = repo.path().join("main.rs");
     let left = Source::open(&Locator::at_rev(&path, "HEAD")).unwrap();
     let input = |source: &Source, disk: bool| FileInput {
-        link: false,
         label: source.locator().to_string(),
         path: path.clone(),
         revision: (!disk).then(|| "HEAD".to_string()),
         content: Some(source.read_content().unwrap()),
         disk_path: disk.then(|| path.clone()),
         disk_bytes: disk.then(|| source.read().unwrap()),
+        ..FileInput::default()
     };
     let right = Source::open(&Locator::disk(&path)).unwrap();
     let app = App::from_loaded(Loaded::Files(input(&left, false), input(&right, true)));
@@ -426,7 +433,7 @@ fn open_and_edit(
     let ctx = harness.ctx.clone();
     harness.state_mut().open_tab(open, &ctx);
     wait_until_loaded(harness);
-    click(harness, egui::pos2(700.0, 122.0));
+    click_text(harness, egui::pos2(700.0, 122.0));
     type_text(harness, "x");
     assert!(harness.state().has_unsaved_edits());
 }
@@ -508,7 +515,7 @@ fn saving_asks_about_characters_and_bytes_that_would_change() {
         &path("a").display().to_string(),
         &path("b").display().to_string(),
     );
-    click(&mut harness, egui::pos2(960.0, 122.0));
+    click_text(&mut harness, egui::pos2(960.0, 122.0));
     type_text(&mut harness, " \u{2192}");
     // The file also changes on disk: both questions are asked, one after the other.
     std::fs::write(path("b"), "other\n").unwrap();
@@ -602,13 +609,13 @@ fn both_sides_editable() {
     let disk = |rel: &str| {
         let path = repo.path().join(rel);
         FileInput {
-            link: false,
             label: rel.to_string(),
             path: rel.into(),
             revision: None,
             content: Some(decode(std::fs::read(&path).unwrap())),
             disk_bytes: Some(std::fs::read(&path).unwrap()),
             disk_path: Some(path),
+            ..FileInput::default()
         }
     };
     let mut app = App::from_loaded(Loaded::Files(disk("old/main.rs"), disk("new/main.rs")));
@@ -691,13 +698,13 @@ fn steep_bands() {
     let disk = |rel: &str| {
         let path = repo.path().join(rel);
         FileInput {
-            link: false,
             label: rel.to_string(),
             path: rel.into(),
             revision: None,
             content: Some(decode(std::fs::read(&path).unwrap())),
             disk_bytes: Some(std::fs::read(&path).unwrap()),
             disk_path: Some(path),
+            ..FileInput::default()
         }
     };
     let app = App::from_loaded(Loaded::Files(disk("old.txt"), disk("new.txt")));
@@ -3035,7 +3042,8 @@ fn copy_and_delete_files_of_folders() {
     click_label(&mut harness, "Cancel");
     assert!(dir("b/extra.txt").exists());
     repo.write("b/old/gone.rs", "g\n");
-    press(&mut harness, egui::Modifiers::NONE, egui::Key::F5);
+    harness.key_press(egui::Key::F5);
+    harness.step();
     wait_until_loaded(&mut harness);
     for row in ["extra.txt", "old/"] {
         row_menu(&mut harness, row);
@@ -3169,6 +3177,104 @@ fn tabs_hold_several_comparisons() {
 }
 
 #[test]
+fn files_without_a_visible_change_say_what_differs() {
+    use egui_kittest::kittest::NodeT;
+    let repo = anydiff_testutil::TestRepo::new();
+    let write = |name: &str, bytes: &[u8]| std::fs::write(repo.path().join(name), bytes).unwrap();
+    write("lf.txt", b"one\ntwo\n");
+    write("same.txt", b"one\ntwo\n");
+    write("crlf.txt", b"one\r\ntwo\r\n");
+    write("bom.txt", b"\xef\xbb\xbfone\ntwo\n");
+    write("both.txt", b"\xef\xbb\xbfone\r\ntwo\r\n");
+    write("spaces.txt", b"  one\ntwo\n");
+    write("changed.txt", b"one\nthree\n");
+    write("empty.txt", b"");
+    write("one.bin", b"a\0b");
+    write("two.bin", b"a\0b");
+    write("bad.txt", b"one\xff\xfe\xff two\x81\n");
+    write("bad_too.txt", b"one\xff\xfe\xff two\x81\n");
+    std::fs::create_dir(repo.path().join("a")).unwrap();
+    std::fs::create_dir(repo.path().join("b")).unwrap();
+    write("a/x.txt", b"x\n");
+    write("b/x.txt", b"x\n");
+    repo.commit("files");
+    repo.git(&["update-index", "--chmod=+x", "lf.txt"]);
+    repo.git(&["commit", "-q", "-m", "mode"]);
+    let open = |left: &str, right: &str| {
+        let mut harness = start_harness(App::start(), [1000.0, 300.0]);
+        let side = |name: &str| {
+            let path = repo.path().join(name).display().to_string();
+            anydiff_core::Locator::parse(&path)
+        };
+        let open = anydiff_app::Open {
+            sides: vec![side(left), side(right)],
+            ..Default::default()
+        };
+        let ctx = harness.ctx.clone();
+        harness.state_mut().open_tab(open, &ctx);
+        wait_until_loaded(&mut harness);
+        harness
+    };
+    let notice = |left: &str, right: &str, name: &str| {
+        let mut harness = open(left, right);
+        save(&mut harness, name);
+        let found = [
+            "Contents",
+            "No file ",
+            "Empty file ",
+            "All files",
+            "No visible",
+        ]
+        .into_iter()
+        .flat_map(|start| harness.query_all_by_label_contains(start))
+        .filter_map(|node| node.accesskit_node().value())
+        .collect::<Vec<_>>();
+        found.join("|")
+    };
+    for (left, right, text) in [
+        ("lf.txt", "same.txt", "Contents are identical"),
+        ("lf.txt", "changed.txt", ""),
+        (
+            "lf.txt",
+            "crlf.txt",
+            "Contents differ only in line endings (LF / CRLF)",
+        ),
+        (
+            "lf.txt",
+            "bom.txt",
+            "Contents differ only in encoding (UTF-8 / UTF-8 with BOM)",
+        ),
+        (
+            "both.txt",
+            "lf.txt",
+            "Contents differ only in line endings (CRLF / LF) and encoding (UTF-8 with BOM / UTF-8)",
+        ),
+        (
+            "lf.txt@HEAD~1",
+            "lf.txt@HEAD",
+            "Contents are identical. File modes differ (100644 / 100755)",
+        ),
+        ("one.bin", "two.bin", "Contents are identical"),
+        ("bad.txt", "bad_too.txt", "Contents are identical"),
+        ("a", "b", "All files are equal"),
+    ] {
+        let name = format!("notice_{left}_{right}").replace(['.', '@', '~'], "_");
+        assert_eq!(notice(left, right, &name), text, "{left} {right}");
+    }
+
+    // The bar follows the options and the edits.
+    let mut harness = open("lf.txt", "spaces.txt");
+    assert!(harness.query_by_label_contains("Contents").is_none());
+    let view = harness.state_mut().file_view().unwrap();
+    view.run(
+        anydiff_app::commands::Command::IgnoreWhitespace,
+        &egui::Context::default(),
+    );
+    harness.run();
+    harness.get_by_label("Contents differ only in whitespace");
+}
+
+#[test]
 fn ignore_case_and_ignored_lines_in_the_toolbar() {
     let left = "// built 1 May\nHello\nsame\nend\n";
     let right = "// built 2 May\nhello\nsame\nEND!\n";
@@ -3215,13 +3321,13 @@ fn png_bytes(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Ve
 
 fn binary_input(label: &str, bytes: Vec<u8>) -> FileInput {
     FileInput {
-        link: false,
         label: label.to_string(),
         path: label.into(),
         revision: None,
         content: Some(decode(bytes)),
         disk_path: None,
         disk_bytes: None,
+        ..FileInput::default()
     }
 }
 
@@ -5302,7 +5408,7 @@ fn the_keys_of_a_bar_do_not_edit_the_text() {
     let open = |left: &str| {
         let mut harness = start_harness(App::start(), [1000.0, 420.0]);
         open_from_start(&mut harness, left, &file("b"));
-        click(&mut harness, egui::pos2(700.0, 122.0));
+        click_text(&mut harness, egui::pos2(700.0, 122.0));
         harness
     };
     let text = |harness: &mut Harness<'_, App>| {
@@ -5342,7 +5448,7 @@ fn the_keys_of_a_bar_do_not_edit_the_text() {
     let mut harness = open(&file("a"));
     press(&mut harness, Modifiers::NONE, Key::F7);
     press(&mut harness, take_modifiers(), Key::ArrowRight);
-    click(&mut harness, egui::pos2(200.0, 122.0));
+    click_text(&mut harness, egui::pos2(200.0, 122.0));
     type_text(&mut harness, "Q");
     let sides = |harness: &mut Harness<'_, App>| {
         let view = harness.state_mut().file_view().unwrap();
@@ -5564,7 +5670,7 @@ fn pasted_lines_get_the_line_breaks_of_the_file() {
     let file = |name: &str| repo.path().join(name).display().to_string();
     let mut harness = start_harness(App::start(), [1000.0, 420.0]);
     open_from_start(&mut harness, &file("a"), &file("b"));
-    click(&mut harness, egui::pos2(700.0, 122.0));
+    click_text(&mut harness, egui::pos2(700.0, 122.0));
     press(&mut harness, Modifiers::NONE, Key::Home);
     harness.event(egui::Event::Paste("one\ntwo\n".to_string()));
     harness.run();
@@ -5588,7 +5694,7 @@ fn end_tab_and_the_last_empty_line() {
     };
 
     // A click at the start of the second line of the right side, then End
-    click(&mut harness, egui::pos2(520.0, 137.0));
+    click_text(&mut harness, egui::pos2(520.0, 137.0));
     press(&mut harness, Modifiers::NONE, Key::Home);
     assert_eq!(cursor(&mut harness).0, 1);
     press(&mut harness, Modifiers::NONE, Key::End);
@@ -6117,7 +6223,7 @@ fn the_cursor_at_the_end_of_a_wide_line_is_in_view() {
         display.wrap = false;
         view.set_display(display);
         harness.run();
-        click(&mut harness, egui::pos2(700.0, 122.0));
+        click_text(&mut harness, egui::pos2(700.0, 122.0));
         press(&mut harness, egui::Modifiers::NONE, egui::Key::End);
         assert!(
             harness.output().platform_output.ime.is_some(),
@@ -6139,7 +6245,7 @@ fn a_file_with_shorter_lines_is_in_view() {
     display.wrap = false;
     view.set_display(display);
     harness.run();
-    click(&mut harness, egui::pos2(700.0, 122.0));
+    click_text(&mut harness, egui::pos2(700.0, 122.0));
     press(&mut harness, egui::Modifiers::NONE, egui::Key::End);
     repo.write("a", "short\n").write("b", "short\n");
     let start = Instant::now();

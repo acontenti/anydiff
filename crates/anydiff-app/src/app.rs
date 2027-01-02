@@ -21,7 +21,7 @@ use crate::folder_view::{FolderAction, FolderView};
 use crate::history_panel::{HistoryPanel, PanelAction};
 use crate::instance::Open;
 use crate::line_counts::{LineCounter, is_counted};
-use crate::pane::{FileInput, read_file};
+use crate::pane::{FileInput, raw_hash, read_file};
 use crate::point_picker::{PickerAction, PointPicker};
 use crate::search_panel::{FoundLine, SearchAction, SearchPanel};
 use crate::settings::Settings;
@@ -4165,13 +4165,13 @@ fn pasted_input(text: &str, other: &Path) -> FileInput {
         None => PASTED.to_string(),
     };
     FileInput {
-        link: false,
         label: PASTED.to_string(),
         path: PathBuf::from(name),
         revision: None,
         content: Some(decode(text.as_bytes().to_vec())),
         disk_path: None,
         disk_bytes: None,
+        ..FileInput::default()
     }
 }
 
@@ -4243,13 +4243,13 @@ fn load_merge(
             // Both sides added the file, and the base does not have it.
             Err(anydiff_core::Error::NotFound(_)) if locator.rev == Some(Rev::Stage(1)) => {
                 inputs.push(FileInput {
-                    link: false,
                     label: locator.to_string(),
                     path: locator.path.clone(),
                     revision: None,
                     content: Some(decode(Vec::new())),
                     disk_path: None,
                     disk_bytes: None,
+                    ..FileInput::default()
                 });
                 texts.push(String::new());
                 continue;
@@ -4300,13 +4300,13 @@ fn load_merge(
         set_encoding(&mut content, versions.map(Option::as_ref));
     }
     let result = FileInput {
-        link: false,
         label: output.display().to_string(),
         path: output.clone(),
         revision: None,
         content,
         disk_bytes,
         disk_path: Some(output),
+        ..FileInput::default()
     };
     Ok(Loaded::Merge(Box::new(MergeInput {
         left,
@@ -4337,13 +4337,13 @@ fn revision(source: &Source) -> Option<String> {
 fn file_input(source: &Source) -> Result<FileInput, String> {
     if source.is_missing() {
         return Ok(FileInput {
-            link: false,
             label: source.locator().to_string(),
             path: source.locator().path.clone(),
             revision: source.locator().rev.as_ref().map(ToString::to_string),
             content: None,
             disk_path: None,
             disk_bytes: None,
+            ..FileInput::default()
         });
     }
     let bytes = source.read().map_err(|e| e.to_string())?;
@@ -4356,6 +4356,8 @@ fn file_input(source: &Source) -> Result<FileInput, String> {
         label: source.locator().to_string(),
         path: source.locator().path.clone(),
         revision: revision(source),
+        executable: source.is_executable(),
+        raw_hash: raw_hash(&bytes),
         disk_bytes: disk_path.is_some().then(|| bytes.clone()),
         content: Some(decode(bytes)),
         disk_path,
@@ -4431,6 +4433,11 @@ fn pair_inputs(folders: &Folders, index: usize) -> Result<([FileInput; 2], [Loca
                 label: locator.to_string(),
                 path: locator.path.clone(),
                 revision: revision(source),
+                executable: Source::open(&locator)
+                    .ok()
+                    .filter(|_| entry.is_some())
+                    .and_then(|source| source.is_executable()),
+                raw_hash: bytes.as_deref().and_then(raw_hash),
                 disk_bytes: bytes.clone().filter(|_| disk_path.is_some()),
                 content: bytes.map(decode),
                 disk_path,

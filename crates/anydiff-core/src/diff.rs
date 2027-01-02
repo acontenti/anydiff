@@ -131,6 +131,63 @@ impl TextDiff {
     }
 }
 
+/// What differs between two texts without a hunk, which the options leave out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct IgnoredDifferences {
+    pub line_endings: bool,
+    pub whitespace: bool,
+    pub case: bool,
+    /// Lines that match `DiffOptions::ignore_lines`
+    pub lines: bool,
+}
+
+impl IgnoredDifferences {
+    /// `diff` is the comparison of the two texts with `options`, without a hunk.
+    pub fn new(left: &str, right: &str, diff: &TextDiff, options: &DiffOptions) -> Self {
+        let mut found = IgnoredDifferences {
+            lines: !diff.ignored.is_empty(),
+            ..Self::default()
+        };
+        if left == right {
+            return found;
+        }
+        let (left, right) = (split_lines(left), split_lines(right));
+        let without = [
+            DiffOptions {
+                ignore_line_endings: false,
+                ..*options
+            },
+            DiffOptions {
+                whitespace: Whitespace::Exact,
+                ..*options
+            },
+            DiffOptions {
+                ignore_case: false,
+                ..*options
+            },
+        ];
+        // The lines between the ignored blocks are in pairs.
+        let (mut l, mut r) = (0, 0);
+        let ends = diff.ignored.iter().map(|hunk| {
+            let next = (hunk.left.end as usize, hunk.right.end as usize);
+            (hunk.left.start as usize, next)
+        });
+        for (end, next) in ends.chain([(left.len(), (left.len(), right.len()))]) {
+            for (a, b) in left[l..end].iter().zip(&right[r..]) {
+                if a == b {
+                    continue;
+                }
+                let differs = without.map(|options| line_key(a, &options) != line_key(b, &options));
+                found.line_endings |= differs[0];
+                found.whitespace |= differs[1];
+                found.case |= differs[2];
+            }
+            (l, r) = next;
+        }
+        found
+    }
+}
+
 /// Word diff runs only on hunks with at most this many bytes on each side.
 const INLINE_MAX_BYTES: usize = 64 * 1024;
 
@@ -521,6 +578,44 @@ fn merge_spans<'a>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_the_options_leave_out() {
+        let found = |left: &str, right: &str, options: &DiffOptions| {
+            let result = diff(left, right, options);
+            assert!(result.hunks.is_empty(), "{left:?} {right:?}");
+            let found = IgnoredDifferences::new(left, right, &result, options);
+            [
+                found.line_endings,
+                found.whitespace,
+                found.case,
+                found.lines,
+            ]
+        };
+        let default = DiffOptions::default();
+        assert_eq!(found("a\nb\n", "a\nb\n", &default), [false; 4]);
+        assert_eq!(
+            found("a\nb\n", "a\r\nb\r\n", &default),
+            [true, false, false, false]
+        );
+        // Both are mixed, in different lines.
+        assert_eq!(
+            found("a\r\nb\n", "a\nb\r\n", &default),
+            [true, false, false, false]
+        );
+        let loose = DiffOptions {
+            whitespace: Whitespace::Ignore,
+            ignore_case: true,
+            ignore_lines: Some(LinePattern::new("^#").unwrap()),
+            ..default
+        };
+        assert_eq!(found("a b\n", "ab\n", &loose), [false, true, false, false]);
+        assert_eq!(found("Ab\n", "aB\n", &loose), [false, false, true, false]);
+        assert_eq!(
+            found("#1\n#2\na\nB\n", "#3\na\nb\n", &loose),
+            [false, false, true, true]
+        );
+    }
+
     #[test]
     fn ignore_case_compares_letters_without_case() {
         let options = DiffOptions {

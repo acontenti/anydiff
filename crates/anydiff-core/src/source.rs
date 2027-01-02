@@ -141,6 +141,39 @@ impl Source {
         matches!(self.origin, Origin::Disk { writable: true, .. })
     }
 
+    /// True if Git has the file as executable, or the system for a file on disk. None for anything
+    /// else, and for a file on disk on Windows, which has no such mark.
+    pub fn is_executable(&self) -> Option<bool> {
+        if self.kind != NodeKind::File {
+            return None;
+        }
+        match &self.origin {
+            #[cfg(unix)]
+            Origin::Disk { path, .. } => {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(path).ok()?.permissions().mode();
+                Some(mode & 0o100 != 0)
+            }
+            #[cfg(not(unix))]
+            Origin::Disk { .. } => None,
+            Origin::Commit {
+                repo, commit, rel, ..
+            } => {
+                let repo = repo.to_thread_local();
+                let tree = repo.find_commit(*commit).ok()?.tree().ok()?;
+                let entry = tree.lookup_entry_by_path(rel).ok()??;
+                Some(entry.mode().kind() == EntryKind::BlobExecutable)
+            }
+            Origin::Index { repo, rel, .. } => {
+                let repo = repo.to_thread_local();
+                let index = repo.index_or_empty().ok()?;
+                let entry = index.entry_by_path(rel.as_str().into())?;
+                Some(entry.mode == gix::index::entry::Mode::FILE_EXECUTABLE)
+            }
+            Origin::Empty => None,
+        }
+    }
+
     /// The absolute path on disk. None for Git sources.
     pub fn disk_path(&self) -> Option<&Path> {
         match &self.origin {

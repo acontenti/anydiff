@@ -7,6 +7,7 @@ use egui::text::LayoutJob;
 use egui::{Color32, FontId, Pos2, Rect, Sense, TextFormat, Ui, Vec2, pos2, vec2};
 
 use crate::colors::Palette;
+use crate::notice::Notice;
 use crate::tools::{Tool, Tools};
 
 /// Bytes in one row of the hexadecimal view.
@@ -344,13 +345,24 @@ impl BinaryView {
         decoded.difference.as_ref().map(|(_, count)| *count)
     }
 
+    /// True once the files are compared.
+    pub fn is_ready(&self) -> bool {
+        self.decoded.is_some()
+    }
+
     pub fn differing_bytes(&self) -> usize {
         self.decoded.as_ref().map_or(0, |d| d.differing_bytes)
     }
 
     /// Draws the toolbar and the comparison. `labels` names the two sides.
     /// Returns the button of `tools` that the user clicked.
-    pub fn show(&mut self, ui: &mut Ui, labels: [&str; 2], tools: Tools) -> Option<Tool> {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        labels: [&str; 2],
+        tools: Tools,
+        notice: Option<&Notice>,
+    ) -> Option<Tool> {
         let palette = Palette::new(ui.visuals().dark_mode);
         let mut tool = None;
         if !self.poll() {
@@ -390,7 +402,7 @@ impl BinaryView {
                 ui.separator();
             }
             let summary = match (self.differing_pixels(), differing_bytes) {
-                (_, 0) => "The files are equal".to_string(),
+                (_, 0) => "No differences".to_string(),
                 (Some(pixels), _) => format!(
                     "{} differ, {}",
                     count(pixels, "pixel", "pixels"),
@@ -410,6 +422,10 @@ impl BinaryView {
             });
         });
         ui.separator();
+        if let Some(notice) = notice {
+            notice.show(ui);
+            ui.add_space(4.0);
+        }
         match self.mode {
             BinaryMode::Images => self.show_images(ui, labels),
             BinaryMode::Swipe => self.show_swipe(ui, labels),

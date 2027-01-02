@@ -12,6 +12,7 @@ use crate::editor::Editor;
 use crate::highlight::{Highlight, LineStyles};
 
 /// One side of a file comparison.
+#[derive(Default)]
 pub struct FileInput {
     pub label: String,
     /// Path shown in the header. Its extension selects the syntax colors.
@@ -28,6 +29,21 @@ pub struct FileInput {
     pub disk_bytes: Option<Vec<u8>>,
     /// The content is the path that a symbolic link points to.
     pub link: bool,
+    /// The file is executable. None if that is not known.
+    pub executable: Option<bool>,
+    /// The hash that [`raw_hash`] gives for the bytes of the file.
+    pub raw_hash: Option<u64>,
+}
+
+/// A hash of bytes that are not UTF-8. The text of these may not give back the same bytes.
+pub fn raw_hash(bytes: &[u8]) -> Option<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    if std::str::from_utf8(bytes).is_ok() {
+        return None;
+    }
+    let mut hasher = DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    Some(hasher.finish())
 }
 
 /// Reads a file. None if it does not exist. A file that exists and cannot be read, as while
@@ -85,6 +101,10 @@ pub struct Pane {
     pub lossless: bool,
     /// The text is the path that a symbolic link points to.
     pub link: bool,
+    /// The file is executable. None if that is not known.
+    pub executable: Option<bool>,
+    /// The hash of [`raw_hash`], and the version of the text that has it.
+    raw_hash: (u64, Option<u64>),
     pub disk: Option<DiskFile>,
     saved_version: u64,
     /// The file on disk changed while the pane has unsaved edits.
@@ -161,6 +181,8 @@ impl Pane {
             _ => {}
         }
         Pane {
+            executable: input.executable,
+            raw_hash: (editor.version(), input.raw_hash),
             label: input.label,
             path: input.path,
             revision: input.revision,
@@ -220,8 +242,22 @@ impl Pane {
             LineEnding::Cr => "CR",
             LineEnding::Mixed => "mixed line breaks",
         };
+        format!("{} · {eol}", self.encoding_name())
+    }
+
+    pub fn encoding_name(&self) -> String {
         let bom = if self.format.bom { " with BOM" } else { "" };
-        format!("{}{bom} · {eol}", self.format.encoding.name())
+        format!("{}{bom}", self.format.encoding.name())
+    }
+
+    /// True if two files that were not edited have the same bytes, for texts that may not give them
+    /// back. None if that is not known.
+    pub fn same_bytes(one: &Pane, other: &Pane) -> Option<bool> {
+        let hash = |pane: &Pane| {
+            let (version, hash) = pane.raw_hash;
+            hash.filter(|_| version == pane.editor.version())
+        };
+        Some(hash(one)? == hash(other)?)
     }
 
     /// Visual width of the longest line in columns, with tabs expanded. After one change of the
@@ -377,6 +413,7 @@ impl Pane {
             self.saved_version = u64::MAX;
             return false;
         }
+        let hash = bytes.as_deref().and_then(raw_hash);
         match bytes.map(decode) {
             Some(Content::Text {
                 text,
@@ -400,6 +437,7 @@ impl Pane {
             None => self.editor.set_text(String::new()),
         }
         self.saved_version = self.editor.version();
+        self.raw_hash = (self.saved_version, hash);
         true
     }
 }
@@ -413,13 +451,13 @@ mod tests {
         let content = bytes.clone().map(decode);
         Pane::new(
             FileInput {
-                link: false,
                 label: "test".to_string(),
                 path: path.to_path_buf(),
                 revision: None,
                 content,
                 disk_path: Some(path.to_path_buf()),
                 disk_bytes: bytes,
+                ..FileInput::default()
             },
             None,
         )
@@ -578,13 +616,13 @@ mod tests {
     fn read_only_side() {
         let pane = Pane::new(
             FileInput {
-                link: false,
                 label: "a@HEAD".to_string(),
                 path: "a.txt".into(),
                 revision: Some("HEAD".to_string()),
                 content: Some(decode(b"a\n".to_vec())),
                 disk_path: None,
                 disk_bytes: None,
+                ..FileInput::default()
             },
             None,
         );
