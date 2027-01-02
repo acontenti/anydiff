@@ -1724,6 +1724,18 @@ fn side_by_side_collapses_unchanged_lines() {
         [(0, 46), (53, 43), (103, 143), (253, 47)]
     );
 
+    // Also if the cursor is on that line already.
+    let view = harness.state_mut().file_view().unwrap();
+    view.set_collapse(anydiff_app::Collapse {
+        side_by_side: true,
+        unified: true,
+    });
+    harness.run();
+    assert_eq!(folds(&mut harness).len(), 3);
+    harness.state_mut().file_view().unwrap().go_to_line(100, 0);
+    harness.run();
+    assert_eq!(folds(&mut harness).len(), 4);
+
     // A click on a collapsed run opens it.
     click(&mut harness, egui::pos2(300.0, 201.0));
     assert_eq!(folds(&mut harness), [(0, 46), (103, 143), (253, 47)]);
@@ -1813,7 +1825,7 @@ fn two_lines_aligned_by_hand() {
     save(&mut harness, "align_menu");
     harness.get_by_label_contains("Align line with").click();
     harness.run();
-    harness.get_by_label("Select the right line to align with left line 2");
+    harness.get_by_label("Click a line on the right side to align with left line 2");
     save(&mut harness, "align_waits");
     // Esc leaves it.
     harness.key_press(egui::Key::Escape);

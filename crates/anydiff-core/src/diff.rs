@@ -252,9 +252,9 @@ pub fn diff(left: &str, right: &str, options: &DiffOptions) -> TextDiff {
     diff_aligned(left, right, options, &[])
 }
 
-/// As [`diff`], with pairs of a left and a right line that stay side by side. The lines before a
-/// pair are compared only with each other, and so are those from the pair on. A pair that is not
-/// after the one before it on both sides does not count.
+/// As [`diff`], with pairs of a left and a right line that stay side by side. The lines of a pair
+/// are compared only with each other, and so are the lines before it and those after it. A pair
+/// that is not after the one before it on both sides does not count.
 pub fn diff_aligned(
     left: &str,
     right: &str,
@@ -263,24 +263,42 @@ pub fn diff_aligned(
 ) -> TextDiff {
     let left_lines = split_lines(left);
     let right_lines = split_lines(right);
-    let mut blocks = Vec::new();
-    let (mut l, mut r) = (0, 0);
     let (left_end, right_end) = (left_lines.len() as u32, right_lines.len() as u32);
-    for &(a, b) in aligned.iter().chain([&(left_end, right_end)]) {
-        if !(l..=left_end).contains(&a) || !(r..=right_end).contains(&b) {
-            continue;
-        }
+    // The changed blocks of a part of both texts
+    let compare = |left: Range<u32>, right: Range<u32>| {
         let part = line_hunks(
-            &left_lines[l as usize..a as usize],
-            &right_lines[r as usize..b as usize],
+            &left_lines[left.start as usize..left.end as usize],
+            &right_lines[right.start as usize..right.end as usize],
             options,
         );
-        let moved = |range: Range<u32>, by: u32| range.start + by..range.end + by;
-        blocks.extend(
-            part.into_iter()
-                .map(|(before, after)| (moved(before, l), moved(after, r))),
-        );
+        let moved = move |range: Range<u32>, by: u32| range.start + by..range.end + by;
+        part.into_iter()
+            .map(move |(before, after)| (moved(before, left.start), moved(after, right.start)))
+    };
+    let mut blocks: Vec<(Range<u32>, Range<u32>)> = Vec::new();
+    let (mut l, mut r) = (0, 0);
+    let pairs = aligned.iter().map(|&(a, b)| (a, b, true));
+    for (a, b, pair) in pairs.chain([(left_end, right_end, false)]) {
+        if a < l || b < r || a > left_end || b > right_end {
+            continue;
+        }
+        if pair && (a == left_end || b == right_end) {
+            continue;
+        }
+        for (left, right) in compare(l..a, r..b) {
+            match blocks.last_mut() {
+                // The changed lines after a pair that differs are one block with it.
+                Some(last) if last.0.end == left.start && last.1.end == right.start => {
+                    (last.0.end, last.1.end) = (left.end, right.end);
+                }
+                _ => blocks.push((left, right)),
+            }
+        }
         (l, r) = (a, b);
+        if pair {
+            blocks.extend(compare(a..a + 1, b..b + 1));
+            (l, r) = (a + 1, b + 1);
+        }
     }
 
     let (hunks, ignored) = blocks
@@ -607,6 +625,9 @@ mod tests {
         // The first lines are side by side, and then `a` is no equal line.
         let aligned = diff_aligned(left, right, &options, &[(1, 1)]);
         assert_eq!(ranges(&aligned), [(0..1, 0..1), (1..2, 1..2)]);
+        // Equal lines next to a pair do not take it apart.
+        let equal = diff_aligned("foo\nbar\n", "new\nfoo\nbar\n", &options, &[(0, 0)]);
+        assert_eq!(ranges(&equal), [(0..1, 0..2)]);
         // A pair out of order or past the end does not count.
         let aligned = diff_aligned(left, right, &options, &[(1, 1), (2, 0), (9, 9)]);
         assert_eq!(ranges(&aligned), [(0..1, 0..1), (1..2, 1..2)]);

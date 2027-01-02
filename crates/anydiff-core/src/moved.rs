@@ -18,6 +18,9 @@ const MIN_LETTERS: usize = 20;
 /// A line that was added at more places than this starts no block. It can be inside one.
 const MAX_PLACES: usize = 16;
 
+/// A block with more lines than this and too few letters is left out as a whole.
+const LONG_BLOCK: usize = 32;
+
 /// Finds the removed lines of `hunks` that were added elsewhere. The lines are equal as `options`
 /// compare them. No line is in two blocks. The blocks are in the order of the left text.
 pub fn moved_blocks(
@@ -85,7 +88,11 @@ pub fn moved_blocks(
         };
         let block = line - before..line + after;
         if letters(block.clone()) < MIN_LETTERS {
-            line += 1;
+            // Each line of a long block finds the same block again.
+            line = match block.len() > LONG_BLOCK {
+                true => block.end,
+                false => line + 1,
+            };
             continue;
         }
         let target = place - before..place + after;
@@ -176,6 +183,17 @@ mod tests {
         let hunks = diff(&left, &right, &DiffOptions::default()).hunks;
         let start = std::time::Instant::now();
         moved_blocks(&left, &right, &hunks, &DiffOptions::default());
+        // Lines that differ and have no letters
+        let signs: String = (0..40_000)
+            .map(|i| format!("{i:016b}\n").replace('0', "-").replace('1', "+"))
+            .collect();
+        let all = Hunk {
+            left: 0..40_000,
+            right: 0..40_000,
+            left_spans: Vec::new(),
+            right_spans: Vec::new(),
+        };
+        assert!(moved_blocks(&signs, &signs, &[all], &DiffOptions::default()).is_empty());
         assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
     }
 }
