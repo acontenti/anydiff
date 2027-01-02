@@ -1408,6 +1408,25 @@ fn start_screen_shows_errors_and_merges() {
 }
 
 #[test]
+fn the_palette_is_still_at_every_size_of_the_text() {
+    use egui::{Key, Modifiers};
+    let app = App::from_loaded(Loaded::Files(
+        input("main.rs@HEAD~1", LEFT),
+        input("main.rs", RIGHT),
+    ));
+    let mut harness = start_harness(app, [1100.0, 620.0]);
+    for _ in 0..8 {
+        press(&mut harness, Modifiers::COMMAND, Key::Plus);
+        // `press` fails if the window goes on drawing frames.
+        press(&mut harness, Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
+        for _ in 0..12 {
+            press(&mut harness, Modifiers::NONE, Key::ArrowDown);
+        }
+        press(&mut harness, Modifiers::NONE, Key::Escape);
+    }
+}
+
+#[test]
 fn zoom_keys_change_the_size_of_the_text() {
     let app = App::from_loaded(Loaded::Files(
         input("main.rs@HEAD~1", LEFT),

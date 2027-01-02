@@ -12,6 +12,8 @@ pub struct Palette {
     selected: usize,
     /// Give the keyboard to the field in the next frame.
     focus: bool,
+    /// Scroll to the selected command once, after the selection moved.
+    reveal: bool,
 }
 
 /// What the palette asks for after a frame.
@@ -52,6 +54,7 @@ impl Palette {
         if escape {
             return Outcome::Close;
         }
+        self.reveal |= up || down;
         if down {
             self.selected = (self.selected + 1).min(found.len().saturating_sub(1));
         }
@@ -80,7 +83,9 @@ impl Palette {
             }
             if edit.changed() {
                 self.selected = 0;
+                self.reveal = true;
             }
+            let reveal = std::mem::take(&mut self.reveal);
             ui.add_space(4.0);
             let found = self.found(context);
             if found.is_empty() {
@@ -106,7 +111,7 @@ impl Palette {
                                 row
                             })
                             .inner;
-                        if selected {
+                        if selected && reveal {
                             response.scroll_to_me(None);
                         }
                         if response.clicked() {
