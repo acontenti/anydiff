@@ -2686,8 +2686,8 @@ fn a_side_is_accepted_for_an_image_and_a_text() {
     drop(file);
     let button = |side: usize| {
         let glyphs = [
-            egui_phosphor::regular::ARROW_LEFT,
             egui_phosphor::regular::ARROW_RIGHT,
+            egui_phosphor::regular::ARROW_LEFT,
         ];
         format!(
             "{}  {}",
@@ -2763,7 +2763,7 @@ fn the_edits_of_a_merge_stay_if_git_cannot_take_a_side() {
         click_label(harness, &title);
         harness.get_by_label_contains("both.txt, ").click();
         harness.run();
-        let theirs = format!("{}  Accept theirs", egui_phosphor::regular::ARROW_RIGHT);
+        let theirs = format!("{}  Accept theirs", egui_phosphor::regular::ARROW_LEFT);
         click_label(harness, &theirs);
         harness.get_by_label("The edits of the open merge will be lost.");
         click_label(harness, "Accept theirs");
@@ -2801,7 +2801,7 @@ fn the_mode_of_the_accepted_side_is_staged() {
     repo.write("a.sh", "main\n").commit("main");
     repo.git_fails(&["merge", "side"]);
     let mut harness = open_conflicts(&repo);
-    let theirs = format!("{}  Accept theirs", egui_phosphor::regular::ARROW_RIGHT);
+    let theirs = format!("{}  Accept theirs", egui_phosphor::regular::ARROW_LEFT);
     click_label(&mut harness, &theirs);
     wait_until_resolved(&mut harness, "1 of 1 resolved");
     assert!(repo.git(&["ls-files", "--stage"]).starts_with("100755 "));

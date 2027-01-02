@@ -106,14 +106,14 @@ impl Tools {
 /// What the two buttons say that take a side of a conflict.
 pub const ACCEPT_LABELS: [&str; 2] = ["Accept ours", "Accept theirs"];
 
+/// The icons of the two buttons. As in a merge, a side goes to the middle.
+pub const ACCEPT_ICONS: [&str; 2] = [icon::ARROW_RIGHT, icon::ARROW_LEFT];
+
 /// Draws the buttons that take a side of a conflict. Returns true for theirs.
 pub fn accept_buttons(ui: &mut Ui, enabled: bool) -> Option<bool> {
-    let [ours, theirs] = [
-        (icon::ARROW_LEFT, ACCEPT_LABELS[0]),
-        (icon::ARROW_RIGHT, ACCEPT_LABELS[1]),
-    ]
-    .map(|(glyph, name)| {
-        let button = egui::Button::new(button_text(glyph, name, false));
+    let [ours, theirs] = [0, 1].map(|side| {
+        let text = button_text(ACCEPT_ICONS[side], ACCEPT_LABELS[side], false);
+        let button = egui::Button::new(text);
         ui.add_enabled(enabled, button).clicked()
     });
     (ours || theirs).then_some(theirs)

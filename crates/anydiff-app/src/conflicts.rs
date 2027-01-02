@@ -14,7 +14,7 @@ use egui_phosphor::regular as icon;
 use crate::commands::Command;
 use crate::folder_view::{StatusColors, offset_to_row};
 use crate::toolbar::Rows;
-use crate::tools::{ACCEPT_LABELS, accept_buttons};
+use crate::tools::{ACCEPT_ICONS, ACCEPT_LABELS, accept_buttons};
 
 /// Files larger than this are not read for conflict markers.
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -736,8 +736,7 @@ impl ConflictList {
                         resolve = Some(index);
                     }
                     if row.has_sides() {
-                        let glyphs = [icon::ARROW_LEFT, icon::ARROW_RIGHT];
-                        for (theirs, glyph) in glyphs.into_iter().enumerate() {
+                        for (theirs, glyph) in ACCEPT_ICONS.into_iter().enumerate() {
                             let button = button(ACCEPT_LABELS[theirs], glyph);
                             if ui.add_enabled(can_add, button).clicked() {
                                 side = Some((index, theirs == 1));
