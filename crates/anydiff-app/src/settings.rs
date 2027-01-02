@@ -4,6 +4,7 @@ use anydiff_core::{DiffOptions, Whitespace};
 use egui::ThemePreference;
 
 use crate::file_view::{Collapse, Display, ViewMode};
+use crate::text_font::TextFont;
 
 /// Key of the preferences in the storage of eframe.
 pub const STORAGE_KEY: &str = "anydiff settings";
@@ -14,7 +15,7 @@ pub const FILES_PANEL_WIDTHS: std::ops::RangeInclusive<f32> = 160.0..=700.0;
 
 /// Preferences kept between runs: the theme, the comparison options, the view and the zoom of the text.
 /// The storage of eframe keeps the size and position of the window.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub theme: ThemePreference,
     pub options: DiffOptions,
@@ -30,6 +31,8 @@ pub struct Settings {
     pub history_details: bool,
     /// Open the tabs of the last session when the window starts without files.
     pub restore_tabs: bool,
+    /// The font of the text of the files. None for that of the system.
+    pub text_font: Option<TextFont>,
 }
 
 impl Default for Settings {
@@ -45,6 +48,7 @@ impl Default for Settings {
             files_panel_width: FILES_PANEL_WIDTH,
             history_details: true,
             restore_tabs: false,
+            text_font: None,
         }
     }
 }
@@ -87,6 +91,12 @@ impl Settings {
             self.history_details,
             self.options.ignore_case,
             self.options.ignore_lines.map_or("", |p| p.as_str())
+        ) + &format!(
+            "text_font={}\n",
+            self.text_font
+                .as_ref()
+                .and_then(TextFont::to_text)
+                .unwrap_or_default()
         )
     }
 
@@ -130,6 +140,7 @@ impl Settings {
                         settings.collapse.side_by_side = value;
                     }
                 }
+                ("text_font", value) => settings.text_font = TextFont::from_text(value),
                 ("restore_tabs", value) => {
                     if let Ok(value) = value.parse() {
                         settings.restore_tabs = value;
@@ -231,7 +242,9 @@ mod tests {
             files_panel_width: 333.5,
             history_details: false,
             restore_tabs: true,
+            text_font: TextFont::from_text("2|/fonts/a b=c.ttc|Mono One"),
         };
+        assert!(settings.text_font.is_some());
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }
 

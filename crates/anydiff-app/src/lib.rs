@@ -35,6 +35,7 @@ mod start;
 mod system_buttons;
 mod tabs;
 mod text;
+mod text_font;
 mod theme;
 mod tools;
 mod window;

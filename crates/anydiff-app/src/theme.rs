@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::text_font::TextFont;
 use egui::{FontData, FontDefinitions, FontFamily, FontId, TextStyle, ThemePreference, vec2};
 
 /// Monospace fonts of the system, the first one that exists is used.
@@ -42,10 +43,8 @@ fn first_font(candidates: &[&str]) -> Option<Vec<u8>> {
 }
 
 /// Puts a font before the built-in fonts of a family. The built-in fonts stay as fallback.
-fn prefer(fonts: &mut FontDefinitions, family: FontFamily, name: &str, bytes: Vec<u8>) {
-    fonts
-        .font_data
-        .insert(name.to_string(), Arc::new(FontData::from_owned(bytes)));
+fn prefer(fonts: &mut FontDefinitions, family: FontFamily, name: &str, data: FontData) {
+    fonts.font_data.insert(name.to_string(), Arc::new(data));
     fonts
         .families
         .entry(family)
@@ -53,23 +52,34 @@ fn prefer(fonts: &mut FontDefinitions, family: FontFamily, name: &str, bytes: Ve
         .insert(0, name.to_string());
 }
 
-/// Sets the system fonts, the icon font, text sizes and spacing.
-/// Sets the fonts, the style and the zoom of the text.
-pub fn setup(ctx: &egui::Context, zoom: f32) {
+/// Sets the fonts of the system and the icon font. The text of the files has `text_font`, or the
+/// font of the system without it, or if its file is gone.
+pub fn set_fonts(ctx: &egui::Context, text_font: Option<&TextFont>) {
     let mut fonts = FontDefinitions::default();
     if let Some(bytes) = first_font(MONOSPACE_FONTS) {
-        prefer(&mut fonts, FontFamily::Monospace, "system monospace", bytes);
+        let data = FontData::from_owned(bytes);
+        prefer(&mut fonts, FontFamily::Monospace, "system monospace", data);
+    }
+    if let Some((font, bytes)) = text_font.and_then(|font| Some((font, font.read()?))) {
+        let data = FontData::from_blob(Arc::new(bytes), font.index);
+        prefer(&mut fonts, FontFamily::Monospace, "text font", data);
     }
     if let Some(bytes) = first_font(INTERFACE_FONTS) {
+        let data = FontData::from_owned(bytes);
         prefer(
             &mut fonts,
             FontFamily::Proportional,
             "system interface",
-            bytes,
+            data,
         );
     }
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
     ctx.set_fonts(fonts);
+}
+
+/// Sets the fonts, the style and the zoom of the text.
+pub fn setup(ctx: &egui::Context, zoom: f32, text_font: Option<&TextFont>) {
+    set_fonts(ctx, text_font);
 
     // The zoom changes the size of the text, so that the window keeps its size in pixels.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);

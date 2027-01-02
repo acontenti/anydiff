@@ -21,6 +21,7 @@ use crate::palette::{self, Outcome, Palette, Sheet};
 use crate::settings::{STORAGE_KEY, Settings};
 use crate::settings_window::{self, SettingsWindow, Values};
 use crate::start::{Recents, StartScreen};
+use crate::text_font::TextFont;
 use crate::theme;
 use crate::window;
 
@@ -42,6 +43,8 @@ pub struct App {
     about: Option<About>,
     /// The settings window, while it is open.
     settings: Option<SettingsWindow>,
+    /// The font of the text of the files. None for that of the system.
+    text_font: Option<TextFont>,
     /// The comparisons that other anydiff commands send to this window.
     incoming: Option<Incoming>,
     /// The window had the focus in the last frame.
@@ -78,6 +81,7 @@ impl App {
             sheet: false,
             about: None,
             settings: None,
+            text_font: None,
             incoming: None,
             focused: false,
             close_asked: false,
@@ -226,6 +230,7 @@ impl App {
             .map(|tab| tab.with_settings(settings, ctx))
             .collect();
         self.zoom = settings.zoom;
+        self.text_font = settings.text_font.clone();
         self
     }
 
@@ -247,6 +252,7 @@ impl App {
     pub fn settings(&self) -> Settings {
         Settings {
             zoom: self.zoom,
+            text_font: self.text_font.clone(),
             ..self.tab().settings()
         }
     }
@@ -375,7 +381,7 @@ impl App {
         let zoom = self.zoom;
         self.tab_mut().follow_zoom(zoom);
         if !self.styled {
-            theme::setup(&ctx, zoom);
+            theme::setup(&ctx, zoom, self.text_font.as_ref());
             self.styled = true;
         }
         self.close_window_after_questions(&ctx);
@@ -550,8 +556,9 @@ impl App {
             zoom: now.zoom,
             display: now.display,
             restore_tabs: now.restore_tabs,
+            text_font: now.text_font,
         };
-        let mut new = old;
+        let mut new = old.clone();
         if window.show(ctx, &mut new) {
             self.settings = None;
         }
@@ -566,6 +573,10 @@ impl App {
                 tab.change_display(old.display, new.display);
             }
             crate::text::set_tab_width(new.display.tab_width);
+        }
+        if new.text_font != old.text_font {
+            theme::set_fonts(ctx, new.text_font.as_ref());
+            self.text_font = new.text_font;
         }
         self.tab().restore_tabs.set(new.restore_tabs);
     }

@@ -545,7 +545,7 @@ impl Session {
         }
     }
 
-    /// The preferences as they are now.
+    /// The preferences as they are now, except those of the whole window.
     pub fn settings(&self) -> Settings {
         Settings {
             theme: self.theme,
@@ -558,6 +558,7 @@ impl Session {
             files_panel_width: self.files_panel_width,
             history_details: self.history_details,
             restore_tabs: self.restore_tabs.get(),
+            ..Settings::default()
         }
     }
 

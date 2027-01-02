@@ -35,6 +35,7 @@ The About window shows the version, the copyright, the link to the repository an
 
 - The gear of the title bar, or Ctrl+Comma, opens the settings. They apply to every tab at once and are kept for the next time.
   - The theme and the size of the text.
+  - The font of the text of the files, from the fonts of the system whose characters have one width. The default is Cascadia Mono or Consolas on Windows, SF Mono or Menlo on macOS, and DejaVu Sans Mono or Ubuntu Mono on Linux.
   - Visible whitespace, line wrap, synchronized scrolling, moved lines and tab width. The view options of the toolbar change them for one comparison.
   - "Reopen tabs on startup" restores the tabs of the last session when anydiff starts without arguments. Tabs with pasted text and merge tool windows are not restored.
   - On Windows, "Add "Compare with anydiff" to the Explorer context menu" works for files and folders. On Windows 11 the item is under "Show more options". Select two files or folders to compare them. With one selected, it becomes the left side, and the next one becomes the right side. The menu starts the executable that added it. If you move the executable, turn the option off and on again.

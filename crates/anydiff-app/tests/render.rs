@@ -3270,6 +3270,56 @@ fn settings_apply_to_every_tab() {
     assert!(harness.query_by_label("Show whitespace").is_none());
 }
 
+#[test]
+fn the_font_of_the_text_is_chosen_in_the_settings() {
+    use egui::{Key, Modifiers};
+    use egui_kittest::kittest::NodeT;
+    let app = App::from_loaded(Loaded::Files(
+        input("main.rs@HEAD~1", LEFT),
+        input("main.rs", RIGHT),
+    ));
+    let mut harness = start_harness(app, [1100.0, 560.0]);
+    // The names of the fonts can have any character.
+    harness.ctx.add_font_provider(std::sync::Arc::new(
+        egui_system_font_provider::SystemFontProvider::new(),
+    ));
+    press(&mut harness, Modifiers::COMMAND, Key::Comma);
+    // The list of the fonts loads on a thread.
+    let open_list = |harness: &mut Harness<'_, App>, font: &str| {
+        let label = format!("Font: {font}");
+        let start = Instant::now();
+        while harness.get_by_label(&label).accesskit_node().is_disabled() {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(50));
+            harness.run();
+        }
+        harness.get_by_label(&label).click();
+        harness.run();
+    };
+    open_list(&mut harness, "Default");
+    save(&mut harness, "settings_fonts");
+    // The fonts of the system that runs the test, if it has any.
+    let Some(name) = ["Courier New", "Consolas", "Menlo", "DejaVu Sans Mono"]
+        .into_iter()
+        .find(|name| harness.query_by_label(name).is_some())
+    else {
+        return;
+    };
+    harness.get_by_label(name).click();
+    harness.run();
+    let font = harness.state().settings().text_font.expect("the font");
+    assert_eq!(font.name, name);
+    press(&mut harness, Modifiers::NONE, Key::Escape);
+    save(&mut harness, "text_font");
+
+    // The font of the system comes back.
+    press(&mut harness, Modifiers::COMMAND, Key::Comma);
+    open_list(&mut harness, name);
+    harness.get_by_label("Default").click();
+    harness.run();
+    assert_eq!(harness.state().settings().text_font, None);
+}
+
 /// Types in the field that has the keyboard.
 fn type_text(harness: &mut Harness<'_, App>, text: &str) {
     harness.event(egui::Event::Text(text.to_string()));

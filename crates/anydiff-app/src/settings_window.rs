@@ -1,23 +1,30 @@
 //! The window with the preferences of every comparison.
 
+use std::sync::mpsc::{Receiver, channel};
+
 use egui::{Key, Modifiers, RichText, ThemePreference, Ui};
 
 use crate::file_view::Display;
+use crate::text_font::{self, TextFont};
 use crate::theme;
 
 /// The preferences that the window shows and changes.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Values {
     pub theme: ThemePreference,
     /// The size of the text, 1 for the normal one.
     pub zoom: f32,
     pub display: Display,
     pub restore_tabs: bool,
+    pub text_font: Option<TextFont>,
 }
 
 /// The settings window, while it is open.
 #[derive(Default)]
 pub struct SettingsWindow {
+    /// The fonts of the system, once the thread that lists them ends.
+    fonts: Option<Vec<TextFont>>,
+    fonts_job: Option<Receiver<Vec<TextFont>>>,
     /// The menu of Explorer has the item of anydiff. None until the registry is read.
     #[cfg(windows)]
     in_explorer: Option<bool>,
@@ -50,6 +57,7 @@ impl SettingsWindow {
                     section(ui, "Appearance");
                     appearance(ui, values);
                     section(ui, "Text");
+                    self.font(ui, &mut values.text_font);
                     text(ui, &mut values.display);
                     section(ui, "Startup");
                     ui.checkbox(&mut values.restore_tabs, "Reopen tabs on startup")
@@ -63,6 +71,44 @@ impl SettingsWindow {
                 });
         });
         close || modal.should_close()
+    }
+
+    /// The choice of the font of the text of the files.
+    fn font(&mut self, ui: &mut Ui, font: &mut Option<TextFont>) {
+        if self.fonts.is_none() {
+            let ctx = ui.ctx().clone();
+            let job = self.fonts_job.get_or_insert_with(|| {
+                let (sender, receiver) = channel();
+                std::thread::spawn(move || {
+                    let _ = sender.send(text_font::list());
+                    ctx.request_repaint();
+                });
+                receiver
+            });
+            self.fonts = job.try_recv().ok();
+        }
+        const DEFAULT: &str = "Default";
+        let name = font.as_ref().map_or(DEFAULT, |font| font.name.as_str());
+        let name = name.to_string();
+        ui.horizontal(|ui| {
+            ui.label("Font");
+            if self.fonts.is_none() {
+                ui.disable();
+            }
+            let list = egui::ComboBox::from_id_salt("anydiff text font")
+                .width(240.0)
+                .selected_text(&name)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(font, None, DEFAULT);
+                    for listed in self.fonts.iter().flatten() {
+                        ui.selectable_value(font, Some(listed.clone()), &listed.name);
+                    }
+                });
+            let label = format!("Font: {name}");
+            let loaded = self.fonts.is_some();
+            list.response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, loaded, &label));
+        });
     }
 
     /// The option that adds anydiff to the menu of Explorer, and removes it.
