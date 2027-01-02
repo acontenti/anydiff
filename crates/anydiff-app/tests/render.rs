@@ -2041,6 +2041,80 @@ fn blame_shows_the_commits_of_the_lines() {
 }
 
 #[test]
+fn marks_and_results_follow_the_saved_files() {
+    use egui::{Key, Modifiers};
+    let repo = anydiff_testutil::TestRepo::new();
+    for name in ["one.txt", "two.txt"] {
+        repo.write(&format!("a/{name}"), "1\n2\n3\n");
+        repo.write(&format!("b/{name}"), "1\n2\nneedle\n");
+    }
+    let dir = |name: &str| repo.path().join(name).display().to_string();
+    let mut harness = start_harness(App::start(), [1100.0, 560.0]);
+    open_from_start(&mut harness, &dir("a"), &dir("b"));
+    wait_for_line_counts(&mut harness, 2);
+    harness.key_press(Key::ArrowDown);
+    harness.run();
+    // Enter in the search does not open the selected file.
+    press(&mut harness, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    type_text(&mut harness, "needle");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert!(!harness.state().shows_file());
+    let results = |harness: &mut Harness<'_, App>, text: &str| {
+        let start = Instant::now();
+        while harness.query_by_label(text).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(20), "{text}");
+            std::thread::sleep(Duration::from_millis(20));
+            harness.run();
+        }
+    };
+    results(&mut harness, "2 results in 2 files");
+
+    // A result goes to its text, also after an edit that moved it.
+    let open = |harness: &mut Harness<'_, App>| {
+        let rows: Vec<_> = harness.query_all_by_label("Right line 3: needle").collect();
+        rows[0].click();
+        harness.run();
+        let view = harness.state_mut().file_view().unwrap();
+        (view.cursor().0, view.selected_text(Side::Right).to_string())
+    };
+    assert_eq!(open(&mut harness), (2, "needle".to_string()));
+    press(&mut harness, Modifiers::COMMAND, Key::Home);
+    type_text(&mut harness, "x");
+    press(&mut harness, Modifiers::NONE, Key::Enter);
+    assert_eq!(open(&mut harness), (3, "needle".to_string()));
+
+    // The results and the counts are of the saved file, which stays viewed.
+    press(&mut harness, Modifiers::COMMAND, Key::S);
+    results(&mut harness, "Right line 4: needle");
+    let start = Instant::now();
+    loop {
+        let view = harness.state_mut().folder_view().unwrap();
+        let counts = view.line_counts(0).unwrap();
+        if (counts.added, counts.removed) == (2, 1) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{counts:?}");
+        std::thread::sleep(Duration::from_millis(20));
+        harness.run();
+    }
+    let viewed = |harness: &mut Harness<'_, App>| {
+        let view = harness.state_mut().folder_view().unwrap();
+        view.viewed_text()
+    };
+    assert_eq!(viewed(&mut harness).as_deref(), Some("1 of 2 viewed"));
+
+    // The marks stay when the sides are swapped.
+    press(&mut harness, Modifiers::COMMAND, Key::W);
+    assert!(!harness.state().shows_file());
+    harness
+        .get_by_label(egui_phosphor::regular::ARROWS_LEFT_RIGHT)
+        .click();
+    harness.step();
+    wait_until_loaded(&mut harness);
+    assert_eq!(viewed(&mut harness).as_deref(), Some("1 of 2 viewed"));
+}
+
+#[test]
 fn folder_name_filter() {
     let (_repo, app) = folder_app();
     let mut harness = start_harness(app, [900.0, 300.0]);

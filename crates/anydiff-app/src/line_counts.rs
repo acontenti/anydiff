@@ -7,7 +7,7 @@ use anydiff_core::content::decode;
 use anydiff_core::diff::count_changes;
 use anydiff_core::{Content, DiffOptions, Pair, Source, Status};
 
-use crate::pair_work::{MAX_BYTES, PairWork};
+use crate::pair_work::PairWork;
 
 /// Added and removed lines of a file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -35,14 +35,11 @@ pub struct LineCounter {
 impl LineCounter {
     pub fn start(
         sides: [Arc<Source>; 2],
-        pairs: &[Pair],
+        pairs: impl Iterator<Item = (usize, Pair)>,
         options: DiffOptions,
         ctx: &egui::Context,
     ) -> LineCounter {
-        let changed = |pair: &Pair| !matches!(pair.status, Status::Equal | Status::Moved);
-        let pairs = (pairs.iter().cloned().enumerate())
-            .filter(|(_, pair)| changed(pair))
-            .collect();
+        let pairs = pairs.filter(|(_, pair)| is_counted(pair.status)).collect();
         let work = PairWork::start(sides, pairs, ctx, move |left, right| {
             let mut hasher = DefaultHasher::new();
             (&left, &right).hash(&mut hasher);
@@ -58,12 +55,19 @@ impl LineCounter {
     pub fn ready(&mut self) -> Vec<(usize, Counted)> {
         self.work.ready()
     }
+
+    /// True once `ready` gave everything.
+    pub fn done(&self) -> bool {
+        self.work.done()
+    }
+}
+
+/// True if the files of a pair can have added or removed lines.
+pub fn is_counted(status: Status) -> bool {
+    !matches!(status, Status::Equal | Status::Moved)
 }
 
 fn count(left: Vec<u8>, right: Vec<u8>, options: &DiffOptions) -> Option<LineCounts> {
-    if left.len() + right.len() > MAX_BYTES {
-        return None;
-    }
     match (decode(left), decode(right)) {
         (Content::Text { text: left, .. }, Content::Text { text: right, .. }) => {
             let (added, removed) = count_changes(&left, &right, options);

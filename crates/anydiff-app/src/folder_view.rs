@@ -5,7 +5,7 @@ use anydiff_core::{Comparison, Pair, Status};
 use egui::{Align2, Color32, Key, Sense, Ui, pos2, vec2};
 
 use crate::commands::Command;
-use crate::line_counts::{Counted, LineCounts};
+use crate::line_counts::{Counted, LineCounts, is_counted};
 use crate::tools::{Tool, Tools};
 
 /// A node of the folder tree.
@@ -204,6 +204,8 @@ pub struct FolderView {
     contents: HashMap<usize, u64>,
     /// The pairs that the user viewed, with their content then, if it is known.
     viewed: HashMap<usize, Option<u64>>,
+    /// How many times the user saved a file of the folders.
+    pub(crate) saves: u64,
 }
 
 impl FolderView {
@@ -249,6 +251,7 @@ impl FolderView {
             line_counts: HashMap::new(),
             contents: HashMap::new(),
             viewed: HashMap::new(),
+            saves: 0,
         };
         view.rebuild_rows();
         view
@@ -307,11 +310,16 @@ impl FolderView {
             let Some(place) = places.get(&pair_paths(pair)) else {
                 continue;
             };
-            if let Some(counts) = old.line_counts.get(place) {
+            if let Some(counts) = old.line_counts.get(place)
+                && is_counted(pair.status)
+            {
                 self.line_counts.insert(index, *counts);
             }
             // A file that has another content now loses its mark once it is read again.
-            if let Some(content) = old.viewed.get(place) {
+            let same = old.comparison.pairs[*place].status == pair.status;
+            if let Some(content) = old.viewed.get(place)
+                && (same || content.is_some())
+            {
                 self.viewed.insert(index, *content);
             }
         }
@@ -342,6 +350,36 @@ impl FolderView {
             && *content.get_or_insert(counted.content) != counted.content
         {
             self.viewed.remove(&index);
+        }
+    }
+
+    /// The user saved a file of a pair. What was viewed is what was saved.
+    pub(crate) fn saved(&mut self, index: usize) {
+        self.saves += 1;
+        self.contents.remove(&index);
+        if let Some(content) = self.viewed.get_mut(&index) {
+            *content = None;
+        }
+    }
+
+    /// The paths of the files of the viewed pairs.
+    pub(crate) fn viewed_paths(&self) -> Vec<[Option<String>; 2]> {
+        let paths = |index: &usize| {
+            pair_paths(&self.comparison.pairs[*index]).map(|path| path.map(str::to_string))
+        };
+        self.viewed.keys().map(paths).collect()
+    }
+
+    /// Marks the pairs with these paths as viewed.
+    pub(crate) fn view_paths(&mut self, viewed: &[[Option<String>; 2]]) {
+        let places = self.places();
+        let found: Vec<usize> = viewed
+            .iter()
+            .filter_map(|[left, right]| places.get(&[left.as_deref(), right.as_deref()]))
+            .copied()
+            .collect();
+        for index in found {
+            self.set_viewed(index, true);
         }
     }
 
@@ -1333,7 +1371,8 @@ impl FolderView {
                 self.collapsed = folders.into_iter().collect();
                 self.rebuild_rows();
             }
-            if let Some(viewed) = self.viewed_text() {
+            // A narrow window has no place for it next to the filter field.
+            if let Some(viewed) = self.viewed_text().filter(|_| ui.available_width() > 360.0) {
                 ui.separator();
                 ui.weak(viewed);
             }
@@ -1374,7 +1413,8 @@ impl FolderView {
                     .button(egui_phosphor::regular::MAGNIFYING_GLASS)
                     .on_hover_text(Command::FindInFiles.hint("Find in files"))
                     .clicked();
-                self.name_filter_field(ui, 220.0);
+                let width = (ui.available_width() - 48.0).clamp(60.0, 220.0);
+                self.name_filter_field(ui, width);
             });
         });
     }
@@ -1410,9 +1450,12 @@ impl FolderView {
         }
         // Esc takes the focus from the field, and clears it. The key is taken,
         // so that it does not also close the file beside the panel of files.
-        if edit.lost_focus() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
-        {
-            text.clear();
+        if edit.lost_focus() {
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                text.clear();
+            }
+            // Enter only leaves the field: it does not also open the selected file.
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
         }
         if text != self.name_text {
             self.set_name_filter(&text);

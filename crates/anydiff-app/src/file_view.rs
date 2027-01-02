@@ -744,6 +744,8 @@ pub struct FileView {
     /// F7 went past the last change, or Shift+F7 before the first: true for forward.
     /// The app takes it, to go to the next or previous file.
     pub step_past_end: Option<bool>,
+    /// A file was saved. The app takes it.
+    pub saved: bool,
     /// Go to the first change, or the last one if false, once the texts are compared.
     end_jump: Option<bool>,
     /// The pane that gets the keyboard.
@@ -951,6 +953,7 @@ impl FileView {
             current: None,
             pending_jump: None,
             step_past_end: None,
+            saved: false,
             end_jump: None,
             active,
             reveal_cursor: false,
@@ -2930,6 +2933,7 @@ impl FileView {
         }
         match self.panes[side].save(options) {
             Ok(()) => {
+                self.saved = true;
                 self.message = None;
                 if let Some(merge) = &mut self.merge {
                     let unresolved = merge.unresolved();
@@ -3685,7 +3689,7 @@ impl FileView {
     }
 
     /// Selects bytes of a line of a side, and brings them on the screen. The find bar opens with
-    /// the query that found them.
+    /// the query that found them. If the text changed since, it is the match closest to the line.
     pub(crate) fn show_match(
         &mut self,
         side: usize,
@@ -3693,11 +3697,24 @@ impl FileView {
         bytes: Range<usize>,
         by: &FindBar,
     ) {
-        let is_text = self.is_text();
-        let editor = &mut self.panes[side].editor;
-        if !is_text || line >= editor.lines().len() {
+        let Some(Ok(regex)) = by.regex().filter(|_| self.is_text()) else {
             return;
-        }
+        };
+        let editor = &mut self.panes[side].editor;
+        let count = editor.lines().len();
+        let first = |line: usize| {
+            let text = (line < count).then(|| editor.line(line))?;
+            let mut found = regex.find_iter(text).filter(|m| !m.is_empty());
+            found.next().map(|m| (line, m.range()))
+        };
+        let there = first(line).filter(|(_, found)| *found == bytes);
+        let close = || {
+            (0..count)
+                .find_map(|apart| first(line + apart).or_else(|| first(line.checked_sub(apart)?)))
+        };
+        let Some((line, bytes)) = there.or_else(close) else {
+            return;
+        };
         let (start, end) = (editor.pos(line, bytes.start), editor.pos(line, bytes.end));
         editor.click(start, false);
         editor.click(end, true);

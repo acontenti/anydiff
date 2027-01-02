@@ -11,11 +11,10 @@ use egui::text::{LayoutJob, TextFormat};
 use egui::{Key, RichText, Sense, Ui, pos2, vec2};
 use regex::Regex;
 
-use crate::commands::Command;
 use crate::file_view::{MATCH_COLOR, count_text};
 use crate::find::{FindBar, FindOptions, option_buttons};
 use crate::folder_view::{Filters, FolderView};
-use crate::pair_work::{MAX_BYTES, PairWork};
+use crate::pair_work::PairWork;
 
 /// The search ends after this many lines.
 const MAX_LINES: usize = 10_000;
@@ -54,8 +53,9 @@ struct Scope {
     options: DiffOptions,
     /// The number of the folder view, another one after the folders are compared again.
     view: u64,
-    /// An equal folder that is expanded adds files.
+    /// An equal folder that is expanded adds files, and a save changes one.
     files: usize,
+    saves: u64,
 }
 
 /// What the user chose in the panel.
@@ -83,17 +83,15 @@ pub struct SearchPanel {
     cut: bool,
 }
 
-/// The lines of two files that match. Lines that are equal on both sides count once, as lines of
-/// the right file.
+/// The first `limit` lines of two files that match. Lines that are equal on both sides count once,
+/// as lines of the right file.
 fn find_lines(
     left: Vec<u8>,
     right: Vec<u8>,
     regex: &Regex,
     options: &DiffOptions,
+    limit: usize,
 ) -> Option<Vec<FoundLine>> {
-    if left.len() + right.len() > MAX_BYTES {
-        return None;
-    }
     let equal = left == right;
     let text = |bytes| match decode(bytes) {
         Content::Text { text, .. } => text,
@@ -112,6 +110,9 @@ fn find_lines(
     let mut found = Vec::new();
     let mut add = |side: usize, lines: Range<u32>| {
         for line in lines {
+            if found.len() >= limit {
+                return;
+            }
             let (text, _) = split_line_break(sides[side][line as usize]);
             found.extend(find_in_line(side, line, text, regex));
         }
@@ -176,6 +177,7 @@ impl SearchPanel {
             options,
             view: view.id(),
             files: view.comparison.pairs.len(),
+            saves: view.saves,
         };
         let time = ctx.input(|i| i.time);
         // The pairs have other places after the folders are compared again.
@@ -212,14 +214,20 @@ impl SearchPanel {
         }
         self.results.extend(ready);
         self.results.sort_by_key(|(index, _)| self.order[*index]);
+        let mut left = MAX_LINES;
+        for (_, lines) in &mut self.results {
+            self.cut |= lines.len() > left;
+            lines.truncate(left);
+            left -= lines.len();
+        }
+        self.results.retain(|(_, lines)| !lines.is_empty());
         self.rows.clear();
         for (file, (_, lines)) in self.results.iter().enumerate() {
             self.rows.push((file, None));
             self.rows
                 .extend((0..lines.len()).map(|line| (file, Some(line))));
         }
-        if self.rows.len() - self.results.len() >= MAX_LINES {
-            self.cut = true;
+        if self.cut {
             self.work = None;
         }
     }
@@ -255,10 +263,12 @@ impl SearchPanel {
             pairs.collect(),
             ctx,
             move |left, right| {
-                if found.load(Ordering::Relaxed) >= MAX_LINES {
+                // One more line than the panel shows, to know that there are more.
+                let limit = (MAX_LINES + 1).saturating_sub(found.load(Ordering::Relaxed));
+                if limit == 0 {
                     return None;
                 }
-                let lines = find_lines(left, right, &regex, &options)?;
+                let lines = find_lines(left, right, &regex, &options, limit)?;
                 found.fetch_add(lines.len(), Ordering::Relaxed);
                 Some(lines)
             },
@@ -287,7 +297,8 @@ impl SearchPanel {
                 edit.request_focus();
             }
             if edit.lost_focus() {
-                now = ui.input(|i| i.key_pressed(Key::Enter));
+                // The key is taken, so that it does not also open the selected file.
+                now = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
                 self.find.focus = now;
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
                     action = SearchAction::Close;
@@ -298,7 +309,7 @@ impl SearchPanel {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(egui::Button::new(icon::X).frame(false))
-                    .on_hover_text(Command::FindInFiles.hint("Close"))
+                    .on_hover_text("Close")
                     .clicked()
                 {
                     action = SearchAction::Close;
@@ -456,7 +467,7 @@ mod tests {
     fn lines(left: &str, right: &str, query: &str) -> Vec<(usize, u32)> {
         let regex = Regex::new(query).unwrap();
         let (left, right) = (left.as_bytes().to_vec(), right.as_bytes().to_vec());
-        find_lines(left, right, &regex, &DiffOptions::default())
+        find_lines(left, right, &regex, &DiffOptions::default(), 100)
             .unwrap_or_default()
             .iter()
             .map(|found| (found.side, found.line))
@@ -472,6 +483,7 @@ mod tests {
         assert_eq!(lines(left, "", "two"), [(0, 1)]);
         assert!(lines(left, right, "five").is_empty());
         assert!(lines("a\0x", "", "x").is_empty());
+        assert_eq!(lines(&"x\n".repeat(500), "", "x").len(), 100);
     }
 
     #[test]

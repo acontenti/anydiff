@@ -60,6 +60,8 @@ struct Folders {
     right: Arc<Source>,
     /// Counts the lines of the changed files. None until the folders are on the screen.
     counter: Option<LineCounter>,
+    /// Counts the lines of the files that the user saved.
+    recounts: Vec<LineCounter>,
 }
 
 impl Folders {
@@ -69,20 +71,38 @@ impl Folders {
             left: Arc::new(left),
             right: Arc::new(right),
             counter: None,
+            recounts: Vec::new(),
         }
     }
 
     /// Starts to count the lines, again if `options` changed, and shows the counts that are ready.
     fn count_lines(&mut self, options: DiffOptions, ctx: &egui::Context) {
         if let Some(counter) = self.counter.as_mut().filter(|c| c.options == options) {
-            for (index, counted) in counter.ready() {
-                self.view.set_counted(index, counted);
+            // What was read after a save comes last.
+            for counter in std::iter::once(counter).chain(&mut self.recounts) {
+                for (index, counted) in counter.ready() {
+                    self.view.set_counted(index, counted);
+                }
             }
+            self.recounts.retain(|counter| !counter.done());
             return;
         }
-        let sides = [Arc::clone(&self.left), Arc::clone(&self.right)];
-        let pairs = &self.view.comparison.pairs;
-        self.counter = Some(LineCounter::start(sides, pairs, options, ctx));
+        self.recounts.clear();
+        let pairs = self.view.comparison.pairs.iter().cloned().enumerate();
+        self.counter = Some(LineCounter::start(self.sides(), pairs, options, ctx));
+    }
+
+    fn sides(&self) -> [Arc<Source>; 2] {
+        [Arc::clone(&self.left), Arc::clone(&self.right)]
+    }
+
+    /// Counts the lines of a pair again after the user saved a file of it.
+    fn saved(&mut self, index: usize, options: DiffOptions, ctx: &egui::Context) {
+        self.view.saved(index);
+        let pair = self.view.comparison.pairs[index].clone();
+        let pairs = std::iter::once((index, pair));
+        let counter = LineCounter::start(self.sides(), pairs, options, ctx);
+        self.recounts.push(counter);
     }
 }
 
@@ -388,6 +408,8 @@ pub struct Session {
     /// The search in the files of the folder comparison, and whether its panel is open.
     search: SearchPanel,
     search_open: bool,
+    /// The viewed files of the folders whose sides are being swapped.
+    viewed_after_swap: Option<Vec<[Option<String>; 2]>>,
     /// A line of a pair that was chosen in the search, until its file is on the screen.
     found_line: Option<(usize, FoundLine)>,
 }
@@ -440,6 +462,7 @@ impl Session {
             history_details: true,
             search: SearchPanel::default(),
             search_open: false,
+            viewed_after_swap: None,
             found_line: None,
         }
     }
@@ -735,6 +758,7 @@ impl Session {
         result: Result<Loaded, String>,
         ctx: &egui::Context,
     ) {
+        let viewed = self.viewed_after_swap.take();
         let loaded = match result {
             Ok(loaded) => loaded,
             Err(error) => {
@@ -888,6 +912,7 @@ impl Session {
         {
             folders.view.rules = describe_rules(&request.compare.rules);
             folders.view.path_rules = request.compare.rules;
+            folders.view.view_paths(&viewed.unwrap_or_default());
         }
         if let Some((files, shown)) = self.open_after_load.take() {
             self.open_files(&files, shown, ctx);
@@ -1020,6 +1045,16 @@ impl Session {
         }
         if let Some(([left, right], over_folders)) = self.shown_sides() {
             let [left_text, right_text] = self.shown_texts();
+            if let Screen::Ready {
+                folders: Some(folders),
+                ..
+            } = &self.screen
+                && !over_folders
+            {
+                let mut viewed = folders.view.viewed_paths();
+                viewed.iter_mut().for_each(|paths| paths.reverse());
+                self.viewed_after_swap = Some(viewed);
+            }
             self.request(
                 Request {
                     compare: match over_folders {
@@ -1210,6 +1245,12 @@ impl Session {
                         change = view.change_request.take();
                         self.new_comparison = view.commit_request.take();
                         step_file = view.step_past_end.take().filter(|_| folders.is_some());
+                        if std::mem::take(&mut view.saved)
+                            && let Some(folders) = folders
+                            && let Some(index) = folders.view.opened_pair()
+                        {
+                            folders.saved(index, self.options, &ctx);
+                        }
                         return;
                     }
                     if let Some(folders) = folders {
@@ -1522,6 +1563,9 @@ impl Session {
     ) {
         if let Some(tab) = self.file_tab_of(index) {
             self.select_file_tab(Some(tab), ctx);
+            if let Some(view) = self.folder_view() {
+                view.set_viewed(index, true);
+            }
             if let (
                 Some(forward),
                 Screen::Ready {

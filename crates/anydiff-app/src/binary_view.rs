@@ -30,7 +30,8 @@ pub enum BinaryMode {
 /// A small image is not drawn larger than this when it fits in the window.
 const MAX_FIT: f32 = 2.0;
 
-/// The largest size of a pixel of an image on the screen, in points.
+/// The sizes that a pixel of an image can have on the screen, in points.
+const MIN_PIXEL: f32 = 0.001;
 const MAX_PIXEL: f32 = 64.0;
 
 /// How close to the line of the swipe view the pointer moves it.
@@ -39,8 +40,8 @@ const LINE_REACH: f32 = 8.0;
 /// The part of the images on the screen, the same for both.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Zoom {
-    /// The size of an image compared with the size that fits in its view.
-    factor: f32,
+    /// Points for each pixel of an image. Without it each image fits in its view.
+    scale: Option<f32>,
     /// The point of an image in the middle of its view, from 0 to 1 in each direction.
     center: Vec2,
 }
@@ -48,23 +49,23 @@ struct Zoom {
 impl Default for Zoom {
     fn default() -> Self {
         Zoom {
-            factor: 1.0,
+            scale: None,
             center: vec2(0.5, 0.5),
         }
     }
 }
 
-/// Points for each pixel of an image that fits in a view.
-fn fit_scale(view: Vec2, image: Vec2) -> f32 {
-    (view.x / image.x)
-        .min(view.y / image.y)
-        .clamp(0.001, MAX_FIT)
-}
-
 impl Zoom {
+    /// Points for each pixel of an image in a view.
+    fn scale(&self, view: Vec2, image: Vec2) -> f32 {
+        let fit = || (view.x / image.x).min(view.y / image.y);
+        self.scale
+            .unwrap_or_else(|| fit().clamp(MIN_PIXEL, MAX_FIT))
+    }
+
     /// Where an image is drawn in its view. It can be larger than the view.
     fn place(&self, view: Rect, image: Vec2) -> Rect {
-        let size = image * fit_scale(view.size(), image) * self.factor;
+        let size = image * self.scale(view.size(), image);
         // An image that fits is in the middle, and a larger one leaves no empty border.
         let start = |from: f32, to: f32, size: f32, center: f32| {
             let middle = (from + to) / 2.0;
@@ -78,19 +79,19 @@ impl Zoom {
         Rect::from_min_size(pos2(x, y), size)
     }
 
-    /// Multiplies the size. The point of the image at `at` stays there.
-    fn scale_at(&mut self, by: f32, at: Pos2, view: Rect, image: Vec2) {
+    /// Sets the points for each pixel. The point of the image at `at` stays there.
+    fn scale_at(&mut self, scale: f32, at: Pos2, view: Rect, image: Vec2) {
         let before = self.place(view, image);
-        let fit = fit_scale(view.size(), image);
-        self.factor = (self.factor * by).clamp(0.1, (MAX_PIXEL / fit).max(1.0));
+        let scale = scale.clamp(MIN_PIXEL, MAX_PIXEL);
+        self.scale = Some(scale);
         let point = (at - before.min) / before.size();
-        let size = image * fit * self.factor;
+        let size = image * scale;
         self.center = (view.center() - (at - point * size)) / size;
         self.keep_inside(view, image);
     }
 
     fn move_by(&mut self, delta: Vec2, view: Rect, image: Vec2) {
-        self.center -= delta / (image * fit_scale(view.size(), image) * self.factor);
+        self.center -= delta / (image * self.scale(view.size(), image));
         self.keep_inside(view, image);
     }
 
@@ -243,7 +244,7 @@ impl BinaryView {
     /// The size of the first image on the screen, in screen pixels for each of its pixels.
     pub fn image_scale(&self, pixels_per_point: f32) -> Option<f32> {
         let (view, image) = self.view?;
-        Some(fit_scale(view.size(), image) * self.zoom.factor * pixels_per_point)
+        Some(self.zoom.scale(view.size(), image) * pixels_per_point)
     }
 
     /// The place of the line of the swipe view, from 0 at the left to 1.
@@ -258,27 +259,27 @@ impl BinaryView {
         let (Some((view, image)), Some(scale)) = (self.view, self.image_scale(ppp)) else {
             return;
         };
-        let mut by = None;
+        let mut to = None;
         let button = |ui: &mut Ui, text: &str, hint: &str| {
             let button = ui.button(text).on_hover_text(hint);
             button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
             button.clicked()
         };
         if button(ui, icon::MAGNIFYING_GLASS_MINUS, "Zoom out") {
-            by = Some(1.0 / 1.5);
+            to = Some(scale / 1.5);
         }
         ui.label(format!("{:.0}%", scale * 100.0));
         if button(ui, icon::MAGNIFYING_GLASS_PLUS, "Zoom in") {
-            by = Some(1.5);
+            to = Some(scale * 1.5);
         }
         if button(ui, "1:1", "Actual size") {
-            by = Some(1.0 / scale);
+            to = Some(1.0);
         }
         if button(ui, icon::CORNERS_OUT, "Fit to window") {
             self.zoom = Zoom::default();
         }
-        if let Some(by) = by {
-            self.zoom.scale_at(by, view.center(), view, image);
+        if let Some(to) = to {
+            self.zoom.scale_at(to / ppp, view.center(), view, image);
         }
     }
 
@@ -292,7 +293,8 @@ impl BinaryView {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
             let by = (scroll / 200.0).exp() * pinch;
             if by != 1.0 {
-                self.zoom.scale_at(by, at, view, image);
+                let scale = self.zoom.scale(view.size(), image) * by;
+                self.zoom.scale_at(scale, at, view, image);
             }
         }
         if response.dragged() && !self.moves_line {
@@ -823,8 +825,11 @@ mod tests {
         let point =
             |zoom: &Zoom| (at - zoom.place(view, image).min) / zoom.place(view, image).size();
         let before = point(&zoom);
-        zoom.scale_at(4.0, at, view, image);
+        zoom.scale_at(2.0, at, view, image);
         assert!((point(&zoom) - before).length() < 1e-3);
+        // Another image has the same size of its pixels.
+        let small = vec2(50.0, 40.0);
+        assert_eq!(zoom.place(view, small).size(), small * 2.0);
         // A drag stops at the edge of the image.
         zoom.move_by(vec2(9999.0, 9999.0), view, image);
         assert_eq!(zoom.place(view, image).min, view.min);

@@ -401,6 +401,18 @@ impl EntryReader<'_> {
         }
     }
 
+    /// The size of the content of a file, without reading it. None if it is not known.
+    pub fn size(&self, entry: &Entry) -> Option<u64> {
+        match (self.disk_root, &self.repo) {
+            (Some(root), _) => {
+                let metadata = fs::symlink_metadata(root.join(&entry.path)).ok()?;
+                Some(metadata.len())
+            }
+            (_, Some(repo)) => Some(repo.find_header(entry.id?).ok()?.size()),
+            (None, None) => None,
+        }
+    }
+
     /// Reads the bytes of an entry, with the same rules as `Source::read`.
     /// A symlink on disk gives its target path.
     pub fn read(&self, entry: &Entry) -> Result<Vec<u8>> {
