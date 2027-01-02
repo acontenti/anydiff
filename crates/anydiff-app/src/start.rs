@@ -31,7 +31,7 @@ pub struct StartScreen {
     /// The files with conflicts of a repository, shown in the place of the fields.
     pub conflicts: Option<Box<ConflictList>>,
     /// The versions of a file with a conflict to open. The app takes them.
-    pub(crate) new_tab: Option<NewTab>,
+    pub(crate) new_tab: Option<Box<NewTab>>,
 }
 
 impl StartScreen {
@@ -115,7 +115,7 @@ impl StartScreen {
     pub fn show(&mut self, ui: &mut Ui, recents: &mut Recents) -> Option<Vec<String>> {
         use egui_phosphor::regular as icon;
         if let Some(conflicts) = &mut self.conflicts {
-            self.new_tab = conflicts.show(ui);
+            self.new_tab = conflicts.show(ui).map(Box::new);
             return None;
         }
         let mut open = None;

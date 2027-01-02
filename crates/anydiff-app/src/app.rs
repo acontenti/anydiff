@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use anydiff_core::compare::compare;
 use anydiff_core::content::decode;
 use anydiff_core::{
-    CompareOptions, DiffOptions, Entry, LineEnding, Locator, NodeKind, Pair, Rev, Source,
+    CompareOptions, DiffOptions, Entry, LineEnding, Locator, NodeKind, ObjectId, Pair, Rev, Source,
     parse_sides, sides_of_one,
 };
 use egui::{Key, Ui};
@@ -385,6 +385,8 @@ pub struct Session {
     pub(crate) command: Option<Command>,
     /// Versions of a file to open in a new tab. The tabs take them.
     pub(crate) new_comparison: Option<NewTab>,
+    /// The blobs of the conflict that the tab merges.
+    stages: [Option<ObjectId>; 3],
     /// A path of a repository whose conflicts are to be listed in a new tab. The tabs take it.
     pub(crate) list_conflicts: Option<PathBuf>,
     /// The title of the window for this tab.
@@ -465,6 +467,7 @@ impl Session {
             tab_event: None,
             command: None,
             new_comparison: None,
+            stages: [None; 3],
             list_conflicts: None,
             window_title: "anydiff".to_string(),
             options: DiffOptions::default(),
@@ -1270,7 +1273,7 @@ impl Session {
                 }
                 Screen::Start(start) => {
                     open = start.show(ui, &mut self.recents.borrow_mut());
-                    self.new_comparison = start.new_tab.take();
+                    self.new_comparison = start.new_tab.take().map(|new| *new);
                     if std::mem::take(&mut start.about) {
                         self.command = Some(Command::About);
                     }
@@ -1286,6 +1289,7 @@ impl Session {
                             sides: sides.to_vec(),
                             output: None,
                             ask: false,
+                            stages: [None; 3],
                         });
                         step_file = view.step_past_end.take().filter(|_| folders.is_some());
                         return;
@@ -2128,18 +2132,19 @@ impl Session {
         tab.open_after_load = Some((closed.files, closed.shown));
         let request = Request {
             remember: false,
+            // The file can have the result of the merge that was closed.
+            from_list: closed.request.output.is_some(),
             ..closed.request
         };
         tab.open(request, ctx);
         tab
     }
 
-    /// A new tab that opens a comparison sent by another anydiff command,
-    /// or the start screen if it has no sides.
     /// A new tab with versions of a file, which can be missing. It is not added to the recent
     /// list.
     pub(crate) fn comparison_tab(&self, new: NewTab, ctx: &egui::Context) -> Session {
         let mut tab = self.new_start();
+        tab.stages = new.stages;
         let request = Request {
             compare: CompareOptions::default(),
             sides: new.sides,
@@ -2155,13 +2160,17 @@ impl Session {
         tab
     }
 
-    /// True if the tab merges into a file.
-    pub(crate) fn merges_into(&self, output: &Path) -> bool {
+    /// True if the tab is the merge of a conflict, with the same versions of the file.
+    pub(crate) fn merges(&self, new: &NewTab) -> bool {
         let loading = self.loading.as_ref().map(|load| &load.request);
         let request = loading.or(self.shown_request.as_ref());
-        request.is_some_and(|request| request.output.as_deref() == Some(output))
+        new.output.is_some()
+            && self.stages == new.stages
+            && request.is_some_and(|request| request.output == new.output)
     }
 
+    /// A new tab that opens a comparison sent by another anydiff command,
+    /// or the start screen if it has no sides.
     pub(crate) fn incoming(&self, open: Open, ctx: &egui::Context) -> Session {
         if let Some(path) = &open.conflicts {
             let mut tab = self.new_start();
@@ -3678,8 +3687,6 @@ fn pasted_input(text: &str, other: &Path) -> FileInput {
     }
 }
 
-/// Reads the three files of a merge and merges their texts.
-/// Without `output` the result is saved to the base, which must be a file on disk.
 /// The line break of a file on disk, if it has only one kind.
 fn line_break_of(path: &Path) -> Option<&'static str> {
     match decode(read_file(path).ok()??) {
@@ -3689,6 +3696,25 @@ fn line_break_of(path: &Path) -> Option<&'static str> {
             _ => None,
         },
         anydiff_core::Content::Binary(_) => None,
+    }
+}
+
+/// Gives the result of a merge the encoding of the first version that shows one: a text of ASCII
+/// without a BOM is the same in most encodings.
+fn set_encoding(
+    result: &mut Option<anydiff_core::Content>,
+    versions: [Option<&anydiff_core::Content>; 3],
+) {
+    use anydiff_core::Content::Text;
+    let shown = versions
+        .into_iter()
+        .flatten()
+        .find_map(|content| match content {
+            Text { text, format, .. } if format.bom || !text.is_ascii() => Some(*format),
+            _ => None,
+        });
+    if let (Some(shown), Some(Text { format, .. })) = (shown, result) {
+        (format.encoding, format.bom) = (shown.encoding, shown.bom);
     }
 }
 
@@ -3706,6 +3732,8 @@ fn set_line_breaks(input: &mut FileInput, line_break: &str) {
     }
 }
 
+/// Reads the three files of a merge and merges their texts.
+/// Without `output` the result is saved to the base, which must be a file on disk.
 fn load_merge(
     sides: &[Locator; 3],
     output: Option<PathBuf>,
@@ -3766,13 +3794,23 @@ fn load_merge(
         inputs.next().expect("three inputs"),
     );
     let output = output.expect("an output file");
+    let disk_bytes = read_file(&output).map_err(|e| format!("{}: {e}", output.display()))?;
+    let mut content = base.content;
+    if sides
+        .iter()
+        .any(|side| matches!(side.rev, Some(Rev::Stage(_))))
+    {
+        let disk = disk_bytes.clone().map(decode);
+        let versions = [&disk, &left.content, &right.content];
+        set_encoding(&mut content, versions.map(Option::as_ref));
+    }
     let result = FileInput {
         link: false,
         label: output.display().to_string(),
         path: output.clone(),
         revision: None,
-        content: base.content,
-        disk_bytes: read_file(&output).map_err(|e| format!("{}: {e}", output.display()))?,
+        content,
+        disk_bytes,
         disk_path: Some(output),
     };
     Ok(Loaded::Merge(Box::new(MergeInput {

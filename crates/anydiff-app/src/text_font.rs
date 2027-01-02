@@ -49,6 +49,10 @@ fn has_one_width(bytes: &[u8], index: u32) -> bool {
         font.hmtx().ok()?.advance(glyph)
     };
     FontRef::from_index(bytes, index).is_ok_and(|font| {
+        // A damaged font can have no size.
+        if !font.head().is_ok_and(|head| head.units_per_em() > 0) {
+            return false;
+        }
         // A font of symbols has them in the place of letters. The first bit is for Latin ones.
         if font
             .os2()

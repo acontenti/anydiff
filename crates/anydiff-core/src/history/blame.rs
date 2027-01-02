@@ -1,12 +1,13 @@
 //! The commit that each line of a file comes from.
 
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::*;
 use crate::content::{Content, decode};
 use crate::diff::{DiffOptions, line_changes, split_lines};
+use crate::locator::Rev;
 
 /// A commit that lines of a file come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,10 +87,11 @@ fn split(regions: &[Region], changes: &[(Range<u32>, Range<u32>)]) -> (Vec<Regio
 }
 
 /// Finds the commit of each line of `text`, the text of `source` with the edits that are not
-/// saved. The lines of a source on disk or in the index come from `HEAD` or from no commit. Lines
-/// are followed through the renames of the file and through every parent of a merge, and a change
-/// of the line ending alone does not count. `go_on` is asked before each commit: false ends the
-/// search with an error.
+/// saved. The lines of a source on disk or in the index come from `HEAD`, during a merge also from
+/// the commits that are merged, or from no commit. Lines are followed through the renames of the
+/// file, also those that are not committed, and through every parent of a merge. A change of the
+/// line ending alone does not count. `go_on` is asked before each commit: false ends the search
+/// with an error.
 pub fn blame(source: &Source, text: &str, go_on: &dyn Fn() -> bool) -> Result<Blame> {
     let unsupported = || Error::Unsupported("blame needs a file in a Git repository".to_string());
     let (repo, rel) = discover(&source.locator().path)?;
@@ -98,10 +100,12 @@ pub fn blame(source: &Source, text: &str, go_on: &dyn Fn() -> bool) -> Result<Bl
     let repo = repo.into_sync();
     let options = HistoryOptions::default();
     let walker = Walker::new(&repo, false, &options)?;
-    let start = match source.commit_path() {
-        Some((_, commit, path)) => Some((commit, path.to_string())),
-        None if source.commit_id().is_some() => return Err(unsupported()),
-        None => walker.local.head_commit().ok().map(|head| (head.id, rel)),
+    let starts: Vec<(ObjectId, String)> = match source.commit_path() {
+        Some((_, commit, path)) => vec![(commit, path.to_string())],
+        None => uncommitted_starts(&walker.local, source.locator())
+            .into_iter()
+            .map(|commit| (commit, rel.clone()))
+            .collect(),
     };
     let total = split_lines(text).len() as u32;
     let mut blame = Blame {
@@ -139,20 +143,33 @@ pub fn blame(source: &Source, text: &str, go_on: &dyn Fn() -> bool) -> Result<Bl
         Ok(())
     };
     let compare = DiffOptions::default();
-    if let Some((commit, path)) = start {
+    // The lines that no start has yet
+    let mut rest = vec![Region {
+        line: 0,
+        here: 0,
+        len: total,
+    }];
+    for (index, (commit, mut path)) in starts.into_iter().enumerate() {
         let tree = walker.commit_data(commit)?.tree;
-        if let Some((kind, id)) = walker.lookup(tree, &path)?
-            && let Some(committed) = walker.text(kind, id)?
+        let mut found = walker.lookup(tree, &path)?;
+        if found.is_none()
+            && index == 0
+            && source.commit_id().is_none()
+            && let Some(old) = path_in_head(&blame.root, &path, source.disk_path().is_some())?
         {
-            let all = Region {
-                line: 0,
-                here: 0,
-                len: total,
-            };
-            let changes = line_changes(&committed, text, &compare);
-            let (_, regions) = split(&[all], &changes);
-            add(&mut queue, &mut suspects, commit, path, committed, regions)?;
+            found = walker.lookup(tree, &old)?;
+            path = old;
         }
+        let Some((kind, id)) = found else {
+            continue;
+        };
+        let Some(committed) = walker.text(kind, id)? else {
+            continue;
+        };
+        let changes = line_changes(&committed, text, &compare);
+        let (kept, regions) = split(&rest, &changes);
+        rest = kept;
+        add(&mut queue, &mut suspects, commit, path, committed, regions)?;
     }
 
     while let Some(Queued { id, path, .. }) = queue.pop() {
@@ -231,6 +248,46 @@ pub fn blame(source: &Source, text: &str, go_on: &dyn Fn() -> bool) -> Result<Bl
         }
     }
     Ok(blame)
+}
+
+/// The commits that the lines of a file on disk, in the index or of a conflict can come from.
+fn uncommitted_starts(repo: &gix::Repository, locator: &Locator) -> Vec<ObjectId> {
+    let commit = |name: &str| Some(repo.rev_parse_single(name).ok()?.detach());
+    let head = commit("HEAD");
+    let merged = commit("MERGE_HEAD");
+    let picked = || commit("CHERRY_PICK_HEAD").or_else(|| commit("REBASE_HEAD"));
+    let starts = match locator.rev {
+        Some(Rev::Stage(1)) => match (head, merged) {
+            (Some(head), Some(merged)) => [
+                repo.merge_base(head, merged).ok().map(|id| id.detach()),
+                None,
+            ],
+            _ => [
+                commit("CHERRY_PICK_HEAD^").or_else(|| commit("REBASE_HEAD^")),
+                None,
+            ],
+        },
+        Some(Rev::Stage(3)) => [merged.or_else(picked), None],
+        Some(Rev::Stage(_)) => [head, None],
+        _ => [head, merged],
+    };
+    starts.into_iter().flatten().collect()
+}
+
+/// The path at `HEAD` of a file that was renamed since, in the index or on disk.
+fn path_in_head(root: &Path, path: &str, on_disk: bool) -> Result<Option<String>> {
+    let head = Source::open(&Locator::at_rev(root, "HEAD"))?;
+    let sides = [
+        Some(Locator::at_rev(root, "index")),
+        on_disk.then(|| Locator::disk(root)),
+    ];
+    for side in sides.into_iter().flatten() {
+        let comparison = compare(&head, &Source::open(&side)?, &CompareOptions::default())?;
+        if let Some(old) = old_file(&comparison.pairs, path) {
+            return Ok(Some(old));
+        }
+    }
+    Ok(None)
 }
 
 impl Walker<'_> {

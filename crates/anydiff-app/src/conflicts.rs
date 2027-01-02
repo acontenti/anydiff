@@ -2,11 +2,15 @@
 
 use std::path::{Path, PathBuf};
 
-use anydiff_core::{Conflict, Locator, Repository};
+use anydiff_core::content::decode;
+use anydiff_core::{Conflict, Content, Locator, ObjectId, Repository, Source};
 use egui::{RichText, Ui};
 
 /// Files larger than this are not read for conflict markers.
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Git takes a file for binary if it has a NUL in this many bytes at its start.
+const GIT_PROBE: usize = 8000;
 
 /// Versions of a file to open in a new tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,12 +21,61 @@ pub(crate) struct NewTab {
     pub output: Option<PathBuf>,
     /// The first save of the merge asks before it replaces the file.
     pub ask: bool,
+    /// The blobs of the base, ours and theirs of a conflict.
+    pub stages: [Option<ObjectId>; 3],
+}
+
+/// What the file on disk says about its conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Marks {
+    Present,
+    Absent,
+    /// Git writes no markers in a binary file, and leaves ours on disk.
+    Binary,
+    /// The file is not on disk, or cannot be read.
+    Unknown,
 }
 
 struct Row {
     conflict: Conflict,
-    /// The file on disk has conflict markers, or is not a text to look for them.
-    marked: bool,
+    marks: Marks,
+    /// A side is not a text that can be merged.
+    binary: bool,
+    /// The user or another program changed the file after the merge.
+    edited: bool,
+}
+
+impl Row {
+    fn new(root: &Path, repo: &Repository, conflict: Conflict) -> Row {
+        let path = disk_path(root, &conflict);
+        let versions = [2, 3].map(|stage| {
+            let locator = Locator::at_rev(&path, &format!(":{stage}"));
+            Source::open(&locator).and_then(|source| source.read()).ok()
+        });
+        let for_git = versions
+            .iter()
+            .flatten()
+            .any(|bytes| bytes[..bytes.len().min(GIT_PROBE)].contains(&0));
+        let binary = versions
+            .into_iter()
+            .flatten()
+            .any(|bytes| matches!(decode(bytes), Content::Binary(_)));
+        Row {
+            marks: match for_git {
+                true => Marks::Binary,
+                false => marks(&path),
+            },
+            binary,
+            edited: repo.is_edited_since_conflict(&path),
+            conflict,
+        }
+    }
+
+    /// The file can be marked as resolved: it is a text without conflict markers.
+    fn can_be_added(&self) -> bool {
+        let conflict = &self.conflict;
+        self.marks == Marks::Absent && conflict.has_both_sides() && conflict.is_file
+    }
 }
 
 pub struct ConflictList {
@@ -52,16 +105,13 @@ impl ConflictList {
     }
 
     fn reload(&mut self) {
-        let found = Repository::discover(&self.path)
-            .and_then(|(repo, _)| Ok((repo.conflicts()?, repo.root().to_path_buf())));
+        let found =
+            Repository::discover(&self.path).and_then(|(repo, _)| Ok((repo.conflicts()?, repo)));
         match found {
-            Ok((conflicts, root)) => {
-                let row = |conflict: Conflict| Row {
-                    marked: has_markers(&disk_path(&root, &conflict)),
-                    conflict,
-                };
+            Ok((conflicts, repo)) => {
+                let row = |conflict| Row::new(repo.root(), &repo, conflict);
                 self.rows = conflicts.into_iter().map(row).collect();
-                self.root = root;
+                self.root = repo.root().to_path_buf();
                 self.error = None;
             }
             Err(error) => self.error = Some(error.to_string()),
@@ -78,25 +128,19 @@ impl ConflictList {
         format!("Conflicts in {name}")
     }
 
-    /// The paths of the files, and whether each has conflict markers.
-    pub fn files(&self) -> Vec<(&str, bool)> {
-        self.rows
-            .iter()
-            .map(|row| (row.conflict.path.as_str(), row.marked))
-            .collect()
-    }
-
-    /// The versions that a click on a file opens: a merge of both sides, or the comparison of the
-    /// base with the only side that has the file.
+    /// The versions that a click on a file opens: a merge of both sides, the two sides of a binary
+    /// file, or the comparison of the base with the only side that has the file.
     fn versions(&self, row: &Row) -> NewTab {
         let path = disk_path(&self.root, &row.conflict);
         let stage = |stage: usize| Locator::at_rev(&path, &format!(":{stage}"));
-        let [base, ours, theirs] = row.conflict.stages;
-        if ours && theirs {
+        let stages = row.conflict.stages;
+        let [base, ours, theirs] = stages.map(|stage| stage.is_some());
+        if ours && theirs && !row.binary {
             return NewTab {
                 sides: vec![stage(2), stage(1), stage(3)],
-                ask: !row.marked && path.exists(),
+                ask: row.edited,
                 output: Some(path),
+                stages,
             };
         }
         let side = match (base, ours) {
@@ -104,14 +148,16 @@ impl ConflictList {
             (_, false) if theirs => stage(3),
             _ => stage(1),
         };
-        let sides = match base && (ours || theirs) {
-            true => vec![stage(1), side],
-            false => vec![side, Locator::disk(&path)],
+        let sides = match (base, ours, theirs) {
+            (_, true, true) => vec![stage(2), stage(3)],
+            (true, true, _) | (true, _, true) => vec![stage(1), side],
+            _ => vec![side, Locator::disk(&path)],
         };
         NewTab {
             sides,
             output: None,
             ask: false,
+            stages,
         }
     }
 
@@ -120,10 +166,15 @@ impl ConflictList {
         let files: Vec<String> = self
             .rows
             .iter()
-            .filter(|row| !row.marked && row.conflict.has_both_sides())
+            .filter(|row| row.can_be_added())
             .map(|row| quoted(&row.conflict.path))
             .collect();
-        let root = quoted(&self.root.to_string_lossy());
+        let root = self.root.to_string_lossy();
+        // The shells of Windows that are like `sh` take a backslash away.
+        let root = match cfg!(windows) {
+            true => quoted(&root.replace('\\', "/")),
+            false => quoted(&root),
+        };
         (!files.is_empty()).then(|| format!("git -C {root} add -- {}", files.join(" ")))
     }
 
@@ -175,9 +226,17 @@ impl ConflictList {
                             }
                             ui.weak(row.conflict.state());
                             if row.conflict.has_both_sides() && row.conflict.is_file {
-                                let (text, color) = match row.marked {
-                                    true => ("Conflict markers", ui.visuals().warn_fg_color),
-                                    false => ("No conflict markers", ui.visuals().text_color()),
+                                let (text, color) = match row.marks {
+                                    Marks::Absent => {
+                                        ("No conflict markers", ui.visuals().text_color())
+                                    }
+                                    Marks::Present => {
+                                        ("Conflict markers", ui.visuals().warn_fg_color)
+                                    }
+                                    Marks::Binary => ("Binary file", ui.visuals().warn_fg_color),
+                                    Marks::Unknown => {
+                                        ("Not in the working tree", ui.visuals().warn_fg_color)
+                                    }
                                 };
                                 ui.colored_label(color, text);
                             }
@@ -207,28 +266,38 @@ fn disk_path(root: &Path, conflict: &Conflict) -> PathBuf {
     root.join(Path::new(&conflict.path).components().collect::<PathBuf>())
 }
 
-/// A word of a command line, in quotes if it has characters that a shell would change.
+/// A word of a command line, in quotes if it has characters that a shell would change. `sh` and
+/// PowerShell change nothing inside single quotes.
 fn quoted(text: &str) -> String {
-    let plain = |c: char| c.is_alphanumeric() || "/\\._-+:".contains(c);
-    match text.chars().all(plain) {
-        true => text.to_string(),
-        false => format!("\"{}\"", text.replace('"', "\\\"")),
+    let plain = |c: char| c.is_alphanumeric() || "/._-+:".contains(c);
+    if text.chars().all(plain) {
+        return text.to_string();
+    }
+    match text.contains('\'') {
+        true => format!("\"{}\"", text.replace('"', "\\\"")),
+        false => format!("'{text}'"),
     }
 }
 
-/// True if a file has a line that starts a conflict, or cannot be read.
-fn has_markers(path: &Path) -> bool {
+/// Looks for a line that starts a conflict. A file can have longer markers than usual.
+fn marks(path: &Path) -> Marks {
     if !path.metadata().is_ok_and(|file| file.len() <= MAX_BYTES) {
-        return true;
+        return Marks::Unknown;
     }
-    let Ok(bytes) = std::fs::read(path) else {
-        return true;
-    };
-    let marker = b"<<<<<<< ";
-    bytes.starts_with(marker)
-        || bytes
-            .windows(marker.len() + 1)
-            .any(|part| matches!(part[0], b'\n' | b'\r') && &part[1..] == marker)
+    match std::fs::read(path).map(decode) {
+        Ok(Content::Text { text, .. }) => {
+            let is_marker = |line: &str| {
+                let rest = line.trim_start_matches('<');
+                line.len() - rest.len() >= 7 && (rest.is_empty() || rest.starts_with(' '))
+            };
+            match text.split(['\n', '\r']).any(is_marker) {
+                true => Marks::Present,
+                false => Marks::Absent,
+            }
+        }
+        Ok(Content::Binary(_)) => Marks::Binary,
+        Err(_) => Marks::Unknown,
+    }
 }
 
 #[cfg(test)]
@@ -238,8 +307,31 @@ mod tests {
     #[test]
     fn words_of_a_command() {
         assert_eq!(quoted("src/a-b.txt"), "src/a-b.txt");
-        assert_eq!(quoted("C:\\work\\repo"), "C:\\work\\repo");
-        assert_eq!(quoted("a file.txt"), "\"a file.txt\"");
-        assert_eq!(quoted("a$b"), "\"a$b\"");
+        assert_eq!(quoted("C:/work/repo"), "C:/work/repo");
+        assert_eq!(quoted("a file.txt"), "'a file.txt'");
+        assert_eq!(quoted("users.$id.tsx"), "'users.$id.tsx'");
+        assert_eq!(quoted("it's.txt"), "\"it's.txt\"");
+    }
+
+    #[test]
+    fn markers_in_a_file() {
+        let repo = anydiff_testutil::TestRepo::new();
+        let path = repo.path().join("a.txt");
+        for (text, found) in [
+            ("a\n<<<<<<< HEAD\n", Marks::Present),
+            ("a\r\n<<<<<<<<<<<< HEAD\r\n", Marks::Present),
+            ("<<<<<< a\nx <<<<<<< HEAD\n<<<<<<<b\n", Marks::Absent),
+            ("a\0b", Marks::Binary),
+        ] {
+            repo.write("a.txt", text);
+            assert_eq!(marks(&path), found, "{text:?}");
+        }
+        let utf16: Vec<u8> = "\u{feff}<<<<<<< HEAD\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(&path, utf16).unwrap();
+        assert_eq!(marks(&path), Marks::Present);
+        assert_eq!(marks(&repo.path().join("none")), Marks::Unknown);
     }
 }

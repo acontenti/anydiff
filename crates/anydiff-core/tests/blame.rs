@@ -111,3 +111,53 @@ fn files_without_a_commit_have_no_blame() {
     repo.write("new.txt", "b\n").commit("two");
     assert!(blame(&source, "b\n", &|| false).is_err());
 }
+
+#[test]
+fn a_renamed_file_has_its_blame_before_the_commit() {
+    let repo = TestRepo::new();
+    let text = numbered("first", 0..10);
+    repo.write("a.txt", &text).commit("first");
+    repo.write("other.txt", "x\n").commit("second");
+    let disk = || Source::open(&Locator::disk(repo.path().join("b.txt"))).unwrap();
+    // Renamed on disk only, and then also in the index
+    std::fs::rename(repo.path().join("a.txt"), repo.path().join("b.txt")).unwrap();
+    assert_eq!(summaries(&disk(), &text), vec!["first"; 10]);
+    repo.git(&["add", "-A"]);
+    assert_eq!(summaries(&disk(), &text), vec!["first"; 10]);
+    let index = Source::open(&Locator::at_rev(repo.path().join("b.txt"), "index")).unwrap();
+    assert_eq!(summaries(&index, &text), vec!["first"; 10]);
+}
+
+#[test]
+fn a_merge_that_is_not_committed_has_the_lines_of_both_sides() {
+    let repo = TestRepo::new();
+    let base = numbered("base", 0..20);
+    repo.write("a.txt", &base).commit("base");
+    repo.branch("side").checkout("side");
+    let side = base
+        .replace("base line 3\n", "side line 3\n")
+        .replace("base line 15\n", "side line 15\n");
+    repo.write("a.txt", &side).commit("side");
+    repo.checkout("main");
+    repo.write("a.txt", &base.replace("base line 15\n", "main line 15\n"))
+        .commit("main");
+    repo.git_fails(&["merge", "side"]);
+    let text = repo.read("a.txt");
+    let path = repo.path().join("a.txt");
+    let found = summaries(&Source::open(&Locator::disk(&path)).unwrap(), &text);
+    for (line, text) in text.lines().enumerate() {
+        let expected = match text.split(' ').next().unwrap() {
+            name @ ("base" | "side" | "main") => name,
+            _ => "-",
+        };
+        assert_eq!(found[line], expected, "{text}");
+    }
+    // The versions of the conflict
+    for (rev, commit) in [(":1", "base"), (":2", "main"), (":3", "side")] {
+        let source = Source::open(&Locator::at_rev(&path, rev)).unwrap();
+        let text = String::from_utf8(source.read().unwrap()).unwrap();
+        let found = summaries(&source, &text);
+        assert_eq!(found[15], commit, "{rev}");
+        assert_eq!(found[0], "base");
+    }
+}

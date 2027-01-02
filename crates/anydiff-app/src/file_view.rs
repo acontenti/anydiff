@@ -709,8 +709,8 @@ pub struct FileView {
     all_blocks: Vec<(Range<u32>, Range<u32>)>,
     /// The collapsed lines of the side by side view.
     folds: Vec<Fold>,
-    /// The pointer pressed a collapsed run and still holds the button.
-    fold_press: bool,
+    /// The button of the pointer was pressed on a collapsed run or on the blame, not on the text.
+    press_off_text: bool,
     /// The cursor of each pane in the last frame.
     heads: Vec<usize>,
     /// Row of the unified view where each hunk starts.
@@ -935,7 +935,7 @@ impl FileView {
             check_cursor: false,
             all_blocks: Vec::new(),
             folds: Vec::new(),
-            fold_press: false,
+            press_off_text: false,
             heads: vec![0; count],
             hunk_rows: Vec::new(),
             mode: ViewMode::SideBySide,
@@ -1020,6 +1020,10 @@ impl FileView {
 
     /// Shows or hides the commits of the lines.
     pub fn toggle_blame(&mut self, ctx: &egui::Context) {
+        if self.blame.is_some() && self.mode == ViewMode::Unified {
+            self.mode = ViewMode::SideBySide;
+            return;
+        }
         if self.blame.take().is_some() {
             return;
         }
@@ -3963,7 +3967,9 @@ impl FileView {
             .enumerate()
             .map(|(i, gutter)| {
                 let blame = self.blame.as_ref()?;
-                blame.is_shown(i).then(|| match i {
+                // A narrow pane keeps its place for the text.
+                let fits = pane_width > 2.0 * blame_width;
+                (fits && blame.is_shown(i)).then(|| match i {
                     0 => gutter
                         .with_min_x(gutter.left() - blame_width)
                         .with_max_x(gutter.left()),
@@ -4465,17 +4471,15 @@ impl FileView {
         let Some(side) = side else {
             return;
         };
-        if self.handle_blame(ui, response, geometry, point) && !response.dragged() {
-            return;
-        }
         let fold = self.fold_at(side, geometry, point);
+        let on_blame = self.aligning.is_none() && self.handle_blame(ui, response, geometry, point);
         if fold.is_some() && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if ui.input(|i| i.pointer.primary_pressed()) && response.hovered() {
-            self.fold_press = fold.is_some();
+            self.press_off_text = fold.is_some() || on_blame;
         }
-        if self.fold_press {
+        if self.press_off_text {
             if let Some(fold) = fold.filter(|_| response.clicked()) {
                 self.open_lines(fold.range(0));
                 self.update_rows(geometry);

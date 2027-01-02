@@ -90,6 +90,9 @@ pub(crate) fn compare_from_words<'a>(
 
 /// First line of a message, with the version of its format.
 const HEADER: &str = "anydiff open 1";
+/// First line of a message that windows of version 0.1 do not know. They refuse it, and the command
+/// opens its own window.
+const HEADER_2: &str = "anydiff open 2";
 
 /// Most windows kept in the registry file.
 const REGISTRY_LIMIT: usize = 16;
@@ -144,7 +147,11 @@ impl Open {
         {
             return None;
         }
-        let mut message = format!("{HEADER}\n");
+        let header = match self.conflicts {
+            Some(_) => HEADER_2,
+            None => HEADER,
+        };
+        let mut message = format!("{header}\n");
         for (key, value) in fields {
             message.push_str(&format!("{key}\t{value}\n"));
         }
@@ -155,7 +162,7 @@ impl Open {
     /// Reads the lines of [`Open::to_message`], without the empty line at the end.
     pub fn from_message(text: &str) -> Option<Open> {
         let mut lines = text.lines();
-        if lines.next()? != HEADER {
+        if ![HEADER, HEADER_2].contains(&lines.next()?) {
             return None;
         }
         let mut open = Open::default();

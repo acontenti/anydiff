@@ -1,5 +1,6 @@
 use std::collections::{BinaryHeap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gix::ObjectId;
 use gix::bstr::ByteSlice;
@@ -41,20 +42,20 @@ pub struct Reference {
 pub struct Conflict {
     /// Path relative to the working tree, with `/`.
     pub path: String,
-    /// Whether the base, our side and their side have the file.
-    pub stages: [bool; 3],
+    /// The blobs of the base, ours and theirs. None where the file does not exist.
+    pub stages: [Option<ObjectId>; 3],
     /// False if a version is a symbolic link or a submodule.
     pub is_file: bool,
 }
 
 impl Conflict {
     pub fn has_both_sides(&self) -> bool {
-        self.stages[1] && self.stages[2]
+        self.stages[1].is_some() && self.stages[2].is_some()
     }
 
     /// The state of the file, as `git status` names it.
     pub fn state(&self) -> &'static str {
-        match self.stages {
+        match self.stages.map(|stage| stage.is_some()) {
             [true, true, true] => "both modified",
             [false, true, true] => "both added",
             [true, true, false] => "deleted by them",
@@ -67,6 +68,17 @@ impl Conflict {
 }
 
 impl Repository {
+    /// False if a file on disk is as the command that left the conflicts wrote it. Git writes the
+    /// message of the commit after the files. True if that cannot be known.
+    pub fn is_edited_since_conflict(&self, path: &Path) -> bool {
+        let message = self.repo.to_thread_local().git_dir().join("MERGE_MSG");
+        let time = |path: &Path| path.metadata().and_then(|file| file.modified()).ok();
+        match (time(path), time(&message)) {
+            (Some(file), Some(message)) => file > message + Duration::from_secs(1),
+            _ => true,
+        }
+    }
+
     /// The files with a conflict, sorted by path.
     pub fn conflicts(&self) -> Result<Vec<Conflict>> {
         let repo = self.repo.to_thread_local();
@@ -82,13 +94,13 @@ impl Repository {
             if conflicts.last().is_none_or(|last| last.path != path) {
                 conflicts.push(Conflict {
                     path,
-                    stages: [false; 3],
+                    stages: [None; 3],
                     is_file: true,
                 });
             }
             if let Some(conflict) = conflicts.last_mut() {
                 let kind = entry.mode.to_tree_entry_mode().map(|mode| mode.kind());
-                conflict.stages[stage - 1] = true;
+                conflict.stages[stage - 1] = Some(entry.id);
                 conflict.is_file &=
                     matches!(kind, Some(EntryKind::Blob | EntryKind::BlobExecutable));
             }

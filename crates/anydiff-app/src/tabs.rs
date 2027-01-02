@@ -528,10 +528,9 @@ impl App {
             _ => {}
         }
         if let Some(new) = self.tab_mut().new_comparison.take() {
-            // A file that a tab merges already is shown in its tab.
-            let output = new.output.clone();
-            let merges = |tab: &Session| output.as_ref().is_some_and(|path| tab.merges_into(path));
-            let index = self.tabs.iter().position(merges).unwrap_or_else(|| {
+            // A conflict that a tab merges already is shown in its tab.
+            let merges = self.tabs.iter().position(|tab| tab.merges(&new));
+            let index = merges.unwrap_or_else(|| {
                 let tab = self.tab().comparison_tab(new, &ctx);
                 self.tabs.push(tab);
                 self.tabs.len() - 1
