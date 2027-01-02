@@ -688,6 +688,8 @@ pub struct FileView {
     moved: Vec<MovedBlock>,
     /// What differs in two texts without a visible change. None if there are changes.
     ignored: Option<IgnoredDifferences>,
+    /// The top of the texts on the screen, side by side.
+    text_top: f32,
     /// One link between each two neighbor panes.
     links: Vec<Link>,
     merge: Option<MergeState>,
@@ -943,6 +945,7 @@ impl FileView {
             },
             moved: Vec::new(),
             ignored: None,
+            text_top: 0.0,
             links: vec![Link::default(); count - 1],
             merge: None,
             merge_version: 0,
@@ -1497,6 +1500,11 @@ impl FileView {
     /// True if long lines wrap: by the option, or by themselves in a text with a very long line.
     pub fn wraps(&self) -> bool {
         self.display.wrap || self.auto_wrap
+    }
+
+    /// The top of the texts on the screen, side by side.
+    pub fn text_top(&self) -> f32 {
+        self.text_top
     }
 
     /// The first visible line of each pane, with a fraction while scrolling.
@@ -4265,6 +4273,7 @@ impl FileView {
         }
         self.update_blame();
         let geometry = self.geometry(ui, rect);
+        self.text_top = geometry.panes[0].top();
         self.update_rows(&geometry);
         self.open_at_cursor(&geometry);
         self.text_focused = response.has_focus();

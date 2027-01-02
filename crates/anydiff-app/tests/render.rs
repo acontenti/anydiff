@@ -266,11 +266,17 @@ fn click(harness: &mut Harness<'_, App>, pos: egui::Pos2) {
     harness.run();
 }
 
-/// Clicks a point of the text, with the place that it has below the toolbar. Equal files have a bar
-/// between the two.
-fn click_text(harness: &mut Harness<'_, App>, pos: egui::Pos2) {
-    let bar = harness.query_by_label("Contents are identical").is_some();
-    click(harness, pos + egui::vec2(0.0, if bar { 42.0 } else { 0.0 }));
+/// A point of a line of the text on the screen, from its first line. The place of the text depends
+/// on the rows of the toolbar, which are more with the wider font of some systems.
+fn text_pos(harness: &mut Harness<'_, App>, x: f32, line: usize) -> egui::Pos2 {
+    const LINE_HEIGHT: f32 = 15.0;
+    let top = harness.state_mut().file_view().unwrap().text_top();
+    egui::pos2(x, top + (line as f32 + 0.5) * LINE_HEIGHT)
+}
+
+fn click_text(harness: &mut Harness<'_, App>, x: f32, line: usize) {
+    let pos = text_pos(harness, x, line);
+    click(harness, pos);
 }
 
 #[test]
@@ -379,7 +385,7 @@ fn unsaved_edits_ask_before_closing_a_file_tab() {
             .is_writable(anydiff_app::Side::Right)
     );
 
-    click(&mut harness, egui::pos2(1100.0, 122.0));
+    click_text(&mut harness, 1100.0, 0);
     harness.event(Event::Text("x".to_string()));
     harness.run();
     assert!(harness.state().has_unsaved_edits());
@@ -457,7 +463,7 @@ fn open_and_edit(
     let ctx = harness.ctx.clone();
     harness.state_mut().open_tab(open, &ctx);
     wait_until_loaded(harness);
-    click_text(harness, egui::pos2(700.0, 122.0));
+    click_text(harness, 700.0, 0);
     type_text(harness, "x");
     assert!(harness.state().has_unsaved_edits());
 }
@@ -486,7 +492,7 @@ fn closing_the_window_asks_about_every_tab_with_edits() {
     // New edits in the first tab are asked about again.
     press(&mut harness, Modifiers::COMMAND, Key::S);
     press(&mut harness, Modifiers::COMMAND, Key::Tab);
-    click(&mut harness, egui::pos2(700.0, 122.0));
+    click_text(&mut harness, 700.0, 0);
     type_text(&mut harness, "y");
     close_window(&mut harness);
     harness.get_by_label("Discard");
@@ -517,7 +523,7 @@ fn a_file_that_changed_while_its_tab_was_hidden_is_not_overwritten() {
     wait_until_loaded(&mut harness);
     assert!(shown_file(&mut harness).ends_with("b1"));
 
-    click(&mut harness, egui::pos2(700.0, 122.0));
+    click_text(&mut harness, 700.0, 0);
     type_text(&mut harness, "x");
     press(&mut harness, Modifiers::COMMAND, Key::S);
     // The text of the disk was loaded before the edit, or the save asks about it.
@@ -539,7 +545,7 @@ fn saving_asks_about_characters_and_bytes_that_would_change() {
         &path("a").display().to_string(),
         &path("b").display().to_string(),
     );
-    click_text(&mut harness, egui::pos2(960.0, 122.0));
+    click_text(&mut harness, 960.0, 0);
     type_text(&mut harness, " \u{2192}");
     // The file also changes on disk: both questions are asked, one after the other.
     std::fs::write(path("b"), "other\n").unwrap();
@@ -4022,7 +4028,7 @@ fn a_very_long_line_wraps_by_itself() {
     save(&mut harness, "auto_wrap");
 
     // Down goes to the next row of the screen, in the same long line.
-    click(&mut harness, egui::pos2(60.0, 137.0));
+    click_text(&mut harness, 60.0, 1);
     let (line, column) = harness.state_mut().file_view().unwrap().cursor();
     assert_eq!(line, 1, "{column}");
     harness.key_press(egui::Key::ArrowDown);
@@ -4133,21 +4139,24 @@ fn the_lines_of_a_change_are_copied_from_its_menu() {
     let mut harness = start_harness(app, [1000.0, 400.0]);
     harness.run();
     save(&mut harness, "block_menu_before");
-    right_click(&mut harness, egui::pos2(200.0, 137.0));
+    let pos = text_pos(&mut harness, 200.0, 1);
+    right_click(&mut harness, pos);
     save(&mut harness, "block_menu");
     let copy_left = format!("{}  Copy 2 left lines", icon::COPY);
     assert_eq!(
         copied_by(&mut harness, &copy_left).as_deref(),
         Some("old one\nold two\n")
     );
-    right_click(&mut harness, egui::pos2(700.0, 137.0));
+    let pos = text_pos(&mut harness, 700.0, 1);
+    right_click(&mut harness, pos);
     let copy_right = format!("{}  Copy right line", icon::COPY);
     assert_eq!(
         copied_by(&mut harness, &copy_right).as_deref(),
         Some("new one\n")
     );
     // Outside a change, the menu has no lines to copy.
-    right_click(&mut harness, egui::pos2(200.0, 122.0));
+    let pos = text_pos(&mut harness, 200.0, 0);
+    right_click(&mut harness, pos);
     assert!(harness.query_by_label(&copy_left).is_none());
 }
 
@@ -5511,7 +5520,7 @@ fn matches_are_counted_and_replaced() {
     let file = |name: &str| repo.path().join(name).display().to_string();
     let mut harness = start_harness(App::start(), [1000.0, 420.0]);
     open_from_start(&mut harness, &file("a"), &file("b"));
-    click(&mut harness, egui::pos2(700.0, 122.0));
+    click_text(&mut harness, 700.0, 0);
     let text = |harness: &mut Harness<'_, App>| {
         let view = harness.state_mut().file_view().unwrap();
         view.text(Side::Right).to_string()
@@ -5604,7 +5613,7 @@ fn replace_goes_on_after_the_new_text_in_the_unified_view() {
     let file = |name: &str| repo.path().join(name).display().to_string();
     let mut harness = start_harness(App::start(), [1000.0, 420.0]);
     open_from_start(&mut harness, &file("a"), &file("b"));
-    click(&mut harness, egui::pos2(700.0, 122.0));
+    click_text(&mut harness, 700.0, 0);
     harness
         .state_mut()
         .set_view_mode(anydiff_app::ViewMode::Unified);
@@ -5650,7 +5659,7 @@ fn the_keys_of_a_bar_do_not_edit_the_text() {
     let open = |left: &str| {
         let mut harness = start_harness(App::start(), [1000.0, 420.0]);
         open_from_start(&mut harness, left, &file("b"));
-        click_text(&mut harness, egui::pos2(700.0, 122.0));
+        click_text(&mut harness, 700.0, 0);
         harness
     };
     let text = |harness: &mut Harness<'_, App>| {
@@ -5696,7 +5705,7 @@ fn the_keys_of_a_bar_do_not_edit_the_text() {
     let mut harness = open(&file("a"));
     press(&mut harness, Modifiers::NONE, Key::F7);
     press(&mut harness, take_modifiers(), Key::ArrowRight);
-    click_text(&mut harness, egui::pos2(200.0, 122.0));
+    click_text(&mut harness, 200.0, 0);
     type_text(&mut harness, "Q");
     let sides = |harness: &mut Harness<'_, App>| {
         let view = harness.state_mut().file_view().unwrap();
@@ -5903,7 +5912,7 @@ fn a_merge_with_an_empty_result_opens() {
     // The whole result is deleted, then a change is taken.
     let repo = anydiff_testutil::TestRepo::new();
     let mut harness = open_merge(&repo, ["", "a\n", "a\n"]);
-    click(&mut harness, egui::pos2(700.0, 122.0));
+    click_text(&mut harness, 700.0, 0);
     press(&mut harness, Modifiers::COMMAND, Key::A);
     press(&mut harness, Modifiers::NONE, Key::Delete);
     press(&mut harness, Modifiers::COMMAND, Key::Z);
@@ -5918,7 +5927,7 @@ fn pasted_lines_get_the_line_breaks_of_the_file() {
     let file = |name: &str| repo.path().join(name).display().to_string();
     let mut harness = start_harness(App::start(), [1000.0, 420.0]);
     open_from_start(&mut harness, &file("a"), &file("b"));
-    click_text(&mut harness, egui::pos2(700.0, 122.0));
+    click_text(&mut harness, 700.0, 0);
     press(&mut harness, Modifiers::NONE, Key::Home);
     harness.event(egui::Event::Paste("one\ntwo\n".to_string()));
     harness.run();
@@ -5942,7 +5951,7 @@ fn end_tab_and_the_last_empty_line() {
     };
 
     // A click at the start of the second line of the right side, then End
-    click_text(&mut harness, egui::pos2(520.0, 137.0));
+    click_text(&mut harness, 520.0, 1);
     press(&mut harness, Modifiers::NONE, Key::Home);
     assert_eq!(cursor(&mut harness).0, 1);
     press(&mut harness, Modifiers::NONE, Key::End);
@@ -6430,7 +6439,7 @@ fn a_tab_that_arrives_while_the_window_closes_asks_about_every_tab_again() {
     wait_until_loaded(&mut harness);
     press(&mut harness, egui::Modifiers::COMMAND, egui::Key::Tab);
     assert!(shown_file(&mut harness).ends_with("b1"));
-    click(&mut harness, egui::pos2(700.0, 122.0));
+    click_text(&mut harness, 700.0, 0);
     type_text(&mut harness, "z");
     for name in ["b1", "b2"] {
         close_window(&mut harness);
@@ -6471,7 +6480,7 @@ fn the_cursor_at_the_end_of_a_wide_line_is_in_view() {
         display.wrap = false;
         view.set_display(display);
         harness.run();
-        click_text(&mut harness, egui::pos2(700.0, 122.0));
+        click_text(&mut harness, 700.0, 0);
         press(&mut harness, egui::Modifiers::NONE, egui::Key::End);
         assert!(
             harness.output().platform_output.ime.is_some(),
@@ -6493,7 +6502,7 @@ fn a_file_with_shorter_lines_is_in_view() {
     display.wrap = false;
     view.set_display(display);
     harness.run();
-    click_text(&mut harness, egui::pos2(700.0, 122.0));
+    click_text(&mut harness, 700.0, 0);
     press(&mut harness, egui::Modifiers::NONE, egui::Key::End);
     repo.write("a", "short\n").write("b", "short\n");
     let start = Instant::now();
